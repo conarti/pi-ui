@@ -15,7 +15,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { CLOSE_BUTTON_LABEL, fgRgb, isLightTheme, renderCloseButton, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
+import { fgRgb, isLightTheme, renderCloseButton, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime, getFocusedHostComponent } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
@@ -33,7 +33,7 @@ import {
 	IMAGE_MARKER_RE,
 	styleInlinePromptChip,
 } from "../prompt-chips/index.ts";
-import { getActiveComposerEditor, type PiUiComposerEditor } from "./composer.ts";
+import { getActiveComposerEditor, type ComposerEditorPort } from "../../shared/composer-port.ts";
 
 export type QueuedItemKind = "steer" | "followUp";
 
@@ -286,7 +286,7 @@ export async function removeQueuedMidTurnItem(
 export async function editQueuedMidTurnItem(
 	kind: QueuedItemKind,
 	index: number,
-	editor?: PiUiComposerEditor,
+	editor?: ComposerEditorPort,
 ): Promise<boolean> {
 	const mode = getQueueState().activeMode;
 	const runtime = getActiveHostRuntime();
@@ -332,7 +332,7 @@ export async function sendNowTopQueuedMidTurnItem(): Promise<boolean> {
 
 export async function sendNowDraftMidTurn(
 	text: string,
-	editor?: PiUiComposerEditor,
+	editor?: ComposerEditorPort,
 ): Promise<boolean> {
 	const trimmed = text.trim();
 	if (!trimmed) return false;
@@ -393,7 +393,6 @@ class PendingQueueStripComponent implements Component {
 
 			const sendRaw = `[${t("composer.queue.sendNow")}]`;
 			const editRaw = `[${t("composer.queue.edit")}]`;
-			const delRaw = CLOSE_BUTTON_LABEL;
 
 			const sendStyled =
 				this.hoveredId === sendId
@@ -847,10 +846,6 @@ export function installMidTurnQueueUi(getTheme: () => Theme): void {
 	state.activeMode?.renderWidgets?.();
 }
 
-export function bindActiveInteractiveModeFromSessionStart(getTheme: () => Theme): void {
-	const state = getQueueState();
-	state.getTheme = getTheme;
-}
 
 export function resetMidTurnQueueUi(): void {
 	const state = getQueueState();

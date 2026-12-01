@@ -4,7 +4,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Container, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
-import { reconstructTurnPromptText } from "../features/prompt-chips/registry.ts";
+import { reconstructTurnPrompt as reconstructTurnPromptText } from "./prompt-pill-registry.ts";
 import type { FullscreenShellContext } from "./fullscreen-layout.ts";
 import { t } from "./i18n.ts";
 import {

@@ -17,9 +17,25 @@ import {
 	openModalCard,
 	type ModalActionPill,
 } from "../../shared/modal-card.ts";
-import { getSessionWorkflow } from "../../shared/session-workflow.ts";
+import { getSessionWorkflow, type SessionMode } from "../../shared/session-workflow.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
-import { approveAndExecutePlan, revisePlanWithComments, setSessionMode, updatePlanWidget } from "./index.ts";
+
+export interface PlanApprovalCallbacks {
+	setSessionMode(pi: ExtensionAPI, ctx: ExtensionContext, mode: SessionMode): void;
+	updatePlanWidget(pi: ExtensionAPI, ctx: ExtensionContext): void;
+	approveAndExecutePlan(pi: ExtensionAPI, ctx: ExtensionContext): void;
+	revisePlanWithComments(pi: ExtensionAPI, ctx: ExtensionContext): void;
+}
+
+const PLAN_CALLBACKS_KEY = Symbol.for("conarti.pi-ui.plan-approval-callbacks.v1");
+
+export function registerPlanApprovalCallbacks(callbacks: PlanApprovalCallbacks): void {
+	(globalThis as Record<symbol, PlanApprovalCallbacks | undefined>)[PLAN_CALLBACKS_KEY] = callbacks;
+}
+
+function getPlanApprovalCallbacks(): PlanApprovalCallbacks | undefined {
+	return (globalThis as Record<symbol, PlanApprovalCallbacks | undefined>)[PLAN_CALLBACKS_KEY];
+}
 
 function stylePlanLine(raw: string, theme: Theme): string {
 	const palette = getThemeSurfacePalette(theme);
@@ -40,13 +56,17 @@ function stylePlanLine(raw: string, theme: Theme): string {
 	return raw ? theme.fg("text", raw) : "";
 }
 
-export async function showPlanApproval(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
+export async function showPlanApproval(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+): Promise<void> {
 	if (ctx.mode !== "tui") return;
+	const callbacks = getPlanApprovalCallbacks();
 	const wf = getSessionWorkflow();
 
 	if (wf.planLines.length === 0) {
 		if (wf.mode !== "plan") {
-			setSessionMode(pi, ctx, "plan");
+			callbacks?.setSessionMode(pi, ctx, "plan");
 		} else {
 			ctx.ui.notify(t("planApproval.emptyNotify"), "info");
 		}
@@ -314,10 +334,10 @@ export async function showPlanApproval(pi: ExtensionAPI, ctx: ExtensionContext):
 		{ width: "86%", minWidth: 52, maxHeight: "84%", anchor: "center", margin: 1 },
 	);
 
-	updatePlanWidget(pi, ctx);
+	callbacks?.updatePlanWidget(pi, ctx);
 
-	if (outcome === "approve") approveAndExecutePlan(pi, ctx);
-	else if (outcome === "revise") revisePlanWithComments(pi, ctx);
+	if (outcome === "approve") callbacks?.approveAndExecutePlan(pi, ctx);
+	else if (outcome === "revise") callbacks?.revisePlanWithComments(pi, ctx);
 }
 
 export async function confirmSafeToolCall(

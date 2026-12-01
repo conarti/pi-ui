@@ -136,4 +136,4 @@ Required before declaring done:
 - [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
 - [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
 - [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns
-- [ ] Systemic guardrail proposal presented to the user (never applied silently): state in 1-2 sentences whether this bug class can be caught globally by a frame invariant in `tests/harness/interactive-harness.ts` (`ADR-0009`) or a mechanical check/ratchet in `scripts/check-standards.mjs` (`ADR-0010`), and wait for explicit user approval before adding it
+- [ ] Systemic guardrail proposal presented to the user (never applied silently): state in 1-2 sentences whether this bug class can be caught globally by a frame invariant in `tests/harness/interactive-harness.ts` (`ADR-0009`) or an AST/boundary rule in `oxlint.config.ts` (`ADR-0010`), and wait for explicit user approval before adding it

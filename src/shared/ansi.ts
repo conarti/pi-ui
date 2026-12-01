@@ -367,15 +367,6 @@ export function paintRawThemeSurfaceRow(
 	return `${bgEsc}${patched}\x1b[49m`;
 }
 
-export function paintSurfaceRow(
-	content: string,
-	targetWidth: number,
-	r: number,
-	g: number,
-	b: number,
-): string {
-	return paintThemeSurfaceRow(undefined, content, targetWidth, [r, g, b]);
-}
 
 export interface ThemeSurfacePalette {
 	readonly isLight: boolean;
@@ -634,46 +625,6 @@ export function renderCloseButton(theme: Theme, hovered = false): string {
 		: themeFgRgb(theme, palette.codeMetaFg, CLOSE_BUTTON_LABEL);
 }
 
-export function renderCardFrame(
-	title: string,
-	rightHint: string,
-	bodyLines: string[],
-	footerLine: string | undefined,
-	width: number,
-	theme: Theme,
-	borderRgb: [number, number, number] = [97, 175, 239],
-): string[] {
-	const safeWidth = Math.max(20, width);
-	const innerWidth = Math.max(1, safeWidth - 4);
-	const bColor = (s: string) => themeFgRgb(theme, borderRgb, s);
-	const dimBorder = (s: string) => theme.fg("borderMuted", s);
-
-	const leftTitle = ` ${title} `;
-	const rightPart = rightHint ? ` ${rightHint} ` : "";
-	const fillTop = Math.max(0, safeWidth - 2 - visibleWidth(leftTitle) - visibleWidth(rightPart));
-	const top = truncateToWidth(
-		`${bColor("╭─")}${leftTitle}${bColor("─".repeat(Math.max(0, fillTop - 1)))}${rightPart}${bColor("╮")}`,
-		safeWidth,
-		"",
-	);
-
-	const out: string[] = [top];
-	for (const raw of bodyLines) {
-		const clipped = truncateToWidth(raw, innerWidth, "…");
-		const pad = " ".repeat(Math.max(0, innerWidth - visibleWidth(clipped)));
-		out.push(`${bColor("│")} ${clipped}${pad} ${bColor("│")}`);
-	}
-
-	if (footerLine !== undefined) {
-		out.push(`${bColor("├")}${dimBorder("─".repeat(Math.max(0, safeWidth - 2)))}${bColor("┤")}`);
-		const clippedFoot = truncateToWidth(footerLine, innerWidth, "…");
-		const padFoot = " ".repeat(Math.max(0, innerWidth - visibleWidth(clippedFoot)));
-		out.push(`${bColor("│")} ${clippedFoot}${padFoot} ${bColor("│")}`);
-	}
-
-	out.push(`${bColor("╰")}${bColor("─".repeat(Math.max(0, safeWidth - 2)))}${bColor("╯")}`);
-	return out;
-}
 
 export function formatCompactTokens(n: number): string {
 	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;

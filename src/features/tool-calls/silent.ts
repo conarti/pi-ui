@@ -11,7 +11,7 @@ import {
 import { Markdown, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
 import { findChatContainer, getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
-import { isThinkingBlock } from "../transcript/thinking-block.ts";
+import { isThinkingBlock } from "../transcript/index.ts";
 import type { DisplayMode } from "./types.ts";
 import { captureViewport } from "./viewport.ts";
 import { SilentActivityAnimator } from "./activity.ts";

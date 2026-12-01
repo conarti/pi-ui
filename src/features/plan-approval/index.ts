@@ -6,18 +6,23 @@ import { fgRgb, renderCloseButton, renderPill, type HitBox } from "../../shared/
 import { t } from "../../shared/i18n.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import {
-	extractPlanSteps,
 	getSessionWorkflow,
 	MODE_META,
 	normalizeSessionMode,
 	SESSION_MODE_ORDER,
 	type SessionMode,
 } from "../../shared/session-workflow.ts";
-import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { openComposerPopover } from "../chrome/index.ts";
-import { confirmSafeToolCall, showPlanApproval } from "./approval-overlay.ts";
+import { openModePopoverBridge, requestRender } from "../../shared/ui-action-bridge.ts";
+import { confirmSafeToolCall, registerPlanApprovalCallbacks, showPlanApproval } from "./approval-overlay.ts";
 
-export { extractPlanSteps, showPlanApproval };
+export { showPlanApproval };
+
+registerPlanApprovalCallbacks({
+	setSessionMode,
+	updatePlanWidget,
+	approveAndExecutePlan,
+	revisePlanWithComments,
+});
 
 function isAssistantMessage(m: AgentMessage): m is AssistantMessage {
 	return m.role === "assistant" && Array.isArray(m.content);
@@ -443,7 +448,7 @@ export function registerPlanApprovalFeature(pi: ExtensionAPI): void {
 				return;
 			}
 			if (ctx.mode === "tui" && ctx.hasUI && args.trim() === "") {
-				openComposerPopover(pi, ctx, "mode");
+				openModePopoverBridge(pi, ctx);
 				return;
 			}
 			cycleSessionMode(pi, ctx);

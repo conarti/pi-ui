@@ -152,7 +152,7 @@ export function registerSupersededExtensionPredicate(
 }
 
 export function captureExternalCallerSignature(): string {
-	const rawStack = new Error().stack ?? "";
+	const rawStack = new Error("captureExternalCallerSignature").stack ?? "";
 	const frames = rawStack
 		.split("\n")
 		.slice(1)

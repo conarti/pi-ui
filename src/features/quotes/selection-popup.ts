@@ -47,9 +47,7 @@ import {
 } from "../../shared/selection-copy.ts";
 import { computeSelectionQuotePopupAnchor } from "./quote-model.ts";
 
-export const QUOTE_SELECTION_POPUP_LABEL = t("quotes.selectionPopup.label");
-export const QUOTE_SELECTION_POPUP_WIDTH = visibleWidth(` ${QUOTE_SELECTION_POPUP_LABEL} `);
-export const QUOTE_SELECTION_POPUP_HEIGHT = 1;
+const QUOTE_SELECTION_POPUP_HEIGHT = 1;
 
 type SelectionPopupAction = "copy" | "quote";
 

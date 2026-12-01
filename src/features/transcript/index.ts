@@ -10,6 +10,7 @@ import {
 	clearRecordedThinkingTimings,
 	getMeasuredThinkingDurations,
 	installAssistantTranscriptBlocks,
+	isThinkingBlock,
 	noteThinkingTurnStart,
 	observeAssistantThinkingMessage,
 	resetGlobalThinkingExpandState,
@@ -26,7 +27,7 @@ import {
 	type PromptPillHitTarget,
 } from "./user-prompt.ts";
 
-export { renderUserPromptCardLines, type PromptPillHitTarget };
+export { isThinkingBlock, renderUserPromptCardLines, type PromptPillHitTarget };
 
 export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	installMarkdownCardsAndHeadings();

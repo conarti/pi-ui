@@ -12,15 +12,18 @@ import { t } from "../../shared/i18n.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { isSlotOwnedByPiUi } from "../../shared/slot-arbitration.ts";
-import { runAppAction } from "../../shared/ui-action-bridge.ts";
-import { showCommandPalette } from "../command-palette/index.ts";
+import {
+	openCommandPaletteBridge as showCommandPalette,
+	runAppAction,
+	setShortcutsBarSync,
+} from "../../shared/ui-action-bridge.ts";
 import { cycleSessionMode } from "../plan-approval/index.ts";
 import {
 	acceptActivePromptSuggestion,
 	dismissActivePromptSuggestion,
 	hasActivePromptSuggestion,
 } from "../prompt-suggestion/index.ts";
-import { getActiveComposerEditor } from "./composer.ts";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import { openComposerPopover } from "./composer-popovers.ts";
 
 export interface ParkedAskUserController {
@@ -390,6 +393,8 @@ export function syncShortcutsBar(): void {
 		);
 	});
 }
+
+setShortcutsBarSync(syncShortcutsBar);
 
 export function disposeShortcutsBar(): void {
 	const state = getBarSlotState();

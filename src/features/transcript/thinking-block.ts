@@ -96,9 +96,6 @@ export function registerThinkingDisplayProvider(
 	getThinkingProviderSlot().provider = provider;
 }
 
-export function getThinkingDisplayProvider(): ThinkingDisplayProvider | undefined {
-	return getThinkingProviderSlot().provider;
-}
 
 export function resolveThinkingDisplayText(
 	rawThinking: string,

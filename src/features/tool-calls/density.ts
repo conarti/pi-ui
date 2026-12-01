@@ -18,10 +18,8 @@ import { getActiveGlobalTheme, isLightTheme, type RgbTuple } from "../../shared/
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { colorizeRgb } from "./color.ts";
 import {
-	classifyShellCommand as classifyShellExploration,
 	lookKind as classifyExploration,
 	pathOf,
-	type LookKind,
 } from "./classic-rows.ts";
 import { isEmptyOutput, shellOutcome } from "./exploration-tail.ts";
 import { TOOL_DIAMOND, normalizeLineEndings, type RowStatus } from "./core.ts";
@@ -164,7 +162,7 @@ export function extractCommandOutput(
 	return { lines, exitCode };
 }
 
-export { classifyExploration, classifyShellExploration };
+export { classifyExploration };
 
 export interface ExplorationRowInput {
 	toolName: string;

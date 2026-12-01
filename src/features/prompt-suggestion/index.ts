@@ -24,23 +24,16 @@ import {
 import { getActivePromptChipRegistry } from "../prompt-chips/index.ts";
 import {
 	extractAssistantTextContent,
-	MAX_PROMPT_SUGGESTION_LENGTH,
 	PROMPT_SUGGESTION_INSTRUCTION,
 	sanitizePromptSuggestion,
 } from "./model.ts";
-import {
-	installExternalSuggestionSuperseder,
-	isSupersededExternalSuggestionExtension,
-} from "./supersede-external.ts";
+import { installExternalSuggestionSuperseder } from "./supersede-external.ts";
 
 export {
-	extractAssistantTextContent,
 	MAX_PROMPT_SUGGESTION_LENGTH,
-	PROMPT_SUGGESTION_INSTRUCTION,
 	sanitizePromptSuggestion,
 } from "./model.ts";
 export {
-	installExternalSuggestionSuperseder,
 	isSupersededExternalSuggestionExtension,
 } from "./supersede-external.ts";
 

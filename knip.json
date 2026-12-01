@@ -1,0 +1,21 @@
+{
+	"$schema": "https://unpkg.com/knip@6/schema.json",
+	"entry": [
+		"src/index.ts"
+	],
+	"project": [
+		"src/**/*.ts",
+		"tests/**/*.ts",
+		"scripts/*.mjs"
+	],
+	"ignoreBinaries": [
+		"pbcopy"
+	],
+	"ignoreDependencies": [
+		"@commitlint/cli"
+	],
+	"ignoreIssues": {
+		"tests/harness/**": ["exports", "types"]
+	},
+	"ignoreExportsUsedInFile": true
+}

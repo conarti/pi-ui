@@ -59,22 +59,8 @@ import {
 } from "./telemetry.ts";
 
 export {
-	aggregateSessionTelemetry,
-	buildSessionUsageMarkdownTable,
-	computeStepMetrics,
-	formatCompletionTimestamp,
-	formatMetricsDuration,
-	formatMetricsRate,
 	LEGACY_STAMP_ENTRY_TYPE,
 	METRICS_ENTRY_TYPE,
-	normalizeLegacyPiStamp,
-	normalizeResponseMetricsEntry,
-	type ComputedStepMetrics,
-	type ModelEffortSummary,
-	type ResponseMetricsData,
-	type SessionTelemetrySummary,
-	type StepMetricsRecord,
-	type TurnTelemetrySummary,
 } from "./telemetry.ts";
 
 export type ContextInspectorTab = "context" | "usage" | "session";

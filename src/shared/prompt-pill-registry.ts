@@ -29,8 +29,21 @@ export type PromptPillFormatter = (
 	context: PromptPillFormatContext,
 ) => string | PromptPillFormatResult;
 
+export interface TurnPromptReconstructOptions {
+	readonly timestamp?: number | string;
+	readonly messageId?: string;
+	readonly entries?: readonly unknown[];
+	readonly cwd?: string;
+}
+
+export type TurnPromptReconstructor = (
+	rawPrompt: string,
+	options?: TurnPromptReconstructOptions,
+) => string;
+
 interface FormatterSlot {
 	formatter?: PromptPillFormatter;
+	reconstructor?: TurnPromptReconstructor;
 }
 
 function getFormatterSlot(): FormatterSlot {
@@ -53,4 +66,18 @@ export function registerPromptPillFormatter(formatter: PromptPillFormatter | und
 
 export function getPromptPillFormatter(): PromptPillFormatter | undefined {
 	return getFormatterSlot().formatter;
+}
+
+export function registerTurnPromptReconstructor(
+	reconstructor: TurnPromptReconstructor | undefined,
+): void {
+	getFormatterSlot().reconstructor = reconstructor;
+}
+
+export function reconstructTurnPrompt(
+	rawPrompt: string,
+	options?: TurnPromptReconstructOptions,
+): string {
+	const fn = getFormatterSlot().reconstructor;
+	return fn ? fn(rawPrompt, options) : rawPrompt;
 }

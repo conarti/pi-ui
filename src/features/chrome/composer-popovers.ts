@@ -23,8 +23,9 @@ import { createBracketedPasteTracker, matchesLayoutChord } from "../../shared/ke
 import { createSingleLineInput, hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { getSessionWorkflow, MODE_META, type SessionMode } from "../../shared/session-workflow.ts";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
+import { setModePopoverOpener } from "../../shared/ui-action-bridge.ts";
 import { setSessionMode } from "../plan-approval/index.ts";
-import { getActiveComposerEditor } from "./composer.ts";
 
 export type ComposerPopoverKind = "model" | "thinking" | "mode";
 
@@ -33,6 +34,10 @@ export const COMPOSER_POPOVER_ORDER: readonly ComposerPopoverKind[] = [
 	"thinking",
 	"mode",
 ];
+
+setModePopoverOpener((pi, ctx) => {
+	openComposerPopover(pi, ctx, "mode");
+});
 
 const POPOVER_MODE_ORDER: readonly SessionMode[] = ["always-approve", "auto", "plan"];
 const STANDARD_THINKING_LEVELS: readonly ThinkingLevel[] = [

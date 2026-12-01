@@ -13,7 +13,6 @@ export const CORE_RENDERER_TOOLS = new Set<string>([
 ]);
 
 export type CompactToolName = (typeof SUPPORTED_TOOLS)[number];
-export type ShellToolName = "bash" | "powershell";
 export type ToolArgs = Record<string, unknown>;
 export type BuiltInDefinition = ToolDefinition<any, any, any>;
 

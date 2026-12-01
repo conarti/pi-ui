@@ -1,0 +1,15 @@
+{
+	"path": ["src"],
+	"pattern": "**/*.ts",
+	"ignore": ["**/*.test.ts", "**/*.md", "**/.git/**", "**/node_modules/**"],
+	"minLines": 10,
+	"kind": ["semantic"],
+	"reporters": ["ai"],
+	"noTips": true,
+	"semantic": {
+		"enabled": true,
+		"model": "CodeRankEmbed",
+		"scope": "same",
+		"cache": true
+	}
+}

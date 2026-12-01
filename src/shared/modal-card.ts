@@ -27,7 +27,7 @@ import {
 import { createBracketedPasteTracker, matchesLayoutChord } from "./keyboard-layout.ts";
 import { claimHover } from "./runtime-hooks.ts";
 
-export { getThemeSurfacePalette, type PillVariant, type RgbTuple, type ThemeSurfacePalette };
+export { getThemeSurfacePalette, type PillVariant, type RgbTuple };
 
 type OverlayInspectableTui = TUI & {
 	getTopmostVisibleOverlay?: () => unknown;
@@ -139,10 +139,8 @@ export interface SingleLineInput {
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function firstSingleLineGrapheme(text: string): string {
-	for (const seg of graphemeSegmenter.segment(text)) {
-		return seg.segment;
-	}
-	return text[0] ?? " ";
+	const first = graphemeSegmenter.segment(text)[Symbol.iterator]().next();
+	return first.done ? (text[0] ?? " ") : first.value.segment;
 }
 
 /**

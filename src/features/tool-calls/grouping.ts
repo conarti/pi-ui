@@ -24,7 +24,7 @@ import {
 	type ExploreAction,
 	type Segment,
 } from "./exploration-tail.ts";
-import { LEGACY_STAMP_ENTRY_TYPE, METRICS_ENTRY_TYPE } from "../context-inspector/telemetry.ts";
+import { LEGACY_STAMP_ENTRY_TYPE, METRICS_ENTRY_TYPE } from "../context-inspector/index.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { withPiUiConfigRenderPass } from "../../shared/pi-ui-config.ts";

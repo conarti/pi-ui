@@ -34,12 +34,16 @@ import {
 	TOOL_DENSITY_PRESETS,
 	updatePiUiUserConfig,
 } from "../../shared/pi-ui-config.ts";
-import { syncShortcutsBar } from "../chrome/index.ts";
-import { notifyLiveToolDensityChange } from "../tool-calls/command.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import { COMMAND_PALETTE_CHORD, dispatchLocalShortcut } from "../../shared/slot-arbitration.ts";
 import { getSessionWorkflow, MODE_META } from "../../shared/session-workflow.ts";
-import { requestRender, runAppAction } from "../../shared/ui-action-bridge.ts";
+import {
+	requestRender,
+	runAppAction,
+	setCommandPaletteOpener,
+	syncShortcutsBarBridge as syncShortcutsBar,
+} from "../../shared/ui-action-bridge.ts";
+import { notifyLiveToolDensityChange } from "../tool-calls/index.ts";
 import {
 	invalidateResponseMetricsRows,
 	showContextInspector,
@@ -71,6 +75,8 @@ function fuzzyMatch(query: string, target: string): boolean {
 	}
 	return qi === q.length;
 }
+
+setCommandPaletteOpener((pi, ctx) => showCommandPalette(pi, ctx));
 
 export async function showCommandPalette(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
 	if (ctx.mode !== "tui") return;

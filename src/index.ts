@@ -2,18 +2,20 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Editor, isKeyRelease } from "@earendil-works/pi-tui";
 import { registerAskUserFeature } from "./features/ask-user/index.ts";
 import {
-	getActiveComposerEditor,
-	mountComposer,
-	setActiveComposerEditor,
-} from "./features/chrome/composer.ts";
-import {
 	closeActiveComposerPopover,
+	createPinnedSessionHeaderSlot,
+	disposeShortcutsBar,
+	getActiveComposerEditor,
+	installExtensionWidgetMargins,
+	mountComposer,
+	mountSessionHeader,
+	mountShortcutsBar,
 	openComposerPopover,
-} from "./features/chrome/composer-popovers.ts";
-import { installExtensionWidgetMargins, resetMidTurnQueueUi } from "./features/chrome/mid-turn-queue.ts";
-import { disposeShortcutsBar, mountShortcutsBar, syncShortcutsBar } from "./features/chrome/shortcuts-bar.ts";
-import { registerComposerWorkingAnimation } from "./features/chrome/working-indicator.ts";
-import { createPinnedSessionHeaderSlot, mountSessionHeader } from "./features/chrome/header.ts";
+	registerComposerWorkingAnimation,
+	resetMidTurnQueueUi,
+	setActiveComposerEditor,
+	syncShortcutsBar,
+} from "./features/chrome/index.ts";
 import { registerCommandPaletteFeature } from "./features/command-palette/index.ts";
 import { registerContextInspectorFeature } from "./features/context-inspector/index.ts";
 import { createOutlineRailSlot, registerOutlineCommands } from "./features/outline-rail/index.ts";
@@ -22,9 +24,9 @@ import {
 	cycleSessionMode,
 	registerPlanApprovalFeature,
 	setSessionMode,
+	showPlanApproval,
 	updatePlanWidget,
 } from "./features/plan-approval/index.ts";
-import { showPlanApproval } from "./features/plan-approval/approval-overlay.ts";
 import {
 	bindStickyExpandKey,
 	getStickyConfig,

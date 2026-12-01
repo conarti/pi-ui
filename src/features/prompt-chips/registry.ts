@@ -1283,6 +1283,8 @@ export function getActivePromptChipRegistry(): PromptChipRegistry {
 	return g[REGISTRY_KEY]!;
 }
 
+import { registerTurnPromptReconstructor } from "../../shared/prompt-pill-registry.ts";
+
 export function reconstructTurnPromptText(
 	rawPrompt: string,
 	options?: {
@@ -1316,3 +1318,5 @@ export function reconstructTurnPromptText(
 	);
 	return reconstructed.displayText;
 }
+
+registerTurnPromptReconstructor(reconstructTurnPromptText);

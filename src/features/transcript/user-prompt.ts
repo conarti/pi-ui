@@ -9,7 +9,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	Spacer,
-	stripTerminalSequences,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -44,19 +43,12 @@ import {
 	getPromptPillFormatter,
 	registerPromptPillFormatter,
 	type PromptPillDescriptor,
-	type PromptPillFormatContext,
-	type PromptPillFormatResult,
-	type PromptPillFormatter,
 } from "../../shared/prompt-pill-registry.ts";
 import { getActivePromptChipRegistry, reconstructTurnPromptText } from "../prompt-chips/index.ts";
 
 export {
 	getPromptPillFormatter,
 	registerPromptPillFormatter,
-	type PromptPillDescriptor,
-	type PromptPillFormatContext,
-	type PromptPillFormatResult,
-	type PromptPillFormatter,
 };
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";

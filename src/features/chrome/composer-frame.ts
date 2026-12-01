@@ -46,10 +46,8 @@ export interface ComposerWorkingIndicatorProbe {
 const frameGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function firstFrameGrapheme(text: string): string {
-	for (const segment of frameGraphemeSegmenter.segment(text)) {
-		return segment.segment;
-	}
-	return text[0] ?? "";
+	const first = frameGraphemeSegmenter.segment(text)[Symbol.iterator]().next();
+	return first.done ? (text[0] ?? "") : first.value.segment;
 }
 
 export function fitExactComposerWidth(text: string, targetWidth: number): string {

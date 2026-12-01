@@ -1,0 +1,16 @@
+{
+	"path": ["src"],
+	"pattern": "**/*.ts",
+	"ignore": ["**/*.test.ts", "**/*.md", "**/.git/**", "**/node_modules/**"],
+	"ignorePattern": ["import\\s+(?:type\\s+)?(?:[\\w$*{}\\s,]+?\\s+from\\s+)?['\"][^'\"\\n]+['\"]"],
+	"minLines": 10,
+	"ignoreIdentifiers": "consistent",
+	"similarity": 0.8,
+	"baseline": "baselines/jscpd-baseline.json",
+	"failOnNewClones": 0,
+	"failOnEmpty": true,
+	"threshold": 2.25,
+	"reporters": ["console"],
+	"silent": true,
+	"noTips": true
+}

@@ -16,11 +16,14 @@ import { paletteOf } from "./color.ts";
 import { hasAuthorRenderers, syncNativeToolTimer } from "./rendering.ts";
 import {
 	loadEffectiveConfig,
+	notifyLiveToolDensityChange,
 	registerCompactToolsCommand,
 	registerDensityCommand,
 	setLiveToolDensityListener,
 	setSessionStyleOverride,
 } from "./command.ts";
+
+export { notifyLiveToolDensityChange };
 import { clearRowResolver, installToolRowPatch, setRowResolver, type RowRenderers, type ToolRow } from "./custom.ts";
 import {
 	formatResultLineSummary,

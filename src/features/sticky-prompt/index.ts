@@ -41,18 +41,10 @@ import {
 } from "./sticky-state.ts";
 
 export {
-	computeStickyMaxContentLines,
-	findAdjacentMountedTurn,
 	materializeStickyOverlayRender,
 	projectStickyOverlayGeometry,
-	pruneUnmountedExpandedIds,
 	resolveStickyClickAction,
-	resolveStickyReferenceTurn,
 	resolveStickyTurnSelection,
-	STICKY_COLLAPSED_MAX_CONTENT_LINES,
-	type StickyClickAction,
-	type StickyOverlayProjection,
-	type StickyTurnSelection,
 } from "./sticky-state.ts";
 
 export interface StickyPromptConfig {

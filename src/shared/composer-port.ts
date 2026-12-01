@@ -40,12 +40,17 @@ export interface ComposerEditorPort extends Component, Focusable {
 	setTextWithUndoSnapshot(text: string, preCapturedSnapshot?: unknown): void;
 	acceptTextWithUndoSnapshot(text: string): void;
 	clearDraftWithUndo(): void;
+	performUndo(): void;
 	isSessionIdle(): boolean;
 	isDraftCompletelyEmpty(): boolean;
 	isShowingAutocomplete(): boolean;
 	matchesKeybinding(data: string, action: string): boolean;
 	handleInput(data: string): void;
 	getRenderedBoxHeight(): number;
+	clearPopoverHoverState(): void;
+	addToHistory?(text: string): void;
+	getTransientHint(): { readonly kind: string; readonly text: string } | undefined;
+	triggerMidTurnAction(action: "steer" | "queue" | "send-now"): void;
 	getCharBeforeCursor(): string;
 	getCharAfterCursor(): string;
 	getVisualSlice(visualLineIndex: number, totalWidth?: number): ComposerVisualSlice | undefined;

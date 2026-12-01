@@ -28,11 +28,8 @@ import {
 	getComposerHooks,
 	listAllComposerHooks,
 	registerComposerHooks,
-	registerFeatureComposerHooks,
 	setActiveComposerEditor as setActiveComposerPort,
 	type ComposerEditorPort,
-	type ComposerHooks,
-	type ComposerPointerInfo,
 	type ComposerVisualSlice,
 } from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
@@ -94,19 +91,14 @@ import {
 } from "./mid-turn-queue.ts";
 import {
 	bindComposerWorkingIndicator,
-	buildWaveIndicator,
 } from "./working-indicator.ts";
 
 export {
-	buildWaveIndicator,
 	COMPOSER_PLACEHOLDER,
 	computeComposerMaxVisibleLines,
 	getComposerHooks,
 	registerComposerHooks,
-	registerFeatureComposerHooks,
 	type ComposerEditorPort,
-	type ComposerHooks,
-	type ComposerPointerInfo,
 	type ComposerTransientHint,
 	type ComposerTransientHintKind,
 	type ComposerVisualSlice,

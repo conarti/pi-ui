@@ -7,12 +7,17 @@
   "type": "module",
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
-    "lint": "node scripts/check-standards.mjs",
+    "lint": "oxlint -c oxlint.config.ts --deny-warnings src tests && node scripts/check-standards.mjs",
+    "deadcode": "knip",
+    "duplication": "jscpd --config .jscpd.json",
+    "duplication:baseline": "jscpd --config .jscpd.json --update-baseline",
+    "duplication:semantic:download": "jscpd --semantic-download CodeRankEmbed",
+    "duplication:semantic": "jscpd --config .jscpd.semantic.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "node scripts/typecheck.mjs",
-    "check": "npm run lint && npm run typecheck && npm test",
-    "check:bugfix": "node scripts/check-standards.mjs --bugfix && npm run typecheck && npm test"
+    "check": "npm run lint && npm run typecheck && npm run deadcode && npm run duplication && npm test",
+    "check:bugfix": "npm run lint && node scripts/check-standards.mjs --bugfix && npm run typecheck && npm run deadcode && npm run duplication && npm test"
   },
   "repository": {
     "type": "git",
@@ -49,7 +54,13 @@
     "typebox": "*"
   },
   "devDependencies": {
+    "@commitlint/cli": "^21.3.0",
+    "@commitlint/config-conventional": "^21.3.0",
     "@types/node": "^26.6.6",
+    "eslint-plugin-boundaries": "^7.4.5",
+    "jscpd": "^5.4.3",
+    "knip": "^6.49.0",
+    "oxlint": "^1.96.0",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
     "vitest": "^5.1.1"

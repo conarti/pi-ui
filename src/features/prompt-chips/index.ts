@@ -35,7 +35,7 @@ import {
 } from "../../shared/host-runtime.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import { copyToClipboard, hookMethod } from "../../shared/runtime-hooks.ts";
+import { copyToClipboard } from "../../shared/runtime-hooks.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	extractPastedImageFilesSync,

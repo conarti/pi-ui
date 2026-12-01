@@ -26,10 +26,6 @@ import {
 import { handleQuotesCommand, showQuotesManagerModal } from "./quotes-modal.ts";
 import {
 	installSelectionQuoteRuntimeHooks,
-	QUOTE_SELECTION_POPUP_HEIGHT,
-	QUOTE_SELECTION_POPUP_LABEL,
-	QUOTE_SELECTION_POPUP_WIDTH,
-	QuoteSelectionPopup,
 	SelectionQuoteOverlayController,
 } from "./selection-popup.ts";
 import {
@@ -39,21 +35,6 @@ import {
 } from "./supersede-quote-blocks.ts";
 
 export * from "./quote-model.ts";
-export { handleQuotesCommand, showQuotesManagerModal } from "./quotes-modal.ts";
-export {
-	installSelectionQuoteRuntimeHooks,
-	QUOTE_SELECTION_POPUP_HEIGHT,
-	QUOTE_SELECTION_POPUP_LABEL,
-	QUOTE_SELECTION_POPUP_WIDTH,
-	QuoteSelectionPopup,
-	SelectionQuoteOverlayController,
-} from "./selection-popup.ts";
-export {
-	installQuoteBlocksSuperseder,
-	isSupersededQuoteBlocksExtension,
-	scrubExternalQuoteBlocksUi,
-	withConartiInternalRegistration,
-} from "./supersede-quote-blocks.ts";
 
 export function insertQuoteIntoDraft(
 	ctx: ExtensionContext,
