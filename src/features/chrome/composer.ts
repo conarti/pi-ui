@@ -8,40 +8,82 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
-	CURSOR_MARKER,
 	Editor,
 	isKeyRelease,
 	matchesKey,
-	renderFakeCursor,
-	sliceByColumn,
-	truncateToWidth,
-	visibleWidth,
 	type EditorTheme,
 	type TUI,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { fgRgb, isLightTheme, renderPill, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import {
+	fgRgb,
+	isLightTheme,
+	type HitBox,
+	type RgbTuple,
+} from "../../shared/ansi.ts";
+import {
+	COMPOSER_PLACEHOLDER,
+	getActiveComposerEditor as getActiveComposerPort,
+	getComposerHooks,
+	listAllComposerHooks,
+	registerComposerHooks,
+	registerFeatureComposerHooks,
+	setActiveComposerEditor as setActiveComposerPort,
+	type ComposerEditorPort,
+	type ComposerHooks,
+	type ComposerPointerInfo,
+	type ComposerVisualSlice,
+} from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
-import { getSessionWorkflow, MODE_META } from "../../shared/session-workflow.ts";
 import { extractSkillInvocations } from "../../shared/skill-tags.ts";
-import { IMAGE_MARKER_RE } from "../prompt-chips/registry.ts";
 import {
 	isSlotOwnedByPiUi,
 	PI_UI_OWNER_ID,
 	registerSlotOwnershipChangeListener,
 } from "../../shared/slot-arbitration.ts";
-import { runAppAction, setAppActionRunner, setRequestRender } from "../../shared/ui-action-bridge.ts";
-import { setSessionMode } from "../plan-approval/index.ts";
-import { showPlanApproval } from "../plan-approval/approval-overlay.ts";
+import {
+	runAppAction,
+	setAppActionRunner,
+	setRequestRender,
+} from "../../shared/ui-action-bridge.ts";
+import { IMAGE_MARKER_RE } from "../prompt-chips/index.ts";
+import {
+	buildComposerVisualSlice,
+	classifyComposerEnterChord,
+	computeAtomicChipSpaceCollapseDelete,
+	computeAtomicWordBackwardStep,
+	computeAtomicWordForwardStep,
+	computeChipAutoSpaceInsertion,
+	computeComposerBoxGeometry,
+	computeComposerMaxVisibleLines,
+	hitTestComposerSpanAtCursor,
+	hitTestComposerSpanAtMouse,
+	mergeAtomicTokenSegments,
+	reassemblePasteStartPrefix,
+	resolveActiveTransientHint,
+	resolveComposerEnterDecision,
+	splitInPasteChunkAtEndMarker,
+	type ComposerTransientHint,
+	type ComposerTransientHintKind,
+	type ComposerVisualLineEntry,
+} from "./composer-draft-core.ts";
+import {
+	fitExactComposerWidth,
+	renderComposerBottomBorder,
+	renderComposerEmptyPlaceholderCell,
+	renderComposerLayoutLineWithCursor,
+	renderComposerTopBorder,
+	resolveComposerFrameBorderRgb,
+	type ComposerLayoutLine,
+	type ComposerWorkingIndicatorProbe,
+} from "./composer-frame.ts";
 import {
 	closeActiveComposerPopover,
-	getActiveComposerPopoverKind,
 	openComposerPopover,
 } from "./composer-popovers.ts";
 import {
@@ -53,112 +95,36 @@ import {
 import {
 	bindComposerWorkingIndicator,
 	buildWaveIndicator,
-	isComposerWorkingSuppressed,
-	renderInlineWorkingStatusBorder,
 } from "./working-indicator.ts";
 
-export { buildWaveIndicator };
-
-function fitExactWidth(text: string, targetWidth: number): string {
-	if (targetWidth <= 0) return "";
-	const w = visibleWidth(text);
-	if (w === targetWidth) return text;
-	if (w < targetWidth) return text + " ".repeat(targetWidth - w);
-	const sliced = sliceByColumn(text, 0, targetWidth, true);
-	const slicedW = visibleWidth(sliced);
-	return slicedW < targetWidth ? sliced + " ".repeat(targetWidth - slicedW) : sliced;
-}
-
-export const COMPOSER_PLACEHOLDER = t("composer.placeholder");
-
-/**
- * Вычисляет максимальное число видимых строк многострочного черновика Composer:
- * `clamp(4, floor(termRows * 0.35), 10)`.
- */
-export function computeComposerMaxVisibleLines(termRows: number): number {
-	const safeRows = Number.isFinite(termRows) ? Math.max(1, Math.floor(termRows)) : 24;
-	return Math.max(4, Math.min(10, Math.floor(safeRows * 0.35)));
-}
-
-export interface ComposerPointerInfo {
-	readonly hovered: boolean;
-	readonly mouseX?: number;
-	readonly mouseY?: number;
-	readonly screenX?: number;
-	readonly screenY?: number;
-	readonly width?: number;
-}
-
-export interface ComposerHooks {
-	interceptInput?(data: string, editor: PiUiComposerEditor): boolean;
-	interceptEmptyDraftInput?(data: string, editor: PiUiComposerEditor): boolean;
-	getEmptyPlaceholder?(editor: PiUiComposerEditor): string | undefined;
-	onEmptyPlaceholderClick?(editor: PiUiComposerEditor): boolean;
-	hasDraftAttachments?(): boolean;
-	transformPaste?(pastedText: string, editor: PiUiComposerEditor): string | undefined;
-	findAtomicTokenSpans?(text: string, editor: PiUiComposerEditor): ReadonlyArray<{ start: number; end: number }>;
-	decorateRenderedLine?(line: string, visualLineIndex: number, editor: PiUiComposerEditor): string;
-	onDraftChanged?(text: string, editor: PiUiComposerEditor): void;
-	onPointerOrCursorChange?(info: ComposerPointerInfo, editor: PiUiComposerEditor): void;
-	captureUndoState?(editor: PiUiComposerEditor): unknown;
-	restoreUndoState?(snapshot: unknown, editor: PiUiComposerEditor): void;
-}
-
-const COMPOSER_HOOKS_KEY = Symbol.for("conarti.pi-ui.composer-hooks.v1");
-const COMPOSER_FEATURE_HOOKS_KEY = Symbol.for("conarti.pi-ui.composer-feature-hooks.v1");
-const ACTIVE_COMPOSER_KEY = Symbol.for("conarti.pi-ui.active-composer.v1");
-const COMPOSER_FACTORY_ORIGIN = Symbol.for("conarti.pi-ui.composer-factory-origin.v1");
-const UPSTREAM_EDITOR_FACTORIES = new WeakMap<object, ReturnType<ExtensionContext["ui"]["getEditorComponent"]>>();
-const composerGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
-function firstGrapheme(text: string): string {
-	for (const segment of composerGraphemeSegmenter.segment(text)) {
-		return segment.segment;
-	}
-	return text[0] ?? "";
-}
-
-function getFeatureComposerHooksMap(): Map<string, ComposerHooks> {
-	const g = globalThis as Record<symbol, Map<string, ComposerHooks> | undefined>;
-	if (!g[COMPOSER_FEATURE_HOOKS_KEY]) {
-		g[COMPOSER_FEATURE_HOOKS_KEY] = new Map();
-	}
-	return g[COMPOSER_FEATURE_HOOKS_KEY]!;
-}
+export {
+	buildWaveIndicator,
+	COMPOSER_PLACEHOLDER,
+	computeComposerMaxVisibleLines,
+	getComposerHooks,
+	registerComposerHooks,
+	registerFeatureComposerHooks,
+	type ComposerEditorPort,
+	type ComposerHooks,
+	type ComposerPointerInfo,
+	type ComposerTransientHint,
+	type ComposerTransientHintKind,
+	type ComposerVisualSlice,
+};
 
 export function getActiveComposerEditor(): PiUiComposerEditor | undefined {
-	return (globalThis as Record<symbol, PiUiComposerEditor | undefined>)[ACTIVE_COMPOSER_KEY];
+	return getActiveComposerPort<PiUiComposerEditor>();
 }
 
 export function setActiveComposerEditor(editor: PiUiComposerEditor | undefined): void {
-	(globalThis as Record<symbol, PiUiComposerEditor | undefined>)[ACTIVE_COMPOSER_KEY] = editor;
+	setActiveComposerPort(editor);
 }
 
-export function registerComposerHooks(hooks: ComposerHooks | undefined): void {
-	(globalThis as Record<symbol, ComposerHooks | undefined>)[COMPOSER_HOOKS_KEY] = hooks;
-}
-
-export function getComposerHooks(): ComposerHooks | undefined {
-	return (globalThis as Record<symbol, ComposerHooks | undefined>)[COMPOSER_HOOKS_KEY];
-}
-
-export function registerFeatureComposerHooks(
-	featureId: string,
-	hooks: ComposerHooks | undefined,
-): void {
-	const map = getFeatureComposerHooksMap();
-	if (hooks) {
-		map.set(featureId, hooks);
-	} else {
-		map.delete(featureId);
-	}
-}
-
-function listAllComposerHooks(): ComposerHooks[] {
-	const primary = getComposerHooks();
-	const extras = [...getFeatureComposerHooksMap().values()];
-	return primary ? [primary, ...extras] : extras;
-}
+const COMPOSER_FACTORY_ORIGIN = Symbol.for("conarti.pi-ui.composer-factory-origin.v1");
+const UPSTREAM_EDITOR_FACTORIES = new WeakMap<
+	object,
+	ReturnType<ExtensionContext["ui"]["getEditorComponent"]>
+>();
 
 export interface PiUiComposerDeps {
 	readonly pi: ExtensionAPI;
@@ -166,39 +132,39 @@ export interface PiUiComposerDeps {
 	readonly getTheme: () => Theme;
 }
 
-interface EditorLayoutLine {
-	readonly text: string;
-	readonly hasCursor: boolean;
-	readonly cursorPos?: number;
-}
-
-interface EditorInternals {
-	lastWidth?: number;
-	state: { lines: string[]; cursorLine: number; cursorCol: number };
-	lastAction: unknown;
+interface EditorInternals extends ComposerWorkingIndicatorProbe {
+	state: {
+		lines: string[];
+		cursorLine: number;
+		cursorCol: number;
+	};
 	scrollOffset: number;
-	renderedVisibleLineCount: number;
-	renderedAutocompleteHeight?: number;
-	autocompleteState?: unknown;
-	autocompleteList?: { render(width: number): string[] };
+	lastWidth?: number;
+	lastAction: string | null;
 	isInPaste?: boolean;
 	pasteBuffer?: string;
-	undoStack?: { length: number; clear?: () => void };
+	keybindings?: KeybindingsManager;
+	undoStack?: { readonly length: number; clear?: () => void };
 	setCursorCol(col: number): void;
 	isEditorEmpty(): boolean;
 	insertTextAtCursor(text: string): void;
-	layoutText?(contentWidth: number): EditorLayoutLine[];
+	pushUndoSnapshot(): void;
+	undo(): void;
+	normalizeText?(text: string): string;
+	renderedVisibleLineCount?: number;
+	renderedAutocompleteHeight?: number;
+	autocompleteState?: "regular" | "force" | null;
+	autocompleteList?: { render(width: number): string[] };
+	layoutText?(contentWidth: number): ComposerLayoutLine[];
+	buildVisualLineMap?(width: number): ComposerVisualLineEntry[];
 	segment?(text: string, mode: "grapheme" | "word"): Iterable<Intl.SegmentData>;
-	buildVisualLineMap?(width: number): Array<{ logicalLine: number; startCol: number; length: number }>;
 }
 
-export interface ComposerVisualSlice {
-	readonly logicalLineIndex: number;
-	readonly logicalLine: string;
-	readonly startCol: number;
-	readonly length: number;
+interface ComposerRedoEntry {
+	readonly lines: string[];
 	readonly cursorLine: number;
 	readonly cursorCol: number;
+	readonly chipSnapshot: unknown;
 }
 
 const baseEditorProto = Editor.prototype as unknown as {
@@ -211,22 +177,7 @@ const baseEditorProto = Editor.prototype as unknown as {
 	undo(): void;
 };
 
-export type ComposerTransientHintKind = "esc-clear" | "ctrl-c-stop";
-
-export interface ComposerTransientHint {
-	readonly kind: ComposerTransientHintKind;
-	readonly text: string;
-	readonly expiresAt: number;
-}
-
-interface ComposerRedoEntry {
-	readonly lines: string[];
-	readonly cursorLine: number;
-	readonly cursorCol: number;
-	readonly chipSnapshot: unknown;
-}
-
-export class PiUiComposerEditor extends CustomEditor {
+export class PiUiComposerEditor extends CustomEditor implements ComposerEditorPort {
 	private deps: PiUiComposerDeps;
 	private editorHovered = false;
 	private hoveredBadge: string | null = null;
@@ -244,6 +195,7 @@ export class PiUiComposerEditor extends CustomEditor {
 	private transientHintTimer: ReturnType<typeof setTimeout> | undefined;
 	private lastEmptyEscAt = 0;
 	private lastQueuedAt = 0;
+	private pendingPasteStartPrefix = "";
 
 	constructor(
 		tui: TUI,
@@ -272,16 +224,12 @@ export class PiUiComposerEditor extends CustomEditor {
 		readonly boxWidth: number;
 		readonly leftOffset: number;
 		readonly innerWidth: number;
-		readonly visualLines: Array<{ logicalLine: number; startCol: number; length: number }>;
+		readonly visualLines: ComposerVisualLineEntry[];
 	} {
 		const internal = this.internals();
-		const outerPad = computeOuterCanvasMargin(totalWidth);
-		const boxWidth = Math.max(1, totalWidth - outerPad * 2);
-		const compact = boxWidth < 9;
-		const leftOffset = outerPad + (compact ? 1 : 4);
-		const innerWidth = Math.max(1, compact ? boxWidth - 2 : boxWidth - 6);
-		const fallbackWrapWidth = Math.max(1, (compact ? Math.max(3, innerWidth) : innerWidth) - 1);
-		const wrapWidth = internal.lastWidth && internal.lastWidth > 0 ? internal.lastWidth : fallbackWrapWidth;
+		const geo = computeComposerBoxGeometry(totalWidth);
+		const wrapWidth =
+			internal.lastWidth && internal.lastWidth > 0 ? internal.lastWidth : geo.fallbackWrapWidth;
 		const visualLines =
 			internal.buildVisualLineMap?.(wrapWidth) ??
 			internal.state.lines.map((line, idx) => ({
@@ -289,7 +237,14 @@ export class PiUiComposerEditor extends CustomEditor {
 				startCol: 0,
 				length: line.length,
 			}));
-		return { compact, outerPad, boxWidth, leftOffset, innerWidth, visualLines };
+		return {
+			compact: geo.compact,
+			outerPad: geo.outerPad,
+			boxWidth: geo.boxWidth,
+			leftOffset: geo.leftOffset,
+			innerWidth: geo.innerWidth,
+			visualLines,
+		};
 	}
 
 	getTui(): TUI {
@@ -297,12 +252,11 @@ export class PiUiComposerEditor extends CustomEditor {
 	}
 
 	getTransientHint(): ComposerTransientHint | undefined {
-		if (!this.transientHint) return undefined;
-		if (Date.now() > this.transientHint.expiresAt) {
+		const check = resolveActiveTransientHint(this.transientHint, Date.now());
+		if (check.expired) {
 			this.clearTransientHint();
-			return undefined;
 		}
-		return this.transientHint;
+		return check.active;
 	}
 
 	private showTransientHint(kind: ComposerTransientHintKind, durationMs: number): void {
@@ -352,7 +306,7 @@ export class PiUiComposerEditor extends CustomEditor {
 	performUndo(): void {
 		const hooks = getComposerHooks();
 		this.clearTransientHint();
-		(this as unknown as { undo(): void }).undo();
+		this.internals().undo();
 		if (this.internals().isEditorEmpty()) {
 			this.acceptedSuggestionUndoArmed = false;
 		}
@@ -372,7 +326,7 @@ export class PiUiComposerEditor extends CustomEditor {
 		this.restoringUndo = true;
 		try {
 			this.pendingUndoCapture = { hasValue: true, value: currentChipSnap };
-			(this as unknown as { pushUndoSnapshot(): void }).pushUndoSnapshot();
+			internal.pushUndoSnapshot();
 			internal.state.lines = [...entry.lines];
 			internal.state.cursorLine = Math.max(
 				0,
@@ -418,7 +372,8 @@ export class PiUiComposerEditor extends CustomEditor {
 	}
 
 	getRenderedBoxHeight(): number {
-		return (this.internals().renderedVisibleLineCount ?? 1) + 2;
+		const visibleRows = Math.max(1, this.internals().renderedVisibleLineCount ?? 1);
+		return visibleRows + 2;
 	}
 
 	getCharBeforeCursor(): string {
@@ -475,16 +430,13 @@ export class PiUiComposerEditor extends CustomEditor {
 		const internal = this.internals();
 		const width = totalWidth ?? this.tui?.terminal?.columns ?? 80;
 		const { visualLines } = this.resolveBoxLayout(width);
-		const vl = visualLines[visualLineIndex];
-		if (!vl) return undefined;
-		return {
-			logicalLineIndex: vl.logicalLine,
-			logicalLine: internal.state.lines[vl.logicalLine] ?? "",
-			startCol: vl.startCol,
-			length: vl.length,
-			cursorLine: internal.state.cursorLine,
-			cursorCol: internal.state.cursorCol,
-		};
+		return buildComposerVisualSlice(
+			internal.state.lines,
+			internal.state.cursorLine,
+			internal.state.cursorCol,
+			visualLines,
+			visualLineIndex,
+		);
 	}
 
 	findSpanColumnAtMouse<TSpan extends { readonly start: number; readonly end: number }>(
@@ -495,67 +447,38 @@ export class PiUiComposerEditor extends CustomEditor {
 	): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined {
 		const internal = this.internals();
 		const { leftOffset, visualLines } = this.resolveBoxLayout(totalWidth);
-		const visibleRows = internal.renderedVisibleLineCount ?? Math.max(1, internal.state.lines.length);
-		if (mouseY < 1 || mouseY > visibleRows) return undefined;
-
-		const visualIdx = (internal.scrollOffset ?? 0) + (mouseY - 1);
-		const vl = visualLines[visualIdx];
-		if (!vl) return undefined;
-
-		const logicalLine = internal.state.lines[vl.logicalLine] ?? "";
-		const vlEnd = vl.startCol + vl.length;
-		for (const span of findSpans(logicalLine)) {
-			if (span.end <= vl.startCol || span.start >= vlEnd) continue;
-			const sliceStart = Math.max(vl.startCol, span.start);
-			const sliceEnd = Math.min(vlEnd, span.end);
-			const colStart = leftOffset + visibleWidth(logicalLine.slice(vl.startCol, sliceStart));
-			const colEnd = colStart + visibleWidth(logicalLine.slice(sliceStart, sliceEnd));
-			if (mouseX >= colStart && mouseX < colEnd) {
-				return { span, col: colStart, rowOffset: mouseY };
-			}
-		}
-		return undefined;
+		const visibleRows =
+			internal.renderedVisibleLineCount ?? Math.max(1, internal.state.lines.length);
+		return hitTestComposerSpanAtMouse({
+			mouseX,
+			mouseY,
+			leftOffset,
+			visibleRows,
+			scrollOffset: internal.scrollOffset ?? 0,
+			lines: internal.state.lines,
+			visualLines,
+			findSpans,
+		});
 	}
 
 	findSpanColumnAtCursor<TSpan extends { readonly start: number; readonly end: number }>(
 		totalWidth: number,
 		findSpans: (logicalLine: string) => ReadonlyArray<TSpan>,
 	): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined {
-		if (!this.focused) return undefined;
 		const internal = this.internals();
-		const line = internal.state.lines[internal.state.cursorLine] ?? "";
-		if (!line) return undefined;
-		const col = internal.state.cursorCol;
-		const spans = findSpans(line);
-		if (spans.length === 0) return undefined;
-
-		const matched =
-			spans.find((s) => s.start <= col && col < s.end) ??
-			spans.find(
-				(s) =>
-					s.end === col ||
-					(col === s.end + 1 && line[s.end] === " " && col === line.length),
-			);
-		if (!matched) return undefined;
-
 		const { leftOffset, visualLines } = this.resolveBoxLayout(totalWidth);
-		const targetVlIdx = visualLines.findIndex(
-			(vl) =>
-				vl.logicalLine === internal.state.cursorLine &&
-				matched.start >= vl.startCol &&
-				matched.start < vl.startCol + Math.max(1, vl.length),
-		);
-		const targetVl = targetVlIdx >= 0 ? visualLines[targetVlIdx] : undefined;
-		const sliceFrom = targetVl ? targetVl.startCol : 0;
 		const visibleRows = internal.renderedVisibleLineCount ?? Math.max(1, visualLines.length);
-		const rawRowOffset =
-			targetVlIdx >= 0 ? targetVlIdx - (internal.scrollOffset ?? 0) + 1 : 1;
-		const rowOffset = Math.max(1, Math.min(visibleRows, rawRowOffset));
-		return {
-			span: matched,
-			col: leftOffset + visibleWidth(line.slice(sliceFrom, matched.start)),
-			rowOffset,
-		};
+		return hitTestComposerSpanAtCursor({
+			focused: this.focused,
+			leftOffset,
+			visibleRows,
+			scrollOffset: internal.scrollOffset ?? 0,
+			lines: internal.state.lines,
+			cursorLine: internal.state.cursorLine,
+			cursorCol: internal.state.cursorCol,
+			visualLines,
+			findSpans,
+		});
 	}
 
 	syncDraftLinesWithCursor(
@@ -582,11 +505,10 @@ export class PiUiComposerEditor extends CustomEditor {
 	}
 
 	matchesKeybinding(data: string, action: string): boolean {
-		const kb = (this as unknown as { keybindings?: KeybindingsManager }).keybindings;
-		return Boolean(kb?.matches(data, action as AppKeybinding));
+		const kb = this.internals().keybindings;
+		return Boolean(kb?.matches(data, action as never));
 	}
 
-	/* InteractiveMode перезаписывает paddingX из настроек хоста сразу после фабрики */
 	override getPaddingX(): number {
 		return 0;
 	}
@@ -602,12 +524,7 @@ export class PiUiComposerEditor extends CustomEditor {
 	}
 
 	resolveFrameBorderRgb(): RgbTuple {
-		const st = getSessionWorkflow();
-		const light = isLightTheme(this.deps.getTheme());
-		if (st.mode === "plan") return light ? [180, 83, 9] : [196, 160, 92];
-		if (st.mode === "auto") return light ? [2, 132, 199] : [100, 178, 240];
-		if (st.isStreaming) return light ? [37, 99, 235] : [97, 175, 239];
-		return light ? [148, 163, 184] : [76, 91, 115];
+		return resolveComposerFrameBorderRgb(this.deps.getTheme());
 	}
 
 	private paintBorder(text: string): string {
@@ -624,26 +541,7 @@ export class PiUiComposerEditor extends CustomEditor {
 			if (!spans || spans.length === 0) {
 				return base;
 			}
-			const merged: Intl.SegmentData[] = [];
-			let spanIdx = 0;
-			for (const seg of base) {
-				while (spanIdx < spans.length && spans[spanIdx]!.end <= seg.index) {
-					spanIdx += 1;
-				}
-				const span = spanIdx < spans.length ? spans[spanIdx] : undefined;
-				if (span && seg.index >= span.start && seg.index < span.end) {
-					if (seg.index === span.start) {
-						merged.push({
-							segment: text.slice(span.start, span.end),
-							index: span.start,
-							input: text,
-						});
-					}
-				} else {
-					merged.push(seg);
-				}
-			}
-			return merged;
+			return mergeAtomicTokenSegments(base, spans, text);
 		};
 
 		self.moveWordBackwards = (): void => {
@@ -657,23 +555,17 @@ export class PiUiComposerEditor extends CustomEditor {
 				return;
 			}
 
-			let nonWsCol = state.cursorCol;
-			while (nonWsCol > 0 && /\s/u.test(line[nonWsCol - 1] ?? "")) {
-				if (spans.some((s) => s.end === nonWsCol)) break;
-				nonWsCol -= 1;
-			}
-			const hitSpan = spans.find((s) => s.start < nonWsCol && nonWsCol <= s.end);
-			if (hitSpan) {
+			const step = computeAtomicWordBackwardStep(line, state.cursorCol, spans);
+			if (step.kind === "jump-to-span") {
 				internal.lastAction = null;
-				internal.setCursorCol(hitSpan.start);
+				internal.setCursorCol(step.targetCol);
 				return;
 			}
 
-			const prevBoundary = spans.reduce((maxEnd, s) => (s.end <= nonWsCol && s.end > maxEnd ? s.end : maxEnd), 0);
 			const prevLineIdx = state.cursorLine;
 			baseEditorProto.moveWordBackwards.call(this);
-			if (state.cursorLine === prevLineIdx && state.cursorCol < prevBoundary) {
-				internal.setCursorCol(prevBoundary);
+			if (state.cursorLine === prevLineIdx && state.cursorCol < step.minCol) {
+				internal.setCursorCol(step.minCol);
 			}
 		};
 
@@ -682,32 +574,24 @@ export class PiUiComposerEditor extends CustomEditor {
 			const internal = this.internals();
 			const { state } = internal;
 			const line = state.lines[state.cursorLine] ?? "";
-			const spans = state.cursorCol < line.length ? hooks?.findAtomicTokenSpans?.(line, this) : undefined;
+			const spans =
+				state.cursorCol < line.length ? hooks?.findAtomicTokenSpans?.(line, this) : undefined;
 			if (!spans || spans.length === 0) {
 				baseEditorProto.moveWordForwards.call(this);
 				return;
 			}
 
-			let nonWsCol = state.cursorCol;
-			while (nonWsCol < line.length && /\s/u.test(line[nonWsCol] ?? "")) {
-				if (spans.some((s) => s.start === nonWsCol)) break;
-				nonWsCol += 1;
-			}
-			const hitSpan = spans.find((s) => s.start <= nonWsCol && nonWsCol < s.end);
-			if (hitSpan) {
+			const step = computeAtomicWordForwardStep(line, state.cursorCol, spans);
+			if (step.kind === "jump-to-span") {
 				internal.lastAction = null;
-				internal.setCursorCol(hitSpan.end);
+				internal.setCursorCol(step.targetCol);
 				return;
 			}
 
-			const nextBoundary = spans.reduce(
-				(minStart, s) => (s.start > nonWsCol && s.start < minStart ? s.start : minStart),
-				line.length,
-			);
 			const prevLineIdx = state.cursorLine;
 			baseEditorProto.moveWordForwards.call(this);
-			if (state.cursorLine === prevLineIdx && state.cursorCol > nextBoundary) {
-				internal.setCursorCol(nextBoundary);
+			if (state.cursorLine === prevLineIdx && state.cursorCol > step.maxCol) {
+				internal.setCursorCol(step.maxCol);
 			}
 		};
 
@@ -717,7 +601,12 @@ export class PiUiComposerEditor extends CustomEditor {
 			const transformed = hooks?.transformPaste?.(pastedText, this);
 			if (transformed !== undefined) {
 				const spans = hooks?.findAtomicTokenSpans?.(transformed, this);
-				if (spans && spans.length > 0 && spans[0]!.start === 0 && spans.at(-1)!.end === transformed.length) {
+				if (
+					spans &&
+					spans.length > 0 &&
+					spans[0]!.start === 0 &&
+					spans.at(-1)!.end === transformed.length
+				) {
 					this.insertChipTokenWithAutoSpaces(transformed, preCaptured);
 				} else {
 					this.insertTextWithUndoSnapshot(transformed, preCaptured);
@@ -848,30 +737,20 @@ export class PiUiComposerEditor extends CustomEditor {
 		}
 	}
 
-	/**
-	 * Вставляет токен `Prompt Chip` с автоматическими одиночными пробелами вокруг при соседстве
-	 * с непробельным текстом и завершающим пробелом для всех типов чипов (`Image`, `Paste`, `Quote`).
-	 */
 	insertChipTokenWithAutoSpaces(
 		token: string,
 		preCapturedSnapshot?: unknown,
 		options?: { readonly trailingSpace?: boolean },
 	): void {
-		if (!token) return;
-		const before = this.getCharBeforeCursor();
-		const after = this.getCharAfterCursor();
-		const alwaysTrailSpace = options?.trailingSpace ?? true;
-		const lead = before && !/\s/u.test(before) ? " " : "";
-		const trail = alwaysTrailSpace
-			? !after || !/\s/u.test(after)
-				? " "
-				: ""
-			: after && !/\s/u.test(after)
-				? " "
-				: "";
-		this.insertTextWithUndoSnapshot(`${lead}${token}${trail}`, preCapturedSnapshot);
-		/* Если справа уже есть непробельный текст ("foo|bar"), оставляем каретку сразу за чипом ("foo [chip]| bar") для атомарного Backspace; в конце строки каретка стоит после пробела ("[chip] |") */
-		if (after && !/\s/u.test(after) && trail === " ") {
+		const edit = computeChipAutoSpaceInsertion(
+			token,
+			this.getCharBeforeCursor(),
+			this.getCharAfterCursor(),
+			options,
+		);
+		if (!edit) return;
+		this.insertTextWithUndoSnapshot(edit.textToInsert, preCapturedSnapshot);
+		if (edit.stepCursorLeft) {
 			const internal = this.internals();
 			if (internal.state.cursorCol > 0) {
 				internal.setCursorCol(internal.state.cursorCol - 1);
@@ -879,10 +758,6 @@ export class PiUiComposerEditor extends CustomEditor {
 		}
 	}
 
-	/**
-	 * Удаляет атомарный `Prompt Chip` по `Backspace` или `Delete`, схлопывая дублирующийся пробел,
-	 * если чип был окружён одиночными пробелами с обеих сторон.
-	 */
 	private tryDeleteAtomicChipWithSpaceCollapse(direction: "backward" | "forward"): boolean {
 		const hooks = getComposerHooks();
 		if (!hooks?.findAtomicTokenSpans) return false;
@@ -890,27 +765,21 @@ export class PiUiComposerEditor extends CustomEditor {
 		const { state } = internal;
 		const line = state.lines[state.cursorLine] ?? "";
 		const spans = hooks.findAtomicTokenSpans(line, this);
-		if (spans.length === 0) return false;
-
-		const hit =
-			direction === "backward"
-				? spans.find((s) => s.end === state.cursorCol)
-				: spans.find((s) => s.start === state.cursorCol);
-		if (!hit) return false;
-
-		const hasLeadingSpace = hit.start > 0 && line[hit.start - 1] === " ";
-		const hasTrailingSpace = hit.end < line.length && line[hit.end] === " ";
-		if (!hasLeadingSpace || !hasTrailingSpace) return false;
+		const edit = computeAtomicChipSpaceCollapseDelete(
+			state.lines,
+			state.cursorLine,
+			state.cursorCol,
+			direction,
+			spans,
+		);
+		if (!edit) return false;
 
 		const preSnap = hooks.captureUndoState?.(this);
-		const nextLine = `${line.slice(0, hit.start)}${line.slice(hit.end + 1)}`;
-		const nextLines = [...state.lines];
-		nextLines[state.cursorLine] = nextLine;
 		this.pendingUndoCapture = { hasValue: true, value: preSnap };
 		try {
-			(this as unknown as { pushUndoSnapshot(): void }).pushUndoSnapshot();
-			state.lines = nextLines;
-			internal.setCursorCol(hit.start);
+			internal.pushUndoSnapshot();
+			state.lines = edit.nextLines;
+			internal.setCursorCol(edit.nextCursorCol);
 			this.onChange?.(this.getText());
 		} finally {
 			this.pendingUndoCapture = undefined;
@@ -922,14 +791,13 @@ export class PiUiComposerEditor extends CustomEditor {
 
 	setTextWithUndoSnapshot(text: string, preCapturedSnapshot?: unknown): void {
 		this.manualScrollActive = false;
-		const normalizedNext =
-			(this as unknown as { normalizeText?: (s: string) => string }).normalizeText?.(text) ?? text;
-		/* Editor.setText пропускает pushUndoSnapshot при неизменной строке (например, правка цитаты с тем же числом строк) */
+		const internal = this.internals();
+		const normalizedNext = internal.normalizeText?.(text) ?? text;
 		const sameText = preCapturedSnapshot !== undefined && this.getText() === normalizedNext;
 		this.pendingUndoCapture = { hasValue: true, value: preCapturedSnapshot };
 		try {
 			if (sameText) {
-				(this as unknown as { pushUndoSnapshot(): void }).pushUndoSnapshot();
+				internal.pushUndoSnapshot();
 			}
 			this.setText(text);
 		} finally {
@@ -956,10 +824,21 @@ export class PiUiComposerEditor extends CustomEditor {
 		}
 	}
 
-	override handleInput(data: string): void {
+	override handleInput(rawData: string): void {
 		this.manualScrollActive = false;
 		const internal = this.internals();
 		const hooks = getComposerHooks();
+		const reassembled = reassemblePasteStartPrefix(
+			rawData,
+			Boolean(internal.isInPaste),
+			this.pendingPasteStartPrefix,
+		);
+		this.pendingPasteStartPrefix = reassembled.nextPendingPrefix;
+		const data = reassembled.data;
+		if (!internal.isInPaste && data.length === 0) {
+			return;
+		}
+
 		if (internal.isInPaste) {
 			if ((internal.pasteBuffer ?? "") === "" && data.startsWith("\x1b[201~")) {
 				internal.isInPaste = false;
@@ -972,10 +851,18 @@ export class PiUiComposerEditor extends CustomEditor {
 				hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
 				return;
 			}
+			const split = splitInPasteChunkAtEndMarker(data);
+			if (split) {
+				baseEditorProto.handleInput.call(this, split.upToEnd);
+				this.handleInput(split.tail);
+				hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
+				return;
+			}
 			baseEditorProto.handleInput.call(this, data);
 			hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
 			return;
 		}
+
 		if (
 			!data.startsWith("\x1b[200~") &&
 			!isKeyRelease(data) &&
@@ -994,7 +881,6 @@ export class PiUiComposerEditor extends CustomEditor {
 			!isKeyRelease(data) &&
 			!hasBlockingModalOverlay(this.tui)
 		) {
-			/* Даже с открытым автодополнением Ctrl+Z не должен доходить до привязки SIGTSTP хоста. */
 			if (matchesLayoutChord(data, "ctrl+shift+z") || matchesLayoutChord(data, "ctrl+y")) {
 				this.performRedo();
 				return;
@@ -1003,7 +889,6 @@ export class PiUiComposerEditor extends CustomEditor {
 				this.performUndo();
 				return;
 			}
-
 		}
 		if (
 			!data.startsWith("\x1b[200~") &&
@@ -1011,11 +896,7 @@ export class PiUiComposerEditor extends CustomEditor {
 			!this.isShowingAutocomplete() &&
 			!hasBlockingModalOverlay(this.tui)
 		) {
-			/* Ctrl+C во время активного хода прерывает генерацию */
-			if (
-				(data === "\x03" || matchesLayoutChord(data, "ctrl+c")) &&
-				!this.isSessionIdle()
-			) {
+			if ((data === "\x03" || matchesLayoutChord(data, "ctrl+c")) && !this.isSessionIdle()) {
 				this.clearTransientHint();
 				this.deps.ctx.abort();
 				this.tui.requestRender();
@@ -1034,7 +915,6 @@ export class PiUiComposerEditor extends CustomEditor {
 				}
 			}
 
-			/* Каскадный Esc: никогда не прерывает активный ход; Esc×2 очищает черновик+чипы или открывает /tree */
 			if (data === "\x1b" || matchesKey(data, "escape")) {
 				if (closeActiveComposerPopover()) {
 					return;
@@ -1067,6 +947,7 @@ export class PiUiComposerEditor extends CustomEditor {
 			this.clearTransientHint();
 			this.lastEmptyEscAt = 0;
 		}
+
 		if (hooks?.interceptInput?.(data, this)) {
 			return;
 		}
@@ -1087,87 +968,47 @@ export class PiUiComposerEditor extends CustomEditor {
 			hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
 			return;
 		}
-		const isCtrlEnter =
-			matchesKey(data, "ctrl+enter") ||
-			matchesKey(data, "ctrl+return") ||
-			matchesKey(data, "super+enter") ||
-			matchesKey(data, "super+return") ||
-			data === "\x1b[13;5u" ||
-			data === "\x1b[27;5;13~" ||
-			data === "\x1b[13;9u" ||
-			data === "\x1b[27;9;13~";
-		const isAltEnter =
-			matchesKey(data, "alt+enter") ||
-			matchesKey(data, "alt+return") ||
-			data === "\x1b\r" ||
-			data === "\x1b\n";
-		const isShiftEnter =
-			matchesKey(data, "shift+enter") ||
-			matchesKey(data, "shift+return") ||
-			data === "\x1b[13;2u" ||
-			data === "\x1b[27;2;13~";
-		const isPlainEnter =
-			!isCtrlEnter &&
-			!isAltEnter &&
-			!isShiftEnter &&
-			(data === "\r" || matchesKey(data, "enter") || matchesKey(data, "return"));
 
-		if (!this.isShowingAutocomplete() && !hasBlockingModalOverlay(this.tui)) {
-			if (!this.isSessionIdle()) {
-				const expanded = (this.getExpandedText?.() ?? this.getText()).trim();
-				if (isCtrlEnter) {
-					if (expanded.length > 0) {
-						void sendNowDraftMidTurn(expanded, this);
-					} else if (hasQueuedMidTurnMessages() && Date.now() - this.lastQueuedAt >= 1000) {
-						void sendNowTopQueuedMidTurnItem();
-					}
-					return;
-				}
-				if (isAltEnter) {
-					if (expanded.length > 0) {
-						const behavior = loadPiUiUserConfig().midTurnEnter;
-						this.lastQueuedAt = Date.now();
-						if (behavior === "steer") {
-							runAppAction("app.message.followUp");
-						} else {
-							this.onSubmit?.(expanded);
-						}
-					}
-					return;
-				}
-				if (isPlainEnter) {
-					if (expanded.length === 0) {
-						if (hasQueuedMidTurnMessages() && Date.now() - this.lastQueuedAt >= 1000) {
-							void sendNowTopQueuedMidTurnItem();
-						}
-						return;
-					}
-					if (!expanded.startsWith("/")) {
-						const behavior = loadPiUiUserConfig().midTurnEnter;
-						this.lastQueuedAt = Date.now();
-						if (behavior === "queue") {
-							runAppAction("app.message.followUp");
-							return;
-						}
-					}
-				}
-			} else if (isCtrlEnter) {
-				const expanded = (this.getExpandedText?.() ?? this.getText()).trim();
-				if (expanded.length > 0) {
-					super.handleInput("\r");
-					hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
-					return;
-				}
-			} else if (isAltEnter) {
+		const enterDecision = resolveComposerEnterDecision({
+			chord: classifyComposerEnterChord(data),
+			isShowingAutocomplete: this.isShowingAutocomplete(),
+			hasBlockingModal: hasBlockingModalOverlay(this.tui),
+			isSessionIdle: this.isSessionIdle(),
+			expandedText: (this.getExpandedText?.() ?? this.getText()).trim(),
+			hasQueuedMessages: hasQueuedMidTurnMessages(),
+			msSinceLastQueue: Date.now() - this.lastQueuedAt,
+			midTurnEnterBehavior: loadPiUiUserConfig().midTurnEnter,
+		});
+
+		switch (enterDecision.kind) {
+			case "noop":
+				return;
+			case "send-now-draft":
+				void sendNowDraftMidTurn(enterDecision.expanded, this);
+				return;
+			case "send-now-queued":
+				void sendNowTopQueuedMidTurnItem();
+				return;
+			case "queue-followup":
+				this.lastQueuedAt = Date.now();
+				runAppAction("app.message.followUp");
+				return;
+			case "submit-steer":
+				this.lastQueuedAt = Date.now();
+				this.onSubmit?.(enterDecision.expanded);
+				return;
+			case "submit-idle":
+				super.handleInput("\r");
+				hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
+				return;
+			case "insert-newline":
 				baseEditorProto.handleInput.call(this, "\n");
 				hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
 				return;
-			}
-		} else if (isAltEnter) {
-			baseEditorProto.handleInput.call(this, "\n");
-			hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
-			return;
+			case "passthrough":
+				break;
 		}
+
 		const savedShortcut = this.onExtensionShortcut;
 		this.onExtensionShortcut = undefined;
 		try {
@@ -1178,405 +1019,41 @@ export class PiUiComposerEditor extends CustomEditor {
 		hooks?.onPointerOrCursorChange?.({ hovered: this.editorHovered }, this);
 	}
 
-	private renderRoundedTopBorder(boxWidth: number, outerPad = 0): string {
-		this.topHits = [];
-		const spanWidth = Math.max(0, boxWidth - 2);
-		const bLine = (s: string) => this.paintBorder(s);
-		const margin = " ".repeat(outerPad);
-		if (spanWidth === 0) {
-			return `${margin}${bLine("╭")}${bLine("╮")}${margin}`;
-		}
-
-		const { pi, ctx } = this.deps;
-		const theme = this.deps.getTheme();
-		const st = getSessionWorkflow();
-
-		const allPills: Array<{ id: string; str: string; onClick: () => void }> = [];
-		if (st.mode !== "always-approve") {
-			const meta = MODE_META[st.mode];
-			allPills.push({
-				id: "mode",
-				str: renderPill(meta.label, {
-					hovered: this.hoveredBadge === "mode",
-					active: true,
-					variant: st.mode === "plan" ? "warning" : "secondary",
-					theme,
-				}),
-				onClick: () => setSessionMode(pi, ctx, "always-approve"),
-			});
-		}
-		if (st.planLines.length > 0) {
-			const commentCount = Object.keys(st.planComments).length;
-			allPills.push({
-				id: "plan",
-				str: renderPill(
-					commentCount > 0
-						? t("composer.pill.planWithComments", { count: commentCount })
-						: t("composer.pill.plan"),
-					{
-						hovered: this.hoveredBadge === "plan",
-						active: true,
-						variant: "warning",
-						theme,
-					},
-				),
-				onClick: () => void showPlanApproval(pi, ctx),
-			});
-		}
-
-		let fittingPills = allPills;
-		const computePillsWidth = (list: typeof allPills) =>
-			list.reduce((sum, p) => sum + visibleWidth(p.str) + 1, 0);
-		while (fittingPills.length > 0 && computePillsWidth(fittingPills) + 2 > spanWidth) {
-			fittingPills = fittingPills.slice(0, -1);
-		}
-		const pillsWidth = computePillsWidth(fittingPills);
-
-		let leftStatus = "";
-		const activeTransientHint = !loadPiUiUserConfig().showShortcutsBar
-			? this.getTransientHint()
-			: undefined;
-		const anySelf = this as unknown as {
-			embedWorkingStatus?: boolean;
-			workingStatusIndicator?: {
-				kind?: string;
-				renderInBorder?: (maxWidth: number) => string;
-				renderSpinnerInBorder?: (maxWidth: number) => string;
-			};
-		};
-		/* Все индикаторы состояния (включая kind === "working" с 30fps волной и [stop]) рендерятся прямо на верхней рамке */
-		if (activeTransientHint) {
-			const hintRgb: RgbTuple = isLightTheme(theme) ? [180, 83, 9] : [229, 192, 123];
-			const maxHintW = Math.max(1, spanWidth - pillsWidth - 4);
-			const clippedHint = truncateToWidth(activeTransientHint.text, maxHintW, "…");
-			if (visibleWidth(clippedHint) > 0 && visibleWidth(clippedHint) + pillsWidth + 3 <= spanWidth) {
-				leftStatus = `${bLine("─")} ${fgRgb(hintRgb, clippedHint)} `;
-			}
-		} else if (
-			anySelf.embedWorkingStatus &&
-			anySelf.workingStatusIndicator?.kind === "working"
-		) {
-			const maxWorkingW = Math.max(1, spanWidth - pillsWidth - 4);
-			const customText = isComposerWorkingSuppressed()
-				? anySelf.workingStatusIndicator.renderInBorder?.(maxWorkingW)
-				: undefined;
-			const workingSegment = renderInlineWorkingStatusBorder(maxWorkingW, {
-				theme,
-				stopHovered: this.hoveredBadge === "working-stop",
-				customText,
-			});
-			const segW = visibleWidth(workingSegment.text);
-			if (segW > 0 && segW + pillsWidth + 3 <= spanWidth) {
-				leftStatus = `${bLine("─")} ${workingSegment.text} `;
-				if (workingSegment.stopOffset !== undefined && workingSegment.stopWidth !== undefined) {
-					const stopXStart = outerPad + 3 + workingSegment.stopOffset;
-					this.topHits.push({
-						id: "working-stop",
-						xStart: stopXStart,
-						xEnd: stopXStart + workingSegment.stopWidth,
-						y: 0,
-						onClick: () => this.abortActiveTurn(),
-					});
-				}
-			}
-		} else if (
-			anySelf.embedWorkingStatus &&
-			anySelf.workingStatusIndicator &&
-			anySelf.workingStatusIndicator.kind !== "working"
-		) {
-			const maxStatusW = Math.max(1, spanWidth - pillsWidth - 4);
-			let statusCandidate = anySelf.workingStatusIndicator.renderInBorder?.(maxStatusW) ?? "";
-			if (visibleWidth(statusCandidate) + pillsWidth + 4 > spanWidth) {
-				statusCandidate = anySelf.workingStatusIndicator.renderSpinnerInBorder?.(maxStatusW) ?? "";
-			}
-			if (visibleWidth(statusCandidate) > 0 && visibleWidth(statusCandidate) + pillsWidth + 3 <= spanWidth) {
-				leftStatus = `${bLine("─")} ${statusCandidate} `;
-			}
-		}
-
-		const leftPart = leftStatus || bLine("─");
-		const leftPartW = visibleWidth(leftPart);
-		const scrollOffset = this.internals().scrollOffset;
-		const visibleRows = Math.max(1, this.internals().renderedVisibleLineCount ?? 1);
-		const overflowLabel = scrollOffset > 0 ? ` ↑ ${scrollOffset} ` : "";
-		const overflowText = overflowLabel
-			? this.hoveredBadge === "scroll-up"
-				? theme.fg("accent", overflowLabel)
-				: theme.fg("dim", overflowLabel)
-			: "";
-		const overflowW = visibleWidth(overflowText);
-		const includeOverflow = overflowW > 0 && leftPartW + overflowW + pillsWidth + 1 <= spanWidth;
-
-		const fillCount = Math.max(
-			0,
-			spanWidth - leftPartW - (includeOverflow ? overflowW : 0) - pillsWidth,
-		);
-		let row = `${bLine("╭")}${leftPart}`;
-		if (includeOverflow) {
-			const leftDashes = Math.floor(fillCount / 2);
-			const rightDashes = fillCount - leftDashes;
-			const upXStart = outerPad + visibleWidth(row) + leftDashes;
-			this.topHits.push({
-				id: "scroll-up",
-				xStart: upXStart,
-				xEnd: upXStart + overflowW,
-				y: 0,
-				onClick: () => {
-					this.scrollDraftBy(-Math.max(1, visibleRows - 1));
-				},
-			});
-			row += `${bLine("─".repeat(leftDashes))}${overflowText}${bLine("─".repeat(rightDashes))}`;
-		} else {
-			row += bLine("─".repeat(fillCount));
-		}
-
-		let curX = outerPad + visibleWidth(row);
-		for (const pill of fittingPills) {
-			const pw = visibleWidth(pill.str);
-			this.topHits.push({
-				id: pill.id,
-				xStart: curX,
-				xEnd: curX + pw,
-				y: 0,
-				onClick: pill.onClick,
-			});
-			row += `${pill.str}${bLine("─")}`;
-			curX += pw + 1;
-		}
-
-		const remaining = Math.max(0, boxWidth - 1 - visibleWidth(row));
-		if (remaining > 0) {
-			row += bLine("─".repeat(remaining));
-		}
-		const closed = `${margin}${row}${bLine("╮")}${margin}`;
-		return fitExactWidth(closed, boxWidth + outerPad * 2);
-	}
-
-	private renderRoundedBottomBorder(
-		boxWidth: number,
-		outerPad: number,
-		hiddenBelow: number,
-		bottomRowY: number,
-	): string {
-		this.bottomHits = [];
-		const spanWidth = Math.max(0, boxWidth - 2);
-		const bLine = (s: string) => this.paintBorder(s);
-		const margin = " ".repeat(outerPad);
-		if (spanWidth === 0) {
-			return `${margin}${bLine("╰")}${bLine("╯")}${margin}`;
-		}
-
-		const { pi, ctx } = this.deps;
-		const theme = this.deps.getTheme();
-		const light = isLightTheme(theme);
-		const activePopover = getActiveComposerPopoverKind();
-		const visibleRows = Math.max(1, this.internals().renderedVisibleLineCount ?? 1);
-
-		const downLabel = hiddenBelow > 0 ? ` ↓ ${hiddenBelow} ` : "";
-		const downText = downLabel
-			? this.hoveredBadge === "scroll-down"
-				? theme.fg("accent", downLabel)
-				: theme.fg("dim", downLabel)
-			: "";
-		const downW = visibleWidth(downText);
-
-		/* Зоны нижней рамки: Model · (thinking) · mode */
-		let zones: Array<{ id: string; text: string; onClick: () => void }> = [];
-		if (spanWidth >= 32) {
-			const wf = getSessionWorkflow();
-			const modeMeta = MODE_META[wf.mode];
-			const thinkingLevel = pi.getThinkingLevel?.() ?? "off";
-			const rawModelLabel = ctx.model?.name || ctx.model?.id || t("composer.noModel");
-			const maxModelChars = Math.max(10, Math.min(28, spanWidth - 26));
-			const modelLabel = truncateToWidth(rawModelLabel, maxModelChars, "…");
-			const thinkingLabel = `(${thinkingLevel})`;
-			const modeLabel = modeMeta.label;
-
-			const paintZone = (
-				id: string,
-				popKind: "model" | "thinking" | "mode",
-				label: string,
-				modeRgb?: RgbTuple,
-			): string => {
-				const isHighlighted =
-					activePopover !== undefined ? activePopover === popKind : this.hoveredBadge === id;
-				if (isHighlighted) {
-					return fgRgb(light ? [29, 78, 216] : [125, 207, 255], label);
-				}
-				if (modeRgb) {
-					return fgRgb(modeRgb, label);
-				}
-				return theme.fg("muted", label);
-			};
-
-			const modeRgb: RgbTuple | undefined =
-				wf.mode === "plan"
-					? light
-						? [180, 83, 9]
-						: [229, 192, 123]
-					: wf.mode === "auto"
-						? light
-							? [2, 132, 199]
-							: [100, 178, 240]
-						: undefined;
-
-			zones = [
-				{
-					id: "popover-model",
-					text: paintZone("popover-model", "model", modelLabel),
-					onClick: () => openComposerPopover(pi, ctx, "model"),
-				},
-				{
-					id: "popover-thinking",
-					text: paintZone("popover-thinking", "thinking", thinkingLabel),
-					onClick: () => openComposerPopover(pi, ctx, "thinking"),
-				},
-				{
-					id: "popover-mode",
-					text: paintZone("popover-mode", "mode", modeLabel, modeRgb),
-					onClick: () => openComposerPopover(pi, ctx, "mode"),
-				},
-			];
-		}
-
-		const sep = theme.fg("dim", " · ");
-		const sepW = 3;
-		const zonesContentW =
-			zones.length > 0
-				? zones.reduce((sum, z) => sum + visibleWidth(z.text), 0) + sepW * (zones.length - 1)
-				: 0;
-		const trailingDashes = 2;
-		const rightBlockW = zones.length > 0 ? 1 + zonesContentW + 1 + trailingDashes : 0;
-		const includeZones = zones.length > 0 && rightBlockW + 2 <= spanWidth;
-
-		const availLeft = includeZones ? spanWidth - rightBlockW : spanWidth;
-		const includeDown = downW > 0 && downW + 2 <= availLeft;
-
-		let row = bLine("╰");
-		if (includeDown) {
-			const fillLeft = Math.max(0, availLeft - downW);
-			const leftDashes = Math.min(2, fillLeft);
-			const midDashes = fillLeft - leftDashes;
-			const downXStart = outerPad + 1 + leftDashes;
-			this.bottomHits.push({
-				id: "scroll-down",
-				xStart: downXStart,
-				xEnd: downXStart + downW,
-				y: bottomRowY,
-				onClick: () => {
-					this.scrollDraftBy(Math.max(1, visibleRows - 1));
-				},
-			});
-			row += `${bLine("─".repeat(leftDashes))}${downText}${bLine("─".repeat(midDashes))}`;
-		} else {
-			row += bLine("─".repeat(availLeft));
-		}
-
-		if (includeZones) {
-			row += " ";
-			let curX = outerPad + visibleWidth(row);
-			for (let i = 0; i < zones.length; i += 1) {
-				const zone = zones[i]!;
-				const zw = visibleWidth(zone.text);
-				this.bottomHits.push({
-					id: zone.id,
-					xStart: curX,
-					xEnd: curX + zw,
-					y: bottomRowY,
-					onClick: zone.onClick,
-				});
-				row += zone.text;
-				curX += zw;
-				if (i < zones.length - 1) {
-					row += sep;
-					curX += sepW;
-				}
-			}
-			row += ` ${bLine("─".repeat(trailingDashes))}`;
-		}
-
-		const closed = `${margin}${row}${bLine("╯")}${margin}`;
-		return fitExactWidth(closed, boxWidth + outerPad * 2);
-	}
-
-	private renderLayoutLineWithCursor(layoutLine: EditorLayoutLine, contentWidth: number): string {
-		const internal = this.internals();
-		let displayText = layoutLine.text;
-		let lineVisibleWidth = visibleWidth(layoutLine.text);
-		if (layoutLine.hasCursor && layoutLine.cursorPos !== undefined) {
-			const before = displayText.slice(0, layoutLine.cursorPos);
-			const after = displayText.slice(layoutLine.cursorPos);
-			const marker = this.focused ? CURSOR_MARKER : "";
-			if (after.length > 0) {
-				const segs = internal.segment
-					? [...internal.segment(after, "grapheme")]
-					: [...composerGraphemeSegmenter.segment(after)];
-				const head = segs[0]?.segment || "";
-				const restAfter = after.slice(head.length);
-				displayText = `${before}${marker}${renderFakeCursor(head)}${restAfter}`;
-			} else {
-				displayText = `${before}${marker}${renderFakeCursor(" ")}`;
-				lineVisibleWidth += 1;
-			}
-		}
-		const padding = " ".repeat(Math.max(0, contentWidth - lineVisibleWidth));
-		return `${displayText}${padding}`;
-	}
-
-	private renderEmptyPlaceholderCell(innerWidth: number, placeholderText = COMPOSER_PLACEHOLDER): string {
-		const theme = this.deps.getTheme();
-		const marker = this.focused ? CURSOR_MARKER : "";
-		const clipped = truncateToWidth(placeholderText, innerWidth, "…");
-		if (!clipped) {
-			return fitExactWidth(`${marker}${renderFakeCursor(" ")}`, innerWidth);
-		}
-		const head = firstGrapheme(clipped);
-		const rest = clipped.slice(head.length);
-		const styled = `${marker}${renderFakeCursor(theme.fg("dim", head))}${rest ? theme.fg("dim", rest) : ""}`;
-		return fitExactWidth(styled, innerWidth);
-	}
-
 	private abortActiveTurn(): void {
-		if (typeof this.deps.ctx.abort === "function") {
+		const session = (this.deps.ctx as unknown as { session?: { abort?: () => Promise<void> } })
+			.session;
+		if (typeof session?.abort === "function") {
+			void session.abort();
+		} else {
 			this.deps.ctx.abort();
-			return;
 		}
-		this.actionHandlers.get("app.interrupt")?.();
+		this.tui.requestRender();
 	}
 
 	override render(width: number): string[] {
-		this.topHits = [];
-		this.bottomHits = [];
-		if (width <= 0) return [""];
+		if (width <= 0) return [];
 		const bLine = (s: string) => this.paintBorder(s);
-		if (width === 1) return [bLine("╭"), bLine("│"), bLine("╰")];
-
-		if (width === 2) {
-			return [`${bLine("╭")}${bLine("╮")}`, `${bLine("│")}${bLine("│")}`, `${bLine("╰")}${bLine("╯")}`];
-		}
-
 		if (width < 9) {
-			const innerW = width - 2;
-			/* layoutWidth в Editor равен inner - 1; передаём минимум 3, чтобы wordWrapLine не зациклился на 2-колоночных глифах при maxWidth=1 */
+			const innerW = Math.max(1, width - 2);
 			const base = super.render(Math.max(3, innerW));
-			const visCount = this.internals().renderedVisibleLineCount ?? Math.max(1, base.length - 2);
+			const visCount =
+				this.internals().renderedVisibleLineCount ?? Math.max(1, base.length - 2);
 			this.totalVisualLineCount = Math.max(this.totalVisualLineCount, visCount);
 			const out: string[] = [`${bLine("╭")}${bLine("─".repeat(innerW))}${bLine("╮")}`];
-			for (let i = 0; i < visCount; i++) {
+			for (let i = 0; i < visCount; i += 1) {
 				const raw = base[1 + i] ?? "";
-				out.push(`${bLine("│")}${fitExactWidth(raw, innerW)}${bLine("│")}`);
+				out.push(`${bLine("│")}${fitExactComposerWidth(raw, innerW)}${bLine("│")}`);
 			}
 			out.push(`${bLine("╰")}${bLine("─".repeat(innerW))}${bLine("╯")}`);
-			for (let idx = visCount + 2; idx < base.length; idx++) {
-				out.push(` ${fitExactWidth(base[idx] ?? "", innerW)} `);
+			for (let idx = visCount + 2; idx < base.length; idx += 1) {
+				out.push(` ${fitExactComposerWidth(base[idx] ?? "", innerW)} `);
 			}
 			return out;
 		}
 
-		const outerPad = computeOuterCanvasMargin(width);
+		const geo = computeComposerBoxGeometry(width);
+		const { outerPad, boxWidth, innerWidth } = geo;
 		const outerMargin = " ".repeat(outerPad);
-		const boxWidth = width - outerPad * 2;
-		const innerWidth = boxWidth - 6;
 		const internal = this.internals();
 		const maxVisibleLines = computeComposerMaxVisibleLines(this.tui?.terminal?.rows ?? 24);
 		const layoutWidth = Math.max(1, innerWidth - 1);
@@ -1603,11 +1080,23 @@ export class PiUiComposerEditor extends CustomEditor {
 			const maxScrollOffset = Math.max(0, layoutLines.length - maxVisibleLines);
 			internal.scrollOffset = Math.max(0, Math.min(internal.scrollOffset, maxScrollOffset));
 
-			const slice = layoutLines.slice(internal.scrollOffset, internal.scrollOffset + maxVisibleLines);
+			const slice = layoutLines.slice(
+				internal.scrollOffset,
+				internal.scrollOffset + maxVisibleLines,
+			);
 			visibleRows = Math.max(1, slice.length);
 			internal.renderedVisibleLineCount = visibleRows;
 			hiddenBelow = Math.max(0, layoutLines.length - (internal.scrollOffset + slice.length));
-			visibleBodyRawLines = slice.map((ll) => this.renderLayoutLineWithCursor(ll, innerWidth));
+			visibleBodyRawLines = slice.map((ll) =>
+				renderComposerLayoutLineWithCursor({
+					layoutLine: ll,
+					contentWidth: innerWidth,
+					focused: this.focused,
+					segmentGraphemes: internal.segment
+						? (txt) => internal.segment!(txt, "grapheme")
+						: undefined,
+				}),
+			);
 
 			internal.renderedAutocompleteHeight = 0;
 			if (internal.autocompleteState && internal.autocompleteList) {
@@ -1638,10 +1127,27 @@ export class PiUiComposerEditor extends CustomEditor {
 			}
 		}
 
-		const out: string[] = [];
-		out.push(this.renderRoundedTopBorder(boxWidth, outerPad));
+		const topRendered = renderComposerTopBorder({
+			boxWidth,
+			outerPad,
+			pi: this.deps.pi,
+			ctx: this.deps.ctx,
+			theme,
+			paintBorder: bLine,
+			hoveredBadge: this.hoveredBadge,
+			transientHint: this.getTransientHint(),
+			statusProbe: internal,
+			scrollOffset: internal.scrollOffset,
+			visibleRows,
+			onAbortActiveTurn: () => this.abortActiveTurn(),
+			onScrollUp: (step) => {
+				this.scrollDraftBy(step);
+			},
+		});
+		this.topHits = topRendered.hits;
 
-		for (let i = 0; i < visibleRows; i++) {
+		const out: string[] = [topRendered.line];
+		for (let i = 0; i < visibleRows; i += 1) {
 			const visualIdx = internal.scrollOffset + i;
 			const leftPrefix =
 				visualIdx === 0
@@ -1651,24 +1157,45 @@ export class PiUiComposerEditor extends CustomEditor {
 
 			let cell: string;
 			if (isEmpty && i === 0) {
-				cell = this.renderEmptyPlaceholderCell(innerWidth, activePlaceholder ?? COMPOSER_PLACEHOLDER);
+				cell = renderComposerEmptyPlaceholderCell({
+					innerWidth,
+					theme,
+					focused: this.focused,
+					placeholderText: activePlaceholder ?? COMPOSER_PLACEHOLDER,
+				});
 			} else {
 				const rawInner = visibleBodyRawLines[i] ?? "";
 				const decorated = hooks?.decorateRenderedLine
 					? hooks.decorateRenderedLine(rawInner, visualIdx, this)
 					: rawInner;
-				cell = fitExactWidth(decorated, innerWidth);
+				cell = fitExactComposerWidth(decorated, innerWidth);
 			}
 
 			out.push(`${leftPrefix}${cell}${rightSuffix}`);
 		}
 
-		out.push(this.renderRoundedBottomBorder(boxWidth, outerPad, hiddenBelow, visibleRows + 1));
+		const bottomRendered = renderComposerBottomBorder({
+			boxWidth,
+			outerPad,
+			hiddenBelow,
+			bottomRowY: visibleRows + 1,
+			visibleRows,
+			pi: this.deps.pi,
+			ctx: this.deps.ctx,
+			theme,
+			paintBorder: bLine,
+			hoveredBadge: this.hoveredBadge,
+			onScrollDown: (step) => {
+				this.scrollDraftBy(step);
+			},
+		});
+		this.bottomHits = bottomRendered.hits;
+		out.push(bottomRendered.line);
 
 		const acLeftPad = " ".repeat(outerPad + 4);
 		const acRightPad = " ".repeat(outerPad + 2);
 		for (const acLine of autocompleteLines) {
-			out.push(`${acLeftPad}${fitExactWidth(acLine, innerWidth)}${acRightPad}`);
+			out.push(`${acLeftPad}${fitExactComposerWidth(acLine, innerWidth)}${acRightPad}`);
 		}
 
 		return out;
@@ -1686,7 +1213,6 @@ export class PiUiComposerEditor extends CustomEditor {
 		const inBox = boxEvent.y >= 0 && boxEvent.y < autocompleteStartRow;
 		let hoverStateChanged = false;
 
-		/* Локальная прокрутка переполненного черновика Composer с overscroll = "contain" */
 		if (boxEvent.type === "wheel" && boxEvent.wheelDelta && inBox) {
 			if (visualLines.length > visibleRows) {
 				const maxScroll = Math.max(0, visualLines.length - visibleRows);
@@ -1703,7 +1229,8 @@ export class PiUiComposerEditor extends CustomEditor {
 
 		const findBorderHit = (x: number, y: number): HitBox | undefined => {
 			if (y === 0) return this.topHits.find((h) => x >= h.xStart && x < h.xEnd);
-			if (y === bottomBorderRow) return this.bottomHits.find((h) => x >= h.xStart && x < h.xEnd);
+			if (y === bottomBorderRow)
+				return this.bottomHits.find((h) => x >= h.xStart && x < h.xEnd);
 			return undefined;
 		};
 
@@ -1745,7 +1272,6 @@ export class PiUiComposerEditor extends CustomEditor {
 			}
 		}
 
-		/* Перехватываем press на пилюлях и зонах рамок, чтобы быстрый повторный клик (<500мс) не запускал выделение слова */
 		if (
 			boxEvent.type === "press" &&
 			boxEvent.button === "left" &&

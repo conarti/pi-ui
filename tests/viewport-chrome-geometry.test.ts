@@ -10,6 +10,12 @@ import {
 	computeRailViewport,
 	wrapPreviewLines,
 } from "../src/features/outline-rail/rail-view.ts";
+import {
+	materializeStickyOverlayRender,
+	projectStickyOverlayGeometry,
+	resolveStickyClickAction,
+	resolveStickyTurnSelection,
+} from "../src/features/sticky-prompt/index.ts";
 import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
 import {
 	computeOuterCanvasMargin,
@@ -236,5 +242,82 @@ describe("Viewport chrome pure geometry and push-offset math", () => {
 				}
 			}
 		}
+	});
+
+	it("projects Sticky Prompt discriminated-union states, push-off separator masking, and click routing purely", () => {
+		const longTurn = makeIndexedTurn(0, 0, 8);
+		const secondTurn = makeIndexedTurn(1, 14, 3);
+		const turns = [longTurn, secondTurn];
+
+		const selAtScroll3 = resolveStickyTurnSelection({
+			disposed: false,
+			enabled: true,
+			cardWidth: 80,
+			hasContent: true,
+			turns,
+			scrollTop: 3,
+			viewportHeight: 24,
+			mode: "auto",
+			expandedIds: new Set(),
+		});
+		expect(selAtScroll3.status).toBe("selected");
+
+		/* При scrollTop=3 сама длинная карточка [0..8] ещё занимает 5 строк (>= fullHeight=5), проекция скрыта */
+		const hiddenSelfOverlap = projectStickyOverlayGeometry({
+			fullHeight: 5,
+			activeTurn: longTurn,
+			nextTurn: secondTurn,
+			scrollTop: 3,
+			mode: "auto",
+		});
+		expect(hiddenSelfOverlap.status).toBe("hidden");
+
+		/* При подходе следующего Turn на расстояние 4 (< fullHeight=5) нижняя строка-разделитель маскируется пробелами */
+		const touchingProj = projectStickyOverlayGeometry({
+			fullHeight: 5,
+			activeTurn: longTurn,
+			nextTurn: secondTurn,
+			scrollTop: 10,
+			mode: "auto",
+		});
+		expect(touchingProj).toEqual({
+			status: "visible",
+			fullHeight: 5,
+			visibleHeight: 4,
+			pushOffset: 1,
+			maskBottomSeparator: true,
+		});
+		const rendered = materializeStickyOverlayRender(
+			["r0", "r1", "r2", "r3", "r4"],
+			10,
+			touchingProj,
+		);
+		expect(rendered.visibleLines).toEqual(["r1", "r2", "r3", "          "]);
+
+		expect(
+			resolveStickyClickAction({
+				activeTurn: longTurn,
+				visibleHeight: 4,
+				pushOffset: 1,
+				localX: 6,
+				localY: 1,
+				pillHits: [{ id: "chip-1", xStart: 4, xEnd: 10, y: 2, onClick: () => {} }],
+				wasTruncated: true,
+				isExpanded: false,
+			}).kind,
+		).toBe("pill");
+
+		expect(
+			resolveStickyClickAction({
+				activeTurn: secondTurn,
+				visibleHeight: 3,
+				pushOffset: 0,
+				localX: 6,
+				localY: 1,
+				pillHits: [],
+				wasTruncated: false,
+				isExpanded: false,
+			}),
+		).toEqual({ kind: "jump-turn-start", turnIndex: 1 });
 	});
 });

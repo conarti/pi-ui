@@ -1,0 +1,369 @@
+import {
+	sliceByColumn,
+	stripTerminalSequences,
+	visibleWidth,
+	type Component,
+	type OverlayOptions,
+	type TUI,
+} from "@earendil-works/pi-tui";
+import { computeOuterCanvasMargin } from "../../src/shared/fullscreen-layout.ts";
+import {
+	getActiveHostRuntime,
+	getActiveViewportGeometry,
+	getFocusedHostComponent,
+	isSameHostTui,
+	unwrapHostTui,
+} from "../../src/shared/host-runtime.ts";
+import { isSlotOwnedByPiUi } from "../../src/shared/slot-arbitration.ts";
+import { getActiveComposerEditor } from "../../src/features/chrome/composer.ts";
+import { StickyPromptBar } from "../../src/features/sticky-prompt/index.ts";
+import { parseTerminalFrame } from "./terminal-screen.ts";
+
+interface RenderedOverlayBox {
+	readonly entry?: {
+		readonly component?: Component;
+		readonly options?: OverlayOptions;
+	};
+	readonly col: number;
+	readonly row: number;
+	readonly width: number;
+	readonly height: number;
+}
+
+interface InspectableAltRenderer {
+	readonly mode?: string;
+	readonly getScreenLines?: () => string[];
+	readonly renderedOverlayLayouts?: readonly RenderedOverlayBox[];
+}
+
+export interface FrameInvariantContext {
+	readonly tui: TUI;
+	readonly columns: number;
+	readonly rows: number;
+	readonly loadDefaultExtension: boolean;
+	readonly trueColor: boolean;
+	readonly closedOverlayComponents: WeakSet<object>;
+}
+
+const OUTLINE_RAIL_GLYPH_RE = /^[\s▲▼─━]*$/u;
+
+function isCellCoveredByOverlay(
+	overlays: readonly RenderedOverlayBox[],
+	col: number,
+	row: number,
+): boolean {
+	for (const ov of overlays) {
+		if (
+			col >= ov.col &&
+			col < ov.col + ov.width &&
+			row >= ov.row &&
+			row < ov.row + ov.height
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function isRowTouchedByOverlay(overlays: readonly RenderedOverlayBox[], row: number): boolean {
+	for (const ov of overlays) {
+		if (row >= ov.row && row < ov.row + ov.height) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function assertMarginSliceBlank(
+	line: string,
+	startCol: number,
+	sliceWidth: number,
+	overlays: readonly RenderedOverlayBox[],
+	row: number,
+	zoneLabel: string,
+	allowOutlineGlyphs = false,
+): void {
+	for (let c = startCol; c < startCol + sliceWidth; c += 1) {
+		if (isCellCoveredByOverlay(overlays, c, row)) return;
+	}
+	const plain = stripTerminalSequences(sliceByColumn(line, startCol, sliceWidth, true));
+	if (allowOutlineGlyphs && OUTLINE_RAIL_GLYPH_RE.test(plain)) {
+		return;
+	}
+	if (plain.trim().length > 0) {
+		throw new Error(
+			`[FrameInvariant] ${zoneLabel} margin (x=${startCol}..${startCol + sliceWidth - 1}) polluted at row ${row}: ${JSON.stringify(plain)}`,
+		);
+	}
+}
+
+/**
+ * Проверяет глобальные структурные инварианты каждого отрендеренного кадра TUI (ADR-0009):
+ * 1) размер кадра, отсутствие горизонтального переполнения и скрытый нативный скроллбар;
+ * 2) 3-строчную закреплённую шапку (`y = 0..2`: пустые отступы `0` и `2`, контент и внешние поля на `1`);
+ * 3) внешние поля карточек транскрипта и `Sticky Prompt` (`x = 2 .. width - 3`, в правом поле только `Outline Rail`);
+ * 4) выравнивание и поля рамки `Composer` (`╭..╮`, `│..│`, `╰..╯` строго на `x = 2 .. width - 3`);
+ * 5) границы и неперекрытие `Sticky Prompt`, сплошной RGB-фон оверлеев и отсутствие фокуса на закрытом оверлее.
+ */
+export function assertFrameInvariants(ctx: FrameInvariantContext): void {
+	const { tui, columns, rows, loadDefaultExtension, trueColor, closedOverlayComponents } = ctx;
+	const rawRenderer = unwrapHostTui(tui) as unknown as InspectableAltRenderer;
+
+	/* Инвариант фокуса: закрытый оверлей никогда не остаётся текущим focusedComponent */
+	const focused = getFocusedHostComponent(tui);
+	if (focused && typeof focused === "object" && closedOverlayComponents.has(focused)) {
+		throw new Error(
+			"[FrameInvariant] Closed overlay component still holds TUI focus after dismissal",
+		);
+	}
+
+	const tuiWithMode = tui as TUI & { mode?: string; getScreenLines?: () => string[] };
+	if (tuiWithMode.mode === "regular" || typeof tuiWithMode.getScreenLines !== "function") {
+		return;
+	}
+
+	const lines = tuiWithMode.getScreenLines();
+	if (lines.length === 0) {
+		return;
+	}
+
+	/* 1. Точная высота кадра и отсутствие горизонтального переполнения строк */
+	if (lines.length !== rows) {
+		throw new Error(
+			`[FrameInvariant] Fullscreen frame height mismatch: expected ${rows} rows, got ${lines.length}`,
+		);
+	}
+	for (let r = 0; r < lines.length; r += 1) {
+		const w = visibleWidth(lines[r] ?? "");
+		if (w > columns) {
+			throw new Error(
+				`[FrameInvariant] Row ${r} exceeds viewport width: visibleWidth=${w} > columns=${columns}`,
+			);
+		}
+	}
+
+	const runtime = getActiveHostRuntime();
+	if (!loadDefaultExtension || !runtime || !isSameHostTui(runtime.tui, tui) || !runtime.isFullscreen) {
+		return;
+	}
+
+	/* Скрытый нативный скроллбар хоста (ADR-0002) */
+	if (runtime.scroll && runtime.scroll.scrollbar !== "hidden") {
+		throw new Error(
+			`[FrameInvariant] ScrollView native scrollbar must stay "hidden" in fullscreen mode, got "${runtime.scroll.scrollbar}"`,
+		);
+	}
+
+	const overlays = Array.isArray(rawRenderer.renderedOverlayLayouts)
+		? rawRenderer.renderedOverlayLayouts
+		: [];
+	const outerPad = computeOuterCanvasMargin(columns);
+	const geo = getActiveViewportGeometry(tui);
+	const boxRect = geo?.boxRect;
+	const stickyRect = geo?.stickyRect;
+
+	/* 2. Трёхстрочная закреплённая шапка (y = 0..2) и её симметричные внешние поля */
+	if (
+		rows >= 8 &&
+		columns >= 24 &&
+		outerPad > 0 &&
+		isSlotOwnedByPiUi("header") &&
+		boxRect &&
+		boxRect.y === 3 &&
+		!isRowTouchedByOverlay(overlays, 0) &&
+		!isRowTouchedByOverlay(overlays, 1) &&
+		!isRowTouchedByOverlay(overlays, 2)
+	) {
+		const row0Plain = stripTerminalSequences(lines[0] ?? "").trim();
+		const row1 = lines[1] ?? "";
+		const row1Plain = stripTerminalSequences(row1).trim();
+		const row2Plain = stripTerminalSequences(lines[2] ?? "").trim();
+		if (row0Plain.length > 0 && row0Plain !== "✓ Copied") {
+			throw new Error(
+				`[FrameInvariant] Header top spacer row (y=0) must be blank, got ${JSON.stringify(row0Plain)}`,
+			);
+		}
+		if (row1Plain.length === 0) {
+			throw new Error("[FrameInvariant] Pinned header content row (y=1) rendered blank");
+		}
+		assertMarginSliceBlank(row1, 0, outerPad, overlays, 1, "Header left");
+		if (!row1Plain.endsWith("✓ Copied")) {
+			assertMarginSliceBlank(row1, columns - outerPad, outerPad, overlays, 1, "Header right");
+		}
+		if (row2Plain.length > 0 && row2Plain !== "✓ Copied") {
+			throw new Error(
+				`[FrameInvariant] Header bottom spacer row (y=2) must be blank, got ${JSON.stringify(row2Plain)}`,
+			);
+		}
+	}
+
+	/* 3. Геометрия Sticky Prompt и защита от перекрытия собственного длинного промпта */
+	const topSlot = runtime.viewportSlots?.topSlot;
+	if (topSlot instanceof StickyPromptBar) {
+		const fullH = topSlot.lastRenderedHeight;
+		const visH = topSlot.lastVisibleHeight;
+		const push = topSlot.lastPushOffset;
+		if (push < 0 || push > fullH) {
+			throw new Error(
+				`[FrameInvariant] StickyPrompt pushOffset out of bounds: pushOffset=${push}, fullHeight=${fullH}`,
+			);
+		}
+		if (visH < 0 || visH > fullH - push) {
+			throw new Error(
+				`[FrameInvariant] StickyPrompt visibleHeight out of bounds: visibleHeight=${visH}, fullHeight=${fullH}, pushOffset=${push}`,
+			);
+		}
+		const activeTurn = topSlot.getActivePrompt();
+		const scrollTop = runtime.scroll?.scrollTop ?? 0;
+		if (
+			topSlot.config.mode === "auto" &&
+			activeTurn &&
+			visH > 0 &&
+			activeTurn.start <= scrollTop &&
+			activeTurn.end - scrollTop >= fullH
+		) {
+			throw new Error(
+				`[FrameInvariant] StickyPrompt in auto mode overlaps its own prompt card (scrollTop=${scrollTop}, turn=[${activeTurn.start}..${activeTurn.end}], stickyHeight=${fullH})`,
+			);
+		}
+	}
+
+	/* 4. Клеточная проверка карточек ScrollView, рамки Composer и фона оверлеев */
+	const activeComposer = getActiveComposerEditor();
+	const checkFocusedComposer =
+		Boolean(activeComposer) &&
+		columns >= 24 &&
+		outerPad > 0 &&
+		isSlotOwnedByPiUi("composer.editorSlot") &&
+		overlays.length === 0 &&
+		getFocusedHostComponent(tui) === activeComposer;
+	const checkScrollSticky = Boolean(stickyRect && outerPad > 0 && columns >= 24);
+
+	if (!checkFocusedComposer && !checkScrollSticky && overlays.length === 0) {
+		return;
+	}
+
+	const snapshot = parseTerminalFrame(lines, columns);
+
+	/* Внешние поля и чистота фона плашки Sticky Prompt (x = 2 .. width - 3, справа допускается только Outline Rail) */
+	if (stickyRect && outerPad > 0 && columns >= 24) {
+		const stickyStart = Math.max(0, stickyRect.y);
+		const stickyEnd = Math.min(rows - 1, stickyRect.y + stickyRect.height - 1);
+		for (let r = stickyStart; r <= stickyEnd; r += 1) {
+			const line = lines[r] ?? "";
+			assertMarginSliceBlank(line, 0, outerPad, overlays, r, "StickyPrompt left");
+			assertMarginSliceBlank(
+				line,
+				columns - outerPad,
+				outerPad,
+				overlays,
+				r,
+				"StickyPrompt right",
+				true,
+			);
+
+			for (let c = 0; c < outerPad; c += 1) {
+				if (isCellCoveredByOverlay(overlays, c, r)) continue;
+				const leftCell = snapshot.cellAt(r, c);
+				if (leftCell && leftCell.bg.kind !== "default") {
+					throw new Error(
+						`[FrameInvariant] StickyPrompt background leaked into left outer margin at (${c},${r})`,
+					);
+				}
+			}
+			for (let c = columns - outerPad; c < columns; c += 1) {
+				if (isCellCoveredByOverlay(overlays, c, r)) continue;
+				const rightCell = snapshot.cellAt(r, c);
+				if (rightCell && rightCell.bg.kind !== "default") {
+					throw new Error(
+						`[FrameInvariant] StickyPrompt/OutlineRail background leaked into right outer margin at (${c},${r})`,
+					);
+				}
+			}
+		}
+	}
+
+	/* Проверка выравнивания рамки Composer (╭..╮, │..│, ╰..╯ на x = 2 .. columns - 3) и её внешних полей */
+	if (checkFocusedComposer) {
+		const leftBorderCol = outerPad;
+		const rightBorderCol = columns - outerPad - 1;
+		let topBorderRow = -1;
+		let bottomBorderRow = -1;
+		for (let r = rows - 1; r >= 3; r -= 1) {
+			const leftCh = snapshot.cellAt(r, leftBorderCol)?.char;
+			const rightCh = snapshot.cellAt(r, rightBorderCol)?.char;
+			if (bottomBorderRow === -1 && leftCh === "╰" && rightCh === "╯") {
+				bottomBorderRow = r;
+				continue;
+			}
+			if (bottomBorderRow !== -1 && leftCh === "╭" && rightCh === "╮") {
+				topBorderRow = r;
+				break;
+			}
+		}
+		if (topBorderRow === -1 || bottomBorderRow === -1 || bottomBorderRow <= topBorderRow) {
+			throw new Error(
+				`[FrameInvariant] Focused Composer rounded frame not aligned at x=${leftBorderCol}..${rightBorderCol} (top=${topBorderRow}, bottom=${bottomBorderRow})`,
+			);
+		}
+		for (let r = topBorderRow; r <= bottomBorderRow; r += 1) {
+			const rowLine = lines[r] ?? "";
+			assertMarginSliceBlank(rowLine, 0, outerPad, overlays, r, "Composer left");
+			assertMarginSliceBlank(
+				rowLine,
+				columns - outerPad,
+				outerPad,
+				overlays,
+				r,
+				"Composer right",
+			);
+			if (r > topBorderRow && r < bottomBorderRow) {
+				const leftCh = snapshot.cellAt(r, leftBorderCol)?.char;
+				const rightCh = snapshot.cellAt(r, rightBorderCol)?.char;
+				if (leftCh !== "│" || rightCh !== "│") {
+					throw new Error(
+						`[FrameInvariant] Composer side border misaligned at row ${r}: left=${JSON.stringify(leftCh)}, right=${JSON.stringify(rightCh)}`,
+					);
+				}
+			}
+		}
+	}
+
+	/* Проверка сплошной заливки фона видимых рамок Hover Popup / Modal Card */
+	for (const ov of overlays) {
+		if (ov.width < 3 || ov.height < 2) continue;
+		const x0 = Math.max(0, ov.col);
+		const y0 = Math.max(0, ov.row);
+		const x1 = Math.min(columns - 1, ov.col + ov.width - 1);
+		const y1 = Math.min(rows - 1, ov.row + ov.height - 1);
+		if (x1 <= x0 || y1 < y0) continue;
+
+		const topLeft = snapshot.cellAt(y0, x0);
+		if (!topLeft) continue;
+		const isFramedCard = topLeft.char === "╭" || topLeft.bg.kind !== "default";
+		if (!isFramedCard) continue;
+
+		const imageRows = new Set<number>();
+		for (const img of snapshot.images) {
+			imageRows.add(img.row);
+		}
+
+		for (let r = y0; r <= y1; r += 1) {
+			if (imageRows.has(r)) continue;
+			for (let c = x0; c <= x1; c += 1) {
+				const cell = snapshot.cellAt(r, c);
+				if (!cell || cell.width === 0) continue;
+				if (cell.bg.kind === "default") {
+					throw new Error(
+						`[FrameInvariant] Overlay at (${ov.col},${ov.row} ${ov.width}x${ov.height}) has unpainted default background at cell (${c},${r}) char=${JSON.stringify(cell.char)}`,
+					);
+				}
+				if (trueColor && cell.bg.kind !== "rgb") {
+					throw new Error(
+						`[FrameInvariant] Overlay at (${ov.col},${ov.row} ${ov.width}x${ov.height}) expected truecolor RGB background at cell (${c},${r}), got ${cell.bg.kind}`,
+					);
+				}
+			}
+		}
+	}
+}

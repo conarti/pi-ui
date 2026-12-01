@@ -18,9 +18,9 @@ import { t } from "../../shared/i18n.ts";
 import {
 	getActiveComposerEditor,
 	registerFeatureComposerHooks,
+	type ComposerEditorPort,
 	type ComposerHooks,
-	type PiUiComposerEditor,
-} from "../chrome/composer.ts";
+} from "../../shared/composer-port.ts";
 import { getActivePromptChipRegistry } from "../prompt-chips/index.ts";
 import {
 	extractAssistantTextContent,
@@ -50,7 +50,7 @@ const SUGGESTION_BRIDGE_KEY = Symbol.for("conarti.pi-ui.prompt-suggestion-bridge
 interface PromptSuggestionBridge {
 	setEnabled(next: boolean): boolean;
 	hasActive(): boolean;
-	accept(editor: PiUiComposerEditor): boolean;
+	accept(editor: ComposerEditorPort): boolean;
 	dismiss(): boolean;
 }
 
@@ -71,7 +71,7 @@ export function hasActivePromptSuggestion(): boolean {
 	return getSuggestionBridgeSlot().bridge?.hasActive() ?? false;
 }
 
-export function acceptActivePromptSuggestion(editor: PiUiComposerEditor): boolean {
+export function acceptActivePromptSuggestion(editor: ComposerEditorPort): boolean {
 	return getSuggestionBridgeSlot().bridge?.accept(editor) ?? false;
 }
 

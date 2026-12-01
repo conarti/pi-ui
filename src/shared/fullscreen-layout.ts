@@ -80,7 +80,7 @@ export interface LayoutBoxNode {
 	readonly scrollContentLines?: readonly string[];
 }
 
-interface CompositedFrameGeometry {
+export interface CompositedFrameGeometry {
 	readonly boxRect: LayoutRect;
 	readonly stickyRect?: LayoutRect & {
 		readonly pushOffset: number;
@@ -743,6 +743,10 @@ export class ViewportChromeCompositor {
 		};
 
 		return result ?? screen;
+	}
+
+	getLastGeometry(): CompositedFrameGeometry | undefined {
+		return this.disposed ? undefined : this.lastGeometry;
 	}
 
 	clampSelectionColumns(

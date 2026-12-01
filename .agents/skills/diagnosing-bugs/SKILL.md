@@ -121,10 +121,10 @@ A correct seam is one where the test exercises the **real bug pattern** as it oc
 
 If a correct seam exists:
 
-1. Turn the minimised repro into a failing test at that seam.
+1. Turn the minimised repro into a failing test at that seam (add a new test without altering or deleting existing lines in `tests/` or touching `tests/harness/` without explicit user approval, per `docs/adr/0009-frame-invariants-and-bugfix-test-lock.md`).
 2. Watch it fail. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed before you trust it.
-3. Apply the fix.
-4. Watch it pass.
+3. Check sibling variants and surfaces (for example, all chip kinds or all viewport surfaces sharing the contract) so the fix addresses the pattern rather than a single symptom, then apply the fix. If 2-3 fix attempts fail or break existing tests, revert `src/` edits (`git checkout -- src/`), keep the failing regression test, and stop to re-evaluate hypotheses with the user.
+4. Watch it pass and run `npm run check:bugfix` (if configured in `package.json`) to verify existing tests stayed intact.
 5. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
 
 ## Phase 6: Cleanup
@@ -132,7 +132,8 @@ If a correct seam exists:
 Required before declaring done:
 
 - [ ] Original repro no longer reproduces (re-run the Phase 1 loop)
-- [ ] Regression test passes (or absence of seam is documented)
+- [ ] Regression test passes and `npm run check:bugfix` succeeds (or absence of seam is documented)
 - [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
 - [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
 - [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns
+- [ ] Systemic guardrail proposal presented to the user (never applied silently): state in 1-2 sentences whether this bug class can be caught globally by a frame invariant in `tests/harness/interactive-harness.ts` (`ADR-0009`) or a mechanical check/ratchet in `scripts/check-standards.mjs` (`ADR-0010`), and wait for explicit user approval before adding it

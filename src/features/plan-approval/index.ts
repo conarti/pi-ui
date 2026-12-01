@@ -14,10 +14,10 @@ import {
 	type SessionMode,
 } from "../../shared/session-workflow.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { openComposerPopover } from "../chrome/composer-popovers.ts";
+import { openComposerPopover } from "../chrome/index.ts";
 import { confirmSafeToolCall, showPlanApproval } from "./approval-overlay.ts";
 
-export { extractPlanSteps };
+export { extractPlanSteps, showPlanApproval };
 
 function isAssistantMessage(m: AgentMessage): m is AssistantMessage {
 	return m.role === "assistant" && Array.isArray(m.content);

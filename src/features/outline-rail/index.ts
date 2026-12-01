@@ -12,7 +12,7 @@ import { loadPiUiUserConfig, updatePiUiUserConfig } from "../../shared/pi-ui-con
 import { extractSkillInvocations } from "../../shared/skill-tags.ts";
 import { formatTranscriptTimestamp } from "../../shared/transcript-timestamp.ts";
 import type { IndexedTurn, TranscriptTurnIndex } from "../../shared/turn-index.ts";
-import { getActivePromptChipRegistry, reconstructTurnPromptText } from "../prompt-chips/registry.ts";
+import { getActivePromptChipRegistry, reconstructTurnPromptText } from "../prompt-chips/index.ts";
 import {
 	OutlinePreviewPopup,
 	OutlineRailComponent,

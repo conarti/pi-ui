@@ -907,7 +907,9 @@ export function installAssistantTranscriptBlocks(): void {
 										try {
 											const next = fn(outMd, txCtx);
 											if (typeof next === "string") outMd = next;
-										} catch {}
+										} catch {
+											/* Изолируем ошибки сторонних Markdown-трансформеров от падения рендера карточки */
+										}
 									}
 									return outMd;
 								},

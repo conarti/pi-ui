@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
-import { restoreDefaultWorkingIndicator, setComposerWorkingSuppressed } from "../chrome/working-indicator.ts";
+import { restoreDefaultWorkingIndicator, setComposerWorkingSuppressed } from "../chrome/index.ts";
 import { onTick } from "./clock.ts";
 import { colorizeRgb, interpolateRgb, paletteOf } from "./color.ts";
 import { progressGlow, type ColorRamp, type ThinkingLevel } from "./palette.ts";

@@ -22,7 +22,11 @@ import {
 	clearUserPromptCopyTimers,
 	installUserPromptCards,
 	recordPendingUserMessageTimestamp,
+	renderUserPromptCardLines,
+	type PromptPillHitTarget,
 } from "./user-prompt.ts";
+
+export { renderUserPromptCardLines, type PromptPillHitTarget };
 
 export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	installMarkdownCardsAndHeadings();

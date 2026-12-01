@@ -11,10 +11,11 @@ import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { t } from "../../shared/i18n.ts";
 import { copyToClipboard } from "../../shared/runtime-hooks.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { getActiveComposerEditor } from "../chrome/composer.ts";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import {
 	getActivePromptChipRegistry,
 	insertQuoteChipInComposer,
+	registerQuoteChipEditHandler,
 	type QuotePromptChipData,
 	type RegisteredPromptChip,
 } from "../prompt-chips/index.ts";
@@ -94,6 +95,9 @@ export function insertQuoteIntoDraft(
 export function registerQuotesFeature(pi: ExtensionAPI): void {
 	installQuoteBlocksSuperseder(pi);
 	registerOptionShortcutChord("alt+q");
+	registerQuoteChipEditHandler((ctx, quoteNumber) => {
+		void showQuotesManagerModal(ctx, { initialEditQuoteNumber: quoteNumber });
+	});
 
 	let activeCtx: ExtensionContext | undefined;
 	let unsubscribeInput: (() => void) | undefined;

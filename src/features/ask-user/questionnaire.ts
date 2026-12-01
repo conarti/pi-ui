@@ -24,7 +24,7 @@ import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay, registerBlockingDialog } from "../../shared/modal-card.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
-import { setParkedAskUserController } from "../chrome/shortcuts-bar.ts";
+import { setParkedAskUserController } from "../chrome/index.ts";
 import { display, editorDisplay } from "./display.ts";
 import { explainer, type Explain, type Request } from "./explain.ts";
 import { actionKeys, actionMatches } from "./keys.ts";

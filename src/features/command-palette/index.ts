@@ -34,7 +34,7 @@ import {
 	TOOL_DENSITY_PRESETS,
 	updatePiUiUserConfig,
 } from "../../shared/pi-ui-config.ts";
-import { syncShortcutsBar } from "../chrome/shortcuts-bar.ts";
+import { syncShortcutsBar } from "../chrome/index.ts";
 import { notifyLiveToolDensityChange } from "../tool-calls/command.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import { COMMAND_PALETTE_CHORD, dispatchLocalShortcut } from "../../shared/slot-arbitration.ts";
@@ -45,8 +45,7 @@ import {
 	showContextInspector,
 } from "../context-inspector/index.ts";
 import { getOutlineSettings } from "../outline-rail/index.ts";
-import { setSessionMode } from "../plan-approval/index.ts";
-import { showPlanApproval } from "../plan-approval/approval-overlay.ts";
+import { setSessionMode, showPlanApproval } from "../plan-approval/index.ts";
 import { showSlotArbitrationModal } from "../slot-arbitration/index.ts";
 import { setPromptSuggestionsEnabled } from "../prompt-suggestion/index.ts";
 import { getStickyConfig } from "../sticky-prompt/index.ts";

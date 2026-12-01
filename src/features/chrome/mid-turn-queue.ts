@@ -26,13 +26,13 @@ import {
 	toggleSkillPreviewPopup,
 } from "../../shared/skill-tags.ts";
 import { isSlotOwnedByPiUi } from "../../shared/slot-arbitration.ts";
-import { extensionForImageMime } from "../prompt-chips/clipboard.ts";
-import { styleInlinePromptChip } from "../prompt-chips/index.ts";
 import {
+	extensionForImageMime,
 	findPromptChipSpans,
 	getActivePromptChipRegistry,
 	IMAGE_MARKER_RE,
-} from "../prompt-chips/registry.ts";
+	styleInlinePromptChip,
+} from "../prompt-chips/index.ts";
 import { getActiveComposerEditor, type PiUiComposerEditor } from "./composer.ts";
 
 export type QueuedItemKind = "steer" | "followUp";

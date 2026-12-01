@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "node scripts/typecheck.mjs",
-    "check": "npm run lint && npm run typecheck && npm test"
+    "check": "npm run lint && npm run typecheck && npm test",
+    "check:bugfix": "node scripts/check-standards.mjs --bugfix && npm run typecheck && npm test"
   },
   "repository": {
     "type": "git",

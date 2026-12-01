@@ -17,6 +17,7 @@ import {
 import {
 	isCoveredByRenderedOverlay,
 	ViewportChromeCompositor,
+	type CompositedFrameGeometry,
 	type FullscreenShellContext,
 	type MountedViewportSlots,
 } from "./fullscreen-layout.ts";
@@ -214,6 +215,14 @@ export function getHostExternalOpener(): HostExternalOpener | undefined {
 
 export function getActiveHostRuntime(): HostRuntimeHandle | undefined {
 	return getRuntimeSlot().active;
+}
+
+export function getActiveViewportGeometry(tui?: TUI): CompositedFrameGeometry | undefined {
+	const targetTui = tui ?? getRuntimeSlot().active?.tui;
+	if (!targetTui) return undefined;
+	const raw = unwrapHostTui(targetTui);
+	if (!raw || typeof raw !== "object") return undefined;
+	return getCompositorMap().get(raw)?.getLastGeometry();
 }
 
 export function disposeActiveHostRuntime(): void {

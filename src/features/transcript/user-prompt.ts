@@ -40,13 +40,29 @@ import {
 } from "../../shared/skill-tags.ts";
 import { formatTurnTime, sanitizeTurnText } from "../../shared/turn-index.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { getActivePromptChipRegistry, reconstructTurnPromptText } from "../prompt-chips/registry.ts";
+import {
+	getPromptPillFormatter,
+	registerPromptPillFormatter,
+	type PromptPillDescriptor,
+	type PromptPillFormatContext,
+	type PromptPillFormatResult,
+	type PromptPillFormatter,
+} from "../../shared/prompt-pill-registry.ts";
+import { getActivePromptChipRegistry, reconstructTurnPromptText } from "../prompt-chips/index.ts";
+
+export {
+	getPromptPillFormatter,
+	registerPromptPillFormatter,
+	type PromptPillDescriptor,
+	type PromptPillFormatContext,
+	type PromptPillFormatResult,
+	type PromptPillFormatter,
+};
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 
-const PILL_FORMATTER_KEY = Symbol.for("conarti.pi-ui.prompt-pill-formatter.v1");
 const PENDING_USER_TS_KEY = Symbol.for("conarti.pi-ui.pending-user-ts.v1");
 const PILL_OSC8_OPEN_PREFIX = "\x1b]8;;conarti-pill:";
 const PILL_OSC8_CLOSE = "\x1b]8;;\x07";
@@ -58,31 +74,7 @@ const userPromptCopyTimers = createCopyFeedbackTimerRegistry<{
 	target.__conartiCopied = false;
 });
 
-export interface PromptPillDescriptor {
-	readonly id: string;
-	readonly label: string;
-	readonly onClick?: (screenX: number, screenY: number) => void;
-	readonly onHover?: (screenX: number, screenY: number) => void;
-}
-
-export interface PromptPillFormatContext {
-	readonly theme: Theme;
-	readonly isLight: boolean;
-	readonly surfaceRgb: RgbTuple;
-	readonly messageId?: string;
-	readonly timestamp?: number | string;
-	readonly surface: "transcript" | "sticky";
-}
-
-export interface PromptPillFormatResult {
-	readonly text: string;
-	readonly pills?: readonly PromptPillDescriptor[];
-}
-
-export type PromptPillFormatter = (
-	rawText: string,
-	context: PromptPillFormatContext,
-) => string | PromptPillFormatResult;
+/* Типы и реестр PromptPillFormatter экспортируются из shared/prompt-pill-registry.ts */
 
 export interface PromptCardHitBox {
 	readonly y: number;
@@ -115,31 +107,7 @@ export interface RenderedUserPromptCard {
 	readonly pillHits: readonly PromptPillHitTarget[];
 }
 
-interface FormatterSlot {
-	formatter?: PromptPillFormatter;
-}
-
-function getFormatterSlot(): FormatterSlot {
-	const g = globalThis as Record<symbol, FormatterSlot | undefined>;
-	if (!g[PILL_FORMATTER_KEY]) {
-		g[PILL_FORMATTER_KEY] = {};
-	}
-	return g[PILL_FORMATTER_KEY]!;
-}
-
-export function registerPromptPillFormatter(formatter: PromptPillFormatter | undefined): () => void {
-	const slot = getFormatterSlot();
-	slot.formatter = formatter;
-	return () => {
-		if (slot.formatter === formatter) {
-			slot.formatter = undefined;
-		}
-	};
-}
-
-export function getPromptPillFormatter(): PromptPillFormatter | undefined {
-	return getFormatterSlot().formatter;
-}
+/* Реализация registerPromptPillFormatter / getPromptPillFormatter живёт в shared/prompt-pill-registry.ts */
 
 export function recordPendingUserMessageTimestamp(timestamp: number | string | undefined): void {
 	if (timestamp === undefined) return;

@@ -16,17 +16,17 @@ import {
 import { bgRgb, fgRgb, getActiveGlobalTheme, isLightTheme, type RgbTuple } from "../../shared/ansi.ts";
 import {
 	getComposerHooks,
-	PiUiComposerEditor,
 	registerComposerHooks,
+	type ComposerEditorPort,
 	type ComposerHooks,
 	type ComposerPointerInfo,
-} from "../chrome/composer.ts";
+} from "../../shared/composer-port.ts";
 import {
 	getPromptPillFormatter,
 	registerPromptPillFormatter,
 	type PromptPillDescriptor,
 	type PromptPillFormatter,
-} from "../transcript/user-prompt.ts";
+} from "../../shared/prompt-pill-registry.ts";
 import {
 	getActiveHostRuntime,
 	installClickedHoverPopupDismissHooks,
@@ -42,7 +42,19 @@ import {
 	materializeClipboardImagePayload,
 	tryReadImageFileSync,
 } from "./clipboard.ts";
-import { showQuotesManagerModal } from "../quotes/quotes-modal.ts";
+type QuoteChipEditHandler = (ctx: ExtensionContext, quoteNumber: number) => void;
+const QUOTE_CHIP_EDIT_HANDLER_KEY = Symbol.for("conarti.pi-ui.quote-chip-edit-handler.v1");
+
+export function registerQuoteChipEditHandler(handler: QuoteChipEditHandler | undefined): void {
+	(globalThis as Record<symbol, QuoteChipEditHandler | undefined>)[QUOTE_CHIP_EDIT_HANDLER_KEY] =
+		handler;
+}
+
+function invokeQuoteChipEditHandler(ctx: ExtensionContext, quoteNumber: number): void {
+	(globalThis as Record<symbol, QuoteChipEditHandler | undefined>)[
+		QUOTE_CHIP_EDIT_HANDLER_KEY
+	]?.(ctx, quoteNumber);
+}
 import {
 	PromptChipOverlayController,
 	type PreviewImageSource,
@@ -141,7 +153,7 @@ export function decorateComposerLineWithChips(line: string, theme: Theme): strin
 }
 
 export function insertQuoteChipInComposer(
-	editor: PiUiComposerEditor,
+	editor: ComposerEditorPort,
 	quoteText: string,
 	sourceLabel?: string,
 ): RegisteredPromptChip<QuotePromptChipData> | undefined {
@@ -164,7 +176,7 @@ function extractUserMessageTextContent(message: unknown): string {
 		.join("\n\n");
 }
 
-function isBashDraft(editor: PiUiComposerEditor): boolean {
+function isBashDraft(editor: ComposerEditorPort): boolean {
 	return editor.getText().trimStart().startsWith("!");
 }
 
@@ -191,7 +203,7 @@ function findComponentScreenY(root: any, target: object): number | undefined {
 function decorateComposerVisualLine(
 	rawInner: string,
 	visualLineIndex: number,
-	editor: PiUiComposerEditor,
+	editor: ComposerEditorPort,
 	registry: PromptChipRegistry,
 	theme: Theme,
 ): string {
@@ -287,7 +299,7 @@ function decorateComposerVisualLine(
 
 function resolveComposerTopRow(
 	tui: TUI | undefined,
-	editor: PiUiComposerEditor,
+	editor: ComposerEditorPort,
 	pointer?: ComposerPointerInfo,
 ): number {
 	const rawTui = tui ? unwrapHostTui(tui) : undefined;
@@ -302,7 +314,7 @@ function resolveComposerTopRow(
 }
 
 function findHoveredComposerChip(
-	editor: PiUiComposerEditor,
+	editor: ComposerEditorPort,
 	registry: PromptChipRegistry,
 	pointer: ComposerPointerInfo,
 	tui: TUI | undefined,
@@ -323,7 +335,7 @@ function findHoveredComposerChip(
 }
 
 function findCaretComposerChip(
-	editor: PiUiComposerEditor,
+	editor: ComposerEditorPort,
 	registry: PromptChipRegistry,
 	tui: TUI | undefined,
 ): { chip: SerializedPromptChip; col: number; rowOffset: number } | undefined {
@@ -343,14 +355,14 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 	let activeCtx: ExtensionContext | undefined;
 	let lastDraftText = "";
 	let syncingEditorLines = false;
-	let lastEditor: PiUiComposerEditor | undefined;
+	let lastEditor: ComposerEditorPort | undefined;
 	let lastPointer: ComposerPointerInfo | undefined;
 	let unsubscribeInputGuard: (() => void) | undefined;
 
 	const getTheme = () => activeCtx?.ui.theme ?? getActiveGlobalTheme();
 	const overlayController = new PromptChipOverlayController(getTheme);
 
-	const resolveEditorTui = (editor?: PiUiComposerEditor): TUI | undefined =>
+	const resolveEditorTui = (editor?: ComposerEditorPort): TUI | undefined =>
 		editor?.getTui() ?? getActiveHostRuntime()?.tui;
 
 	const resolveChipImageSource = (chip: SerializedPromptChip, sent = false): PreviewImageSource | undefined => {
@@ -424,14 +436,14 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 		onEdit: (chip) => {
 			if (chip.kind !== "quote" || !activeCtx) return;
 			overlayController.hide();
-			void showQuotesManagerModal(activeCtx, { initialEditQuoteNumber: chip.number });
+			invokeQuoteChipEditHandler(activeCtx, chip.number);
 		},
 		onRemove: (chip) => {
 			removeChipFromComposerDraft(chip);
 		},
 	});
 
-	const syncComposerPreview = (editor: PiUiComposerEditor, pointerOverride?: ComposerPointerInfo): void => {
+	const syncComposerPreview = (editor: ComposerEditorPort, pointerOverride?: ComposerPointerInfo): void => {
 		lastEditor = editor;
 		if (pointerOverride !== undefined) {
 			lastPointer = pointerOverride.hovered ? pointerOverride : undefined;
@@ -515,7 +527,7 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 	const resolveCwd = () => activeCtx?.cwd ?? getActiveHostRuntime()?.ctx.cwd ?? process.cwd();
 
 	const handleClipboardPasteAction = async (
-		editor: PiUiComposerEditor,
+		editor: ComposerEditorPort,
 		options: { emptyBracketedPaste: boolean },
 	): Promise<void> => {
 		const registry = getActivePromptChipRegistry();

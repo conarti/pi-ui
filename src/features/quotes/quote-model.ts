@@ -3,7 +3,7 @@ import {
 	normalizePastedPlainText,
 	type PromptChipRegistry,
 	type QuotePromptChipData,
-} from "../prompt-chips/registry.ts";
+} from "../prompt-chips/index.ts";
 
 export function normalizeQuoteText(raw: string): string {
 	const plain = normalizePastedPlainText(raw).replace(/^\n+|\n+$/g, "");

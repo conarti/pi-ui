@@ -66,6 +66,8 @@ import {
 import {
 	resetCapabilitiesCache,
 	setCapabilityOverrides,
+	type Component,
+	type OverlayOptions,
 	type ProgramStatus,
 	type Terminal,
 	type TUI,
@@ -79,6 +81,7 @@ import {
 	type HostExternalOpener,
 } from "../../src/shared/host-runtime.ts";
 import { captureTerminalScreen, type TerminalScreenSnapshot } from "./terminal-screen.ts";
+import { assertFrameInvariants } from "./frame-invariants.ts";
 
 export {
 	contentText,
@@ -1005,16 +1008,53 @@ export async function createInteractiveHarness(
 	internals.unregisterSignalHandlers?.();
 	await flushMicrotasksAndTicks(4);
 
-	/* Перенаправляем copyOnSelect в виртуальный терминал и изолированный буфер обмена вместо системного pbcopy */
+	/* Перенаправляем copyOnSelect и отслеживаем закрытые оверлеи для проверки инвариантов фокуса */
+	const closedOverlayComponents = new WeakSet<object>();
+	const instrumentedRenderers = new WeakSet<object>();
 	const bindVirtualCopySelection = () => {
 		const rawRenderer = internals.renderer as {
 			copySelection?: (text: string) => Promise<boolean | string>;
+			showOverlay?: (
+				component: Component,
+				overlayOpts?: OverlayOptions,
+			) => { hide: () => void; setHidden: (hidden: boolean) => void; isHidden: () => boolean };
 		};
 		if ("copySelection" in rawRenderer) {
 			rawRenderer.copySelection = async (text: string) => {
 				clipboardState.text = text;
 				terminal.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
 				return true;
+			};
+		}
+		if (
+			typeof rawRenderer === "object" &&
+			rawRenderer !== null &&
+			!instrumentedRenderers.has(rawRenderer) &&
+			typeof rawRenderer.showOverlay === "function"
+		) {
+			instrumentedRenderers.add(rawRenderer);
+			const origShowOverlay = rawRenderer.showOverlay.bind(rawRenderer);
+			rawRenderer.showOverlay = (component, overlayOpts) => {
+				if (component && typeof component === "object") {
+					closedOverlayComponents.delete(component);
+				}
+				const handle = origShowOverlay(component, overlayOpts);
+				const origHide = handle.hide.bind(handle);
+				handle.hide = () => {
+					if (component && typeof component === "object") {
+						closedOverlayComponents.add(component);
+					}
+					origHide();
+				};
+				const origSetHidden = handle.setHidden.bind(handle);
+				handle.setHidden = (hidden: boolean) => {
+					if (component && typeof component === "object") {
+						if (hidden) closedOverlayComponents.add(component);
+						else closedOverlayComponents.delete(component);
+					}
+					origSetHidden(hidden);
+				};
+				return handle;
 			};
 		}
 	};
@@ -1112,14 +1152,24 @@ export async function createInteractiveHarness(
 		}
 	};
 
+	let disposed = false;
+
 	/* Сбрасываем стартовый отложенный рендер (включая loadAllHighlightLanguages), чтобы init() завершался с 0 таймеров */
 	const flushFrame = (force = false) => {
 		const renderable = internals.ui as TUI & { renderNow?: (force?: boolean) => void };
 		renderable.renderNow?.(force);
+		if (!disposed) {
+			assertFrameInvariants({
+				tui: internals.ui,
+				columns: terminal.columns,
+				rows: terminal.rows,
+				loadDefaultExtension: options?.loadDefaultExtension ?? true,
+				trueColor: options?.trueColor ?? true,
+				closedOverlayComponents,
+			});
+		}
 	};
 	flushFrame();
-
-	let disposed = false;
 
 	const harness: InteractiveHarness = {
 		mode,

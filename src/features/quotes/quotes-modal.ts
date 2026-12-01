@@ -27,7 +27,7 @@ import {
 	type ModalActionPill,
 } from "../../shared/modal-card.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { getActiveComposerEditor, getComposerHooks } from "../chrome/composer.ts";
+import { getActiveComposerEditor, getComposerHooks } from "../../shared/composer-port.ts";
 import { getActivePromptChipRegistry, styleInlinePromptChip } from "../prompt-chips/index.ts";
 import {
 	clearAllDraftQuotes,
