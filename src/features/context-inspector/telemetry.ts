@@ -91,7 +91,7 @@ export function isValidMs(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-export function isPositiveCount(value: unknown): value is number {
+function isPositiveCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
@@ -236,6 +236,14 @@ export function computeStepMetrics(data: {
 		...(streamTps !== undefined ? { streamTps } : {}),
 		...(effectiveTps !== undefined ? { effectiveTps } : {}),
 	};
+}
+
+export function isDisplayableToolStepMetrics(data: ResponseMetricsData): boolean {
+	if (data.stopReason !== "toolUse" || !isPositiveCount(data.outputTokens)) {
+		return false;
+	}
+	const computed = computeStepMetrics(data);
+	return computed?.decodeMs !== undefined && computed.decodeMs >= MIN_STREAM_DECODE_MS;
 }
 
 export function formatMetricsRate(rate: number): string {

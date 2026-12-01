@@ -44,8 +44,8 @@ import {
 	formatIntegerCount,
 	formatMetricsDuration,
 	formatMetricsRate,
+	isDisplayableToolStepMetrics,
 	isMeaningfulAssistantUpdate,
-	isPositiveCount,
 	isRecord,
 	isTextAssistantUpdate,
 	isValidMs,
@@ -749,33 +749,38 @@ export function registerContextInspectorFeature(pi: ExtensionAPI): void {
 	const metricsRowCache = new WeakMap<object, ResponseMetricsRowComponent>();
 
 	withConartiInternalRegistration(() => {
+		const renderMetricsEntry = (
+			entry: { readonly id: string },
+			data: ResponseMetricsData,
+			theme: Theme,
+		): ResponseMetricsRowComponent | undefined => {
+			const cfg = loadPiUiUserConfig();
+			if (data.stopReason === "toolUse") {
+				if (!cfg.responseMetrics || !isDisplayableToolStepMetrics(data)) {
+					return undefined;
+				}
+			} else if (!cfg.responseMetrics && !formatCompletionTimestamp(data.completedAt, cfg.timestamps)) {
+				return undefined;
+			}
+			const existing = metricsRowCache.get(entry);
+			if (existing) {
+				existing.setTheme(theme);
+				return existing;
+			}
+			const created = new ResponseMetricsRowComponent(
+				data,
+				theme,
+				openSessionUsageTab,
+				() => resolveTurnTtft(activeCtx?.sessionManager.getBranch() ?? [], entry.id),
+			);
+			metricsRowCache.set(entry, created);
+			return created;
+		};
+
 		const metricsRenderer: EntryRenderer<ResponseMetricsData> = markOwnedEntryRenderer(
 			(entry, _options, theme) => {
 				const data = normalizeResponseMetricsEntry(entry.data);
-				if (!data) {
-					return undefined;
-				}
-				const cfg = loadPiUiUserConfig();
-				if (data.stopReason === "toolUse") {
-					if (!cfg.responseMetrics || !isPositiveCount(data.outputTokens)) {
-						return undefined;
-					}
-				} else if (!cfg.responseMetrics && !formatCompletionTimestamp(data.completedAt, cfg.timestamps)) {
-					return undefined;
-				}
-				const existing = metricsRowCache.get(entry);
-				if (existing) {
-					existing.setTheme(theme);
-					return existing;
-				}
-				const created = new ResponseMetricsRowComponent(
-					data,
-					theme,
-					openSessionUsageTab,
-					() => resolveTurnTtft(activeCtx?.sessionManager.getBranch() ?? [], entry.id),
-				);
-				metricsRowCache.set(entry, created);
-				return created;
+				return data ? renderMetricsEntry(entry, data, theme) : undefined;
 			},
 		);
 
@@ -785,30 +790,7 @@ export function registerContextInspectorFeature(pi: ExtensionAPI): void {
 				if (!normalized || "userTimestamp" in normalized) {
 					return undefined;
 				}
-				const cfg = loadPiUiUserConfig();
-				if (normalized.stopReason === "toolUse") {
-					if (!cfg.responseMetrics || !isPositiveCount(normalized.outputTokens)) {
-						return undefined;
-					}
-				} else if (
-					!cfg.responseMetrics &&
-					!formatCompletionTimestamp(normalized.completedAt, cfg.timestamps)
-				) {
-					return undefined;
-				}
-				const existing = metricsRowCache.get(entry);
-				if (existing) {
-					existing.setTheme(theme);
-					return existing;
-				}
-				const created = new ResponseMetricsRowComponent(
-					normalized,
-					theme,
-					openSessionUsageTab,
-					() => resolveTurnTtft(activeCtx?.sessionManager.getBranch() ?? [], entry.id),
-				);
-				metricsRowCache.set(entry, created);
-				return created;
+				return renderMetricsEntry(entry, normalized, theme);
 			},
 		);
 

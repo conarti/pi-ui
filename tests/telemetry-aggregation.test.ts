@@ -6,6 +6,7 @@ import {
 	formatCompletionTimestamp,
 	formatMetricsDuration,
 	formatMetricsRate,
+	isDisplayableToolStepMetrics,
 	LEGACY_STAMP_ENTRY_TYPE,
 	METRICS_ENTRY_TYPE,
 	normalizeLegacyPiStamp,
@@ -363,5 +364,48 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		});
 		expect(silentReasoningStop).toBeDefined();
 		expect(silentReasoningStop!.streamTps).toBeCloseTo((780 - 94) / 9.901, 2);
+	});
+
+	it("suppresses intermediate toolUse transcript rows when no streaming decode window occurred", () => {
+		expect(
+			isDisplayableToolStepMetrics({
+				version: 1,
+				timestamp: 0,
+				firstContentAt: 9_452,
+				completedAt: 9_452,
+				streamedThinkingChars: 0,
+				streamDeltaCount: 1,
+				outputTokens: 389,
+				reasoningTokens: 104,
+				stopReason: "toolUse",
+			}),
+		).toBe(false);
+
+		expect(
+			isDisplayableToolStepMetrics({
+				version: 1,
+				timestamp: 0,
+				firstContentAt: 17_957,
+				completedAt: 17_976,
+				streamedThinkingChars: 0,
+				streamDeltaCount: 1,
+				outputTokens: 192,
+				stopReason: "toolUse",
+			}),
+		).toBe(false);
+
+		expect(
+			isDisplayableToolStepMetrics({
+				version: 1,
+				timestamp: 0,
+				firstContentAt: 5_715,
+				completedAt: 10_045,
+				streamedThinkingChars: 251,
+				streamDeltaCount: 83,
+				outputTokens: 534,
+				reasoningTokens: 354,
+				stopReason: "toolUse",
+			}),
+		).toBe(true);
 	});
 });

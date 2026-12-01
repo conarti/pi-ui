@@ -803,4 +803,135 @@ export default function (pi) {
 		expect(statsText).toMatch(/faux-1 \(high\)[^\n]*100 t\/s/u);
 		await harness.pressKey("\x1b");
 	});
+
+	it("hides intermediate toolUse metrics rows when no streaming decode window occurred, while still counting their tokens and API time in Session usage", async () => {
+		const projDir = allocateTempDir("pi-ui-buffered-tool-metrics-");
+		writeFileSync(join(projDir, "a.txt"), "alpha\n", "utf8");
+		writeFileSync(join(projDir, "b.txt"), "beta\n", "utf8");
+
+		const t0 = new Date(2026, 11, 1, 20, 0, 0).getTime();
+		const entries: unknown[] = [
+			makeUserEntry("u-buf", null, "Inspect repo layout", t0),
+			{
+				type: "message",
+				id: "a-buf",
+				parentId: "u-buf",
+				timestamp: new Date(t0 + 9_500).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-neon",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "tc-buf-1", name: "write", arguments: { path: "a.txt", content: "alpha\n" } }],
+					usage: { input: 4_000, cacheRead: 20_000, cacheWrite: 0, output: 389, reasoning: 104, totalTokens: 24_389 },
+					timestamp: t0 + 48,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-buf",
+				parentId: "a-buf",
+				timestamp: new Date(t0 + 9_510).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-buf-1",
+					toolName: "write",
+					content: [{ type: "text", text: "Wrote a.txt\n" }],
+					isError: false,
+					timestamp: t0 + 9_510,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-buf",
+				parentId: "tr-buf",
+				timestamp: new Date(t0 + 9_520).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 48,
+					firstContentAt: t0 + 9_500,
+					lastContentAt: t0 + 9_500,
+					completedAt: t0 + 9_500,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 1,
+					outputTokens: 389,
+					reasoningTokens: 104,
+					model: "gemini-4-neon",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "message",
+				id: "a-stream",
+				parentId: "m-buf",
+				timestamp: new Date(t0 + 19_600).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-neon",
+					stopReason: "toolUse",
+					content: [
+						{ type: "thinking", thinking: "Checking b.txt next." },
+						{ type: "toolCall", id: "tc-buf-2", name: "read", arguments: { path: "b.txt" } },
+					],
+					usage: { input: 2_000, cacheRead: 24_000, cacheWrite: 0, output: 534, reasoning: 354, totalTokens: 26_534 },
+					timestamp: t0 + 9_555,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-stream",
+				parentId: "a-stream",
+				timestamp: new Date(t0 + 19_610).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-buf-2",
+					toolName: "read",
+					content: [{ type: "text", text: "beta\n" }],
+					isError: false,
+					timestamp: t0 + 19_610,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-stream",
+				parentId: "tr-stream",
+				timestamp: new Date(t0 + 19_620).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 9_555,
+					firstContentAt: t0 + 15_270,
+					lastContentAt: t0 + 19_600,
+					completedAt: t0 + 19_600,
+					streamedThinkingChars: 251,
+					streamDeltaCount: 83,
+					outputTokens: 534,
+					reasoningTokens: 354,
+					model: "gemini-4-neon",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 104,
+			height: 30,
+			initialEntries: entries as never,
+		});
+
+		const screenText = harness.screen().text();
+		expect(screenText).not.toContain("ttft 9.5s");
+		expect(screenText).not.toContain("41.2 tok/s");
+		expect(screenText).toContain("ttft 5.7s · 123.3 tok/s");
+
+		await openSlashWithoutWaiting(harness, "/stats");
+		const statsText = harness.screen().text();
+		expect(statsText).toMatch(/Output tokens:\s+923/u);
+		expect(statsText).toMatch(/gemini-4-neon \(high\)\s+2\b/u);
+		await harness.pressKey("\x1b");
+	});
 });

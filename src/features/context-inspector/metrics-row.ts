@@ -19,7 +19,7 @@ import {
 	formatCompletionTimestamp,
 	formatMetricsDuration,
 	formatMetricsRate,
-	isPositiveCount,
+	isDisplayableToolStepMetrics,
 	isValidMs,
 	type ResponseMetricsData,
 } from "./telemetry.ts";
@@ -119,7 +119,7 @@ export class ResponseMetricsRowComponent implements Component {
 		const config = loadPiUiUserConfig();
 		const isToolStep = this.data.stopReason === "toolUse";
 		if (isToolStep) {
-			if (!config.responseMetrics || !isPositiveCount(this.data.outputTokens)) {
+			if (!config.responseMetrics || !isDisplayableToolStepMetrics(this.data)) {
 				return commitLines(EMPTY_LINES);
 			}
 		}
@@ -225,7 +225,7 @@ export class ResponseMetricsRowComponent implements Component {
 		if (!loadPiUiUserConfig().responseMetrics) {
 			return undefined;
 		}
-		if (this.data.stopReason === "toolUse" && !isPositiveCount(this.data.outputTokens)) {
+		if (this.data.stopReason === "toolUse" && !isDisplayableToolStepMetrics(this.data)) {
 			return undefined;
 		}
 
