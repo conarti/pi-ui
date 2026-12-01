@@ -682,4 +682,125 @@ export default function (pi) {
 		expect(screenText).toContain("Explored 3 files");
 		expect(screenText).toContain("ttft 6.5s · 43.3 tok/s");
 	});
+
+	it("reports consistent decode tok/s on streamed condensed thought summaries in both transcript rows and Context Inspector", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 1, 19, 30, 0));
+
+		const projDir = allocateTempDir("pi-ui-streamed-summary-tps-");
+		writeFileSync(join(projDir, "note.txt"), "hello\n", "utf8");
+		const queue = createDeferredStreamQueue();
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 104,
+			height: 36,
+			thinkingLevel: "high",
+			streamSimple: () => queue.handler(),
+		});
+		vi.runOnlyPendingTimers();
+
+		const turnPromise = harness.submitInput("Check note.txt");
+
+		/* Шаг 1: toolUse с живым стримингом краткой сводки мыслей (100 символов < 300 * 1.5), 400 out за 4.0s -> 100 tok/s */
+		const stream1 = await queue.nextStream();
+		const t1 = Date.now();
+		stream1.push({ type: "start", partial: makeStreamAssistant([], { timestamp: t1 }) });
+		await harness.flush();
+		vi.advanceTimersByTime(5_000);
+		const thinking1 = "Checking note.txt to confirm its content before replying to the user.";
+		let acc1 = "";
+		for (const chunk of [thinking1.slice(0, 24), thinking1.slice(24, 48), thinking1.slice(48)]) {
+			acc1 += chunk;
+			stream1.push({
+				type: "thinking_delta",
+				contentIndex: 0,
+				delta: chunk,
+				partial: makeStreamAssistant([{ type: "thinking", thinking: acc1 }], { timestamp: t1 }),
+			});
+			await harness.flush();
+			vi.advanceTimersByTime(1_000);
+		}
+		const tc1 = {
+			type: "toolCall" as const,
+			id: "tc-note-1",
+			name: "read",
+			arguments: { path: "note.txt" },
+		};
+		vi.advanceTimersByTime(1_000);
+		const msg1 = makeStreamAssistant([{ type: "thinking", thinking: thinking1 }, tc1], {
+			timestamp: t1,
+			stopReason: "toolUse",
+			usage: { input: 400, cacheRead: 1_000, output: 400, reasoning: 300, totalTokens: 1_800 },
+		});
+		stream1.push({ type: "toolcall_end", contentIndex: 1, toolCall: tc1, partial: msg1 });
+		stream1.push({ type: "done", reason: "toolUse", message: msg1 });
+		stream1.end(msg1);
+
+		/* Шаг 2: финальный ответ со стримившейся сводкой мыслей (2s thinking + 2s text = 4s decode, 400 out / 250 reas -> 100 tok/s) */
+		const stream2 = await queue.nextStream();
+		const t2 = Date.now();
+		stream2.push({ type: "start", partial: makeStreamAssistant([], { timestamp: t2 }) });
+		await harness.flush();
+		vi.advanceTimersByTime(2_000);
+		const thinking2 = "The file contains hello. Preparing a concise final reply.";
+		stream2.push({
+			type: "thinking_delta",
+			contentIndex: 0,
+			delta: thinking2.slice(0, 28),
+			partial: makeStreamAssistant([{ type: "thinking", thinking: thinking2.slice(0, 28) }], {
+				timestamp: t2,
+			}),
+		});
+		await harness.flush();
+		vi.advanceTimersByTime(1_000);
+		stream2.push({
+			type: "thinking_delta",
+			contentIndex: 0,
+			delta: thinking2.slice(28),
+			partial: makeStreamAssistant([{ type: "thinking", thinking: thinking2 }], { timestamp: t2 }),
+		});
+		await harness.flush();
+		vi.advanceTimersByTime(1_000);
+		stream2.push({
+			type: "text_delta",
+			contentIndex: 1,
+			delta: "note.txt says hello.",
+			partial: makeStreamAssistant(
+				[
+					{ type: "thinking", thinking: thinking2 },
+					{ type: "text", text: "note.txt says hello." },
+				],
+				{ timestamp: t2 },
+			),
+		});
+		await harness.flush();
+		vi.advanceTimersByTime(2_000);
+		const msg2 = makeStreamAssistant(
+			[
+				{ type: "thinking", thinking: thinking2 },
+				{ type: "text", text: "note.txt says hello." },
+			],
+			{
+				timestamp: t2,
+				stopReason: "stop",
+				usage: { input: 500, cacheRead: 1_200, output: 400, reasoning: 250, totalTokens: 2_100 },
+			},
+		);
+		stream2.push({ type: "done", reason: "stop", message: msg2 });
+		stream2.end(msg2);
+
+		await turnPromise;
+		vi.runOnlyPendingTimers();
+
+		const screenText = harness.screen().text();
+		expect(screenText).toContain("ttft 5s · 100 tok/s");
+		expect(screenText).toContain("ttft 2s · 100 tok/s");
+
+		await openSlashWithoutWaiting(harness, "/stats");
+		const statsText = harness.screen().text();
+		expect(statsText).toMatch(/faux-1 \(high\)[^\n]*100 t\/s/u);
+		await harness.pressKey("\x1b");
+	});
 });

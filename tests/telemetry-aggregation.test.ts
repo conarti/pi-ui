@@ -301,4 +301,67 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		expect(bufferedToolStep!.streamTps).toBeUndefined();
 		expect(bufferedToolStep!.effectiveTps).toBeCloseTo(288 / 6.5, 5);
 	});
+
+	it("keeps reasoning tokens in streamTps when condensed thought summaries stream live, while excluding unstreamed or post-hoc reasoning bursts", () => {
+		/* Стриминговые thought summaries (Gemini/Antigravity): 251 символ сводки на 354 reasoning-токена за 4.33s decode */
+		const toolSummaryStep = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 5_715,
+			completedAt: 10_045,
+			outputTokens: 534,
+			reasoningTokens: 354,
+			streamedThinkingChars: 251,
+			streamDeltaCount: 83,
+			stopReason: "toolUse",
+		});
+		expect(toolSummaryStep).toBeDefined();
+		expect(toolSummaryStep!.streamTps).toBeCloseTo(534 / 4.33, 2);
+		expect(toolSummaryStep!.streamTps!).toBeGreaterThan(toolSummaryStep!.effectiveTps!);
+
+		/* Финальный stop-шаг со стримившейся сводкой мыслей (~1 символ/токен) перед длинным текстовым ответом */
+		const stopSummaryStep = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 5_927,
+			firstTextAt: 60_693,
+			completedAt: 97_271,
+			outputTokens: 5_716,
+			reasoningTokens: 3_508,
+			streamedThinkingChars: 3_518,
+			streamDeltaCount: 2_976,
+			stopReason: "stop",
+		});
+		expect(stopSummaryStep).toBeDefined();
+		expect(stopSummaryStep!.streamTps).toBeCloseTo(5_716 / 91.344, 2);
+		expect(stopSummaryStep!.streamTps!).toBeGreaterThan(stopSummaryStep!.effectiveTps!);
+
+		/* Постфактум-вспышка сводки прямо перед текстом (< 250ms до firstTextAt): reasoning шёл до firstContentAt */
+		const postHocBurstStop = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 6_000,
+			firstTextAt: 6_120,
+			completedAt: 6_966,
+			outputTokens: 163,
+			reasoningTokens: 108,
+			streamedThinkingChars: 205,
+			streamDeltaCount: 11,
+			stopReason: "stop",
+		});
+		expect(postHocBurstStop).toBeDefined();
+		expect(postHocBurstStop!.streamTps).toBeCloseTo((163 - 108) / 0.846, 2);
+
+		/* Полностью нестримившиеся размышления (0 символов thinking_delta) по-прежнему исключаются из пост-стрима */
+		const silentReasoningStop = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 7_248,
+			firstTextAt: 7_248,
+			completedAt: 17_149,
+			outputTokens: 780,
+			reasoningTokens: 94,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 526,
+			stopReason: "stop",
+		});
+		expect(silentReasoningStop).toBeDefined();
+		expect(silentReasoningStop!.streamTps).toBeCloseTo((780 - 94) / 9.901, 2);
+	});
 });

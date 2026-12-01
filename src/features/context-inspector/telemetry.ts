@@ -125,6 +125,21 @@ export function isTextAssistantUpdate(value: unknown): boolean {
 	return false;
 }
 
+function isUnstreamedReasoning(
+	reasoningTokens: number,
+	streamedThinkingChars: number | undefined,
+	firstContentAt: number | undefined,
+	firstTextAt: number | undefined,
+): boolean {
+	if (reasoningTokens <= 0) return false;
+	const hasWindow = firstContentAt !== undefined && firstTextAt !== undefined;
+	if (streamedThinkingChars === undefined) {
+		return hasWindow && firstTextAt === firstContentAt;
+	}
+	if (streamedThinkingChars <= 0) return true;
+	return hasWindow && firstTextAt - firstContentAt < MIN_STREAM_DECODE_MS;
+}
+
 export function computeStepMetrics(data: {
 	timestamp: number;
 	completedAt: number;
@@ -169,16 +184,17 @@ export function computeStepMetrics(data: {
 	const outputTokens = isPositiveCount(data.outputTokens) ? data.outputTokens : undefined;
 	const reasoningTokens = isPositiveCount(data.reasoningTokens) ? data.reasoningTokens : 0;
 
-	/* Если провайдер не стримил цепочку мыслей (0 символов или короткая сводка в конце),
-	 * токены мышления генерировались до firstContentAt и не должны раздувать скорость пост-стрима. */
-	const unstreamedReasoning =
-		reasoningTokens > 0 &&
-		((data.streamedThinkingChars !== undefined &&
-			data.streamedThinkingChars < reasoningTokens * 1.5) ||
-			(data.streamedThinkingChars === undefined &&
-				hasFirstText &&
-				hasFirstContent &&
-				firstTextAt === firstContentAt));
+	/* Если провайдер не стримил размышления (0 символов thinking_delta или вспышка
+	 * сводки непосредственно перед текстом < MIN_STREAM_DECODE_MS), токены мышления
+	 * генерировались до firstContentAt и не должны раздувать скорость пост-стрима.
+	 * При живом стриминге сводок мыслей decodeMs включает фазу размышления, поэтому
+	 * reasoningTokens остаются в числителе. */
+	const unstreamedReasoning = isUnstreamedReasoning(
+		reasoningTokens,
+		data.streamedThinkingChars,
+		hasFirstContent ? firstContentAt : undefined,
+		hasFirstText ? firstTextAt : undefined,
+	);
 
 	const streamedTokens =
 		outputTokens !== undefined
@@ -186,6 +202,11 @@ export function computeStepMetrics(data: {
 				? Math.max(0, outputTokens - reasoningTokens)
 				: outputTokens
 			: undefined;
+
+	const streamDecodeMs =
+		unstreamedReasoning && hasFirstText
+			? Math.max(0, data.completedAt - firstTextAt - toolWaitMs)
+			: decodeMs;
 
 	const isBufferedToolBurst =
 		data.stopReason === "toolUse" &&
@@ -197,8 +218,8 @@ export function computeStepMetrics(data: {
 		streamedTokens !== undefined &&
 		streamedTokens >= MIN_STREAM_OUTPUT_TOKENS;
 	const streamTps =
-		hasEnoughStreamOutput && decodeMs !== undefined && decodeMs >= MIN_STREAM_DECODE_MS
-			? streamedTokens / (decodeMs / 1000)
+		hasEnoughStreamOutput && streamDecodeMs !== undefined && streamDecodeMs >= MIN_STREAM_DECODE_MS
+			? streamedTokens / (streamDecodeMs / 1000)
 			: undefined;
 	const effectiveTps =
 		outputTokens !== undefined &&
