@@ -99,10 +99,6 @@ function frameIndex(frame: number): number {
 	return ((Math.floor(frame) % BREATH_FRAMES) + BREATH_FRAMES) % BREATH_FRAMES;
 }
 
-/** Brightness of each cell, 0 to 1, at a frame. */
-export function dotIntensities(frame: number): number[] {
-	return [...FRAMES[frameIndex(frame)]!];
-}
 
 /** Whether a frame looks different from the one before it; an identical frame needs no repaint. */
 export function frameChanges(frame: number): boolean {

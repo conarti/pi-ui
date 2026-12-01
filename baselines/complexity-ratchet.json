@@ -1,0 +1,346 @@
+{
+	"src/features/ask-user/explain.ts": {
+		"maxLineComments": 1
+	},
+	"src/features/ask-user/questionnaire.ts": {
+		"maxLines": 1129,
+		"maxParams": 7,
+		"complexity": 91,
+		"maxLinesPerFunction": 437
+	},
+	"src/features/chrome/composer-draft-core.ts": {
+		"complexity": 23
+	},
+	"src/features/chrome/composer-frame.ts": {
+		"complexity": 41,
+		"maxLinesPerFunction": 179
+	},
+	"src/features/chrome/composer-popovers.ts": {
+		"maxLinesPerFunction": 451,
+		"complexity": 37,
+		"maxDoubleCasts": 2
+	},
+	"src/features/chrome/composer.ts": {
+		"maxLines": 1296,
+		"maxLinesPerFunction": 185,
+		"complexity": 84,
+		"maxDoubleCasts": 5
+	},
+	"src/features/chrome/header.ts": {
+		"complexity": 33
+	},
+	"src/features/chrome/mid-turn-queue.ts": {
+		"maxLines": 771,
+		"complexity": 28,
+		"maxLinesPerFunction": 168,
+		"maxDoubleCasts": 2
+	},
+	"src/features/chrome/shortcuts-bar.ts": {
+		"maxLinesPerFunction": 160
+	},
+	"src/features/chrome/working-indicator.ts": {
+		"complexity": 32
+	},
+	"src/features/command-palette/index.ts": {
+		"maxLines": 782,
+		"complexity": 24,
+		"maxLinesPerFunction": 612
+	},
+	"src/features/context-inspector/index.ts": {
+		"maxLines": 1001,
+		"complexity": 45,
+		"maxDepth": 5,
+		"maxLinesPerFunction": 336,
+		"maxDoubleCasts": 1
+	},
+	"src/features/context-inspector/metrics-row.ts": {
+		"complexity": 44,
+		"maxLinesPerFunction": 126
+	},
+	"src/features/context-inspector/supersede-legacy.ts": {
+		"complexity": 21,
+		"maxDoubleCasts": 2
+	},
+	"src/features/context-inspector/telemetry.ts": {
+		"complexity": 50,
+		"maxLinesPerFunction": 137
+	},
+	"src/features/outline-rail/index.ts": {
+		"complexity": 24
+	},
+	"src/features/outline-rail/rail-view.ts": {
+		"maxParams": 7,
+		"complexity": 36,
+		"allowLegacyExplicitAny": true
+	},
+	"src/features/plan-approval/approval-overlay.ts": {
+		"maxLinesPerFunction": 265,
+		"complexity": 26
+	},
+	"src/features/plan-approval/index.ts": {
+		"maxLinesPerFunction": 155
+	},
+	"src/features/prompt-chips/clipboard.ts": {
+		"complexity": 20
+	},
+	"src/features/prompt-chips/index.ts": {
+		"maxLines": 899,
+		"allowLegacyExplicitAny": true,
+		"complexity": 25,
+		"maxLinesPerFunction": 573
+	},
+	"src/features/prompt-chips/preview-popup.ts": {
+		"complexity": 35,
+		"maxParams": 6
+	},
+	"src/features/prompt-chips/registry.ts": {
+		"maxLines": 1203,
+		"complexity": 32,
+		"maxLinesPerFunction": 171
+	},
+	"src/features/prompt-suggestion/index.ts": {
+		"maxLinesPerFunction": 194
+	},
+	"src/features/prompt-suggestion/supersede-external.ts": {
+		"complexity": 24,
+		"maxDoubleCasts": 1
+	},
+	"src/features/quotes/index.ts": {
+		"maxLinesPerFunction": 193,
+		"complexity": 20,
+		"maxDoubleCasts": 4
+	},
+	"src/features/quotes/quote-model.ts": {
+		"complexity": 20
+	},
+	"src/features/quotes/quotes-modal.ts": {
+		"maxLinesPerFunction": 450,
+		"complexity": 57,
+		"maxDoubleCasts": 1
+	},
+	"src/features/quotes/selection-popup.ts": {
+		"complexity": 97,
+		"allowLegacyExplicitAny": true,
+		"maxLinesPerFunction": 247,
+		"maxDoubleCasts": 1
+	},
+	"src/features/quotes/supersede-quote-blocks.ts": {
+		"allowLegacyExplicitAny": true,
+		"maxDoubleCasts": 2
+	},
+	"src/features/slot-arbitration/index.ts": {
+		"maxLinesPerFunction": 292,
+		"complexity": 21
+	},
+	"src/features/sticky-prompt/index.ts": {
+		"complexity": 19
+	},
+	"src/features/tool-calls/activity.ts": {
+		"maxLineComments": 13
+	},
+	"src/features/tool-calls/classic-rows.ts": {
+		"complexity": 24,
+		"maxLineComments": 2
+	},
+	"src/features/tool-calls/color.ts": {
+		"maxLineComments": 2,
+		"maxDoubleCasts": 2
+	},
+	"src/features/tool-calls/command.ts": {
+		"complexity": 28
+	},
+	"src/features/tool-calls/config.ts": {
+		"complexity": 19,
+		"maxLineComments": 1
+	},
+	"src/features/tool-calls/custom.ts": {
+		"allowLegacyExplicitAny": true,
+		"maxLineComments": 7,
+		"maxDoubleCasts": 1
+	},
+	"src/features/tool-calls/density.ts": {
+		"maxLines": 898,
+		"complexity": 78,
+		"maxLinesPerFunction": 229
+	},
+	"src/features/tool-calls/exploration-tail.ts": {
+		"complexity": 45,
+		"maxDepth": 5,
+		"maxLineComments": 1
+	},
+	"src/features/tool-calls/grouping.ts": {
+		"maxLines": 827,
+		"maxParams": 7,
+		"complexity": 38,
+		"maxDepth": 5,
+		"maxLineComments": 3
+	},
+	"src/features/tool-calls/index.ts": {
+		"maxLines": 836,
+		"complexity": 37,
+		"maxParams": 11,
+		"allowLegacyExplicitAny": true,
+		"maxLinesPerFunction": 182,
+		"maxLineComments": 50
+	},
+	"src/features/tool-calls/invocation.ts": {
+		"complexity": 35
+	},
+	"src/features/tool-calls/language.ts": {
+		"maxLineComments": 2
+	},
+	"src/features/tool-calls/layout.ts": {
+		"maxParams": 8,
+		"maxLineComments": 9
+	},
+	"src/features/tool-calls/nested.ts": {
+		"complexity": 25,
+		"maxLineComments": 2
+	},
+	"src/features/tool-calls/progress.ts": {
+		"maxLineComments": 13
+	},
+	"src/features/tool-calls/rendering.ts": {
+		"allowLegacyExplicitAny": true,
+		"maxDoubleCasts": 1
+	},
+	"src/features/tool-calls/runtime.ts": {
+		"complexity": 17,
+		"maxLineComments": 12
+	},
+	"src/features/tool-calls/silent.ts": {
+		"allowLegacyExplicitAny": true,
+		"maxLineComments": 27
+	},
+	"src/features/tool-calls/step-summaries.ts": {
+		"complexity": 50
+	},
+	"src/features/tool-calls/tail-rows.ts": {
+		"maxParams": 8,
+		"complexity": 24,
+		"maxLineComments": 7
+	},
+	"src/features/tool-calls/thinking.ts": {
+		"maxLineComments": 28
+	},
+	"src/features/tool-calls/transcript.ts": {
+		"allowLegacyExplicitAny": true,
+		"maxLineComments": 2
+	},
+	"src/features/tool-calls/types.ts": {
+		"allowLegacyExplicitAny": true
+	},
+	"src/features/tool-calls/viewport.ts": {
+		"maxLineComments": 15,
+		"maxDoubleCasts": 2
+	},
+	"src/features/transcript/index.ts": {
+		"allowLegacyExplicitAny": true
+	},
+	"src/features/transcript/link-target-popup.ts": {
+		"complexity": 19
+	},
+	"src/features/transcript/markdown-cards.ts": {
+		"maxLines": 1052,
+		"allowLegacyExplicitAny": true,
+		"maxParams": 7,
+		"complexity": 62,
+		"maxLinesPerFunction": 664,
+		"maxDepth": 5
+	},
+	"src/features/transcript/thinking-block.ts": {
+		"maxLines": 944,
+		"allowLegacyExplicitAny": true,
+		"complexity": 69,
+		"maxParams": 9,
+		"maxLinesPerFunction": 224
+	},
+	"src/features/transcript/user-prompt.ts": {
+		"maxLines": 984,
+		"complexity": 45,
+		"allowLegacyExplicitAny": true,
+		"maxLinesPerFunction": 432,
+		"maxDoubleCasts": 4
+	},
+	"src/index.ts": {
+		"maxLinesPerFunction": 143
+	},
+	"src/shared/ansi.ts": {
+		"complexity": 18
+	},
+	"src/shared/extension-superseder.ts": {
+		"complexity": 17,
+		"maxDoubleCasts": 1
+	},
+	"src/shared/fullscreen-layout.ts": {
+		"maxLines": 1063,
+		"complexity": 101,
+		"maxDepth": 9,
+		"maxParams": 9,
+		"allowLegacyExplicitAny": true,
+		"maxLinesPerFunction": 222,
+		"maxDoubleCasts": 1
+	},
+	"src/shared/host-runtime.ts": {
+		"maxLines": 1068,
+		"maxLinesPerFunction": 232,
+		"allowLegacyExplicitAny": true,
+		"complexity": 35,
+		"maxDoubleCasts": 6
+	},
+	"src/shared/keyboard-layout.ts": {
+		"complexity": 74,
+		"maxLinesPerFunction": 143,
+		"maxDepth": 5,
+		"maxDoubleCasts": 3
+	},
+	"src/shared/link-targets.ts": {
+		"complexity": 36
+	},
+	"src/shared/modal-card.ts": {
+		"maxLinesPerFunction": 167,
+		"complexity": 33,
+		"maxDoubleCasts": 2
+	},
+	"src/shared/pi-ui-config.ts": {
+		"maxParams": 6,
+		"complexity": 23
+	},
+	"src/shared/popup-markdown.ts": {
+		"complexity": 17
+	},
+	"src/shared/runtime-hooks.ts": {
+		"allowLegacyExplicitAny": true
+	},
+	"src/shared/selection-copy.ts": {
+		"complexity": 53,
+		"maxLinesPerFunction": 151,
+		"maxDepth": 8
+	},
+	"src/shared/session-workflow.ts": {
+		"allowLegacyExplicitAny": true
+	},
+	"src/shared/shell-analysis.ts": {
+		"maxLines": 829,
+		"complexity": 104,
+		"maxLinesPerFunction": 328,
+		"maxDepth": 6,
+		"maxParams": 6,
+		"maxLineComments": 23
+	},
+	"src/shared/skill-tags.ts": {
+		"complexity": 19
+	},
+	"src/shared/slot-arbitration.ts": {
+		"maxLines": 1321,
+		"complexity": 31,
+		"allowLegacyExplicitAny": true,
+		"maxDoubleCasts": 10
+	},
+	"src/shared/turn-index.ts": {
+		"allowLegacyExplicitAny": true,
+		"complexity": 26,
+		"maxLinesPerFunction": 126,
+		"maxDoubleCasts": 5
+	}
+}

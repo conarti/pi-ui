@@ -1,148 +1,298 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+	checkBugfixTestLock,
 	checkRepositoryStandards,
-	findSingleLineCommentLines,
-	findTestAntiMockViolations,
-	validateCommitMessage,
+	parseBugfixTestDiffViolations,
 } from "../scripts/check-standards.mjs";
 
-describe("check-standards mechanical guardrails", () => {
-	it("detects single-line comments while ignoring URLs, strings, templates, regexes, and block comments", () => {
-		const sample = [
-			'const url = "https://example.com/a//b";',
-			"const tpl = `prefix ${/* block // inside */ 'http://ok'} // not-comment-no: wait`;",
-			"const cleanTpl = `http://inside-template/${1 + 2}/path`;",
-			"const rx = /^https:\\/\\/foo\\/\\/bar/gi;",
-			"/* Блочный комментарий с // внутри не считается нарушением */",
-			"const bad = 42; // нарушение",
-		].join("\n");
+const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const OXLINT_BIN = join(
+	ROOT_DIR,
+	"node_modules",
+	".bin",
+	process.platform === "win32" ? "oxlint.cmd" : "oxlint",
+);
+const COMMITLINT_BIN = join(
+	ROOT_DIR,
+	"node_modules",
+	".bin",
+	process.platform === "win32" ? "commitlint.cmd" : "commitlint",
+);
+const JSCPD_BIN = join(
+	ROOT_DIR,
+	"node_modules",
+	".bin",
+	process.platform === "win32" ? "jscpd.cmd" : "jscpd",
+);
 
-		expect(findSingleLineCommentLines(sample)).toEqual([6]);
-	});
+function runOxlintJson(cwd: string, targets: string[]): Array<{ code: string; message: string; filename: string }> {
+	const res = spawnSync(
+		OXLINT_BIN,
+		["-c", join(cwd, "oxlint.config.ts"), "-f", "json", ...targets],
+		{ cwd, encoding: "utf8", maxBuffer: 20 * 1024 * 1024 },
+	);
+	const parsed = JSON.parse(res.stdout || '{"diagnostics":[]}') as {
+		diagnostics?: Array<{ code: string; message: string; filename: string }>;
+	};
+	return parsed.diagnostics ?? [];
+}
 
-	it("handles single-line comments inside template literal expressions", () => {
-		const sample = [
-			"const value = `${",
-			"  1 + 1 // внутри интерполяции это реальный однострочный комментарий",
-			"}`;",
-		].join("\n");
+function runCommitlint(message: string): { status: number | null; output: string } {
+	const res = spawnSync(
+		COMMITLINT_BIN,
+		["--config", join(ROOT_DIR, "commitlint.config.mjs")],
+		{ cwd: ROOT_DIR, input: message, encoding: "utf8" },
+	);
+	return { status: res.status, output: `${res.stdout ?? ""}\n${res.stderr ?? ""}` };
+}
 
-		expect(findSingleLineCommentLines(sample)).toEqual([2]);
-	});
-
-	it("validates commit messages against prohibited trailers and typography", () => {
-		expect(
-			validateCommitMessage("feat(viewport): add terminal screen snapshot helper\n\n# git comment — ignored"),
-		).toEqual([]);
-
-		expect(
-			validateCommitMessage("feat: bad title\n\nCo-Authored-By: Someone <a@b.com>"),
-		).toContain("Commit message contains prohibited Co-Authored-By trailer");
-
-		expect(
-			validateCommitMessage("feat: title \u2014 with em-dash"),
-		).toContain("Commit message contains prohibited em-dash or en-dash");
-
-		expect(
-			validateCommitMessage("feat: title -- with double hyphen"),
-		).toContain("Commit message contains prohibited double hyphen in prose");
-	});
-
-	it("flags banned TUI casts, overlayStack access, direct handleMouse calls, and fake-host imports while ignoring comments and non-import literals", () => {
-		const integrationSample = [
-			'import { FakeTui } from "./harness/fake-tui.ts";',
-			'import "./harness/extension-harness.ts";',
-			'import { setHostRuntimeAdapter, type HostRuntimeAdapter } from "../src/shared/host-runtime.ts";',
-			"const castTui = raw as unknown as TUI;",
-			"const viaHelper = harness.tui.asTui();",
-			"const stack = tui.overlayStack;",
-			'const bracketStack = tui["overlayStack"];',
-			"component.handleMouse(event);",
-			"component.handleMouse?.(event);",
-			'vi.mock("./harness/fake-theme.ts");',
-			"optionalTarget?.handleMouse(event);",
-			"/* FakeTui tui.overlayStack comp.handleMouse(ev) raw as unknown as TUI */",
-			'const safeLiteral = "FakeTui tui.overlayStack comp.handleMouse(ev) as unknown as TUI";',
-			"const safeTemplate = `createExtensionHarness ${1 + 1} tui.overlayStack`;",
-			"const safeRegex = /tui\\.overlayStack|comp\\.handleMouse\\(/g;",
-		].join("\n");
-
-		const violations = findTestAntiMockViolations(integrationSample);
-		const byLine = new Map<number, string[]>();
-		for (const v of violations) {
-			const list = byLine.get(v.line) ?? [];
-			list.push(v.message);
-			byLine.set(v.line, list);
-		}
-
-		expect(byLine.get(1)?.some((m) => m.includes("fake-tui"))).toBe(true);
-		expect(byLine.get(1)?.some((m) => m.includes("FakeTui"))).toBe(true);
-		expect(byLine.get(2)?.some((m) => m.includes("extension-harness"))).toBe(true);
-		expect(byLine.get(3)?.some((m) => m.includes("setHostRuntimeAdapter"))).toBe(true);
-		expect(byLine.get(4)?.some((m) => m.includes("as unknown as TUI"))).toBe(true);
-		expect(byLine.get(5)?.some((m) => m.includes("asTui"))).toBe(true);
-		expect(byLine.get(6)?.some((m) => m.includes("overlayStack"))).toBe(true);
-		expect(byLine.get(7)?.some((m) => m.includes("overlayStack"))).toBe(true);
-		expect(byLine.get(8)?.some((m) => m.includes("handleMouse"))).toBe(true);
-		expect(byLine.get(9)?.some((m) => m.includes("handleMouse"))).toBe(true);
-		expect(byLine.get(10)?.some((m) => m.includes("fake-theme"))).toBe(true);
-		expect(byLine.get(11)?.some((m) => m.includes("handleMouse"))).toBe(true);
-		expect(byLine.has(12)).toBe(false);
-		expect(byLine.has(13)).toBe(false);
-		expect(byLine.has(14)).toBe(false);
-		expect(byLine.has(15)).toBe(false);
-
-		const pureUnitViolations = findTestAntiMockViolations("widget.handleMouse(ev);\nconst bad = x as unknown as TUI;", {
-			isPureUnit: true,
-		});
-		expect(pureUnitViolations.map((v) => v.line)).toEqual([2]);
-	});
-
-	it("fails checkRepositoryStandards if deleted fake-harness files or production adapter backdoors reappear", () => {
-		const tmpRoot = mkdtempSync(join(tmpdir(), "pi-ui-standards-"));
+describe("static analysis and repository guardrails", () => {
+	it("enforces AST, comment, anti-mock, and architectural boundary rules via oxlint", () => {
+		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-oxlint-guard-"));
+		const singleSlashComment = `${"/"}/ single-line comment prohibited`;
+		const tsIgnoreComment = `/* @ts-${"ignore"} prohibited */`;
+		const oxlintDisableComment = `/* oxlint-${"disable"} prohibited */`;
+		const jscpdIgnoreComment = `/* jscpd:ignore-${"start"} */`;
 		try {
+			for (const linked of ["node_modules", "baselines", "scripts", "oxlint.config.ts"]) {
+				symlinkSync(join(ROOT_DIR, linked), join(tmpRoot, linked));
+			}
 			mkdirSync(join(tmpRoot, "src", "shared"), { recursive: true });
-			mkdirSync(join(tmpRoot, "tests", "harness"), { recursive: true });
+			mkdirSync(join(tmpRoot, "src", "features", "alpha"), { recursive: true });
+			mkdirSync(join(tmpRoot, "src", "features", "beta"), { recursive: true });
+			mkdirSync(join(tmpRoot, "tests"), { recursive: true });
+
 			writeFileSync(
-				join(tmpRoot, "package.json"),
-				JSON.stringify({
-					name: "@conarti/pi-ui",
-					peerDependencies: {
-						"@earendil-works/pi-ai": "*",
-						"@earendil-works/pi-agent-core": "*",
-						"@earendil-works/pi-coding-agent": "*",
-						"@earendil-works/pi-tui": "*",
-						typebox: "*",
-					},
-				}),
-				"utf8",
-			);
-			writeFileSync(join(tmpRoot, "tests", "harness", "fake-tui.ts"), "export const x = 1;\n", "utf8");
-			writeFileSync(
-				join(tmpRoot, "src", "shared", "host-runtime.ts"),
-				"export function setHostRuntimeAdapter() {}\n",
-				"utf8",
-			);
-			writeFileSync(
-				join(tmpRoot, "tests", "sample-integration.test.ts"),
-				"const bad = raw as unknown as TUI;\ncomp.handleMouse(ev);\n",
+				join(tmpRoot, "src", "shared", "leaking.ts"),
+				'import { runAlpha } from "../features/alpha/index.ts";\nexport const leak = runAlpha;\n',
 				"utf8",
 			);
 
-			const errors = checkRepositoryStandards(tmpRoot);
-			expect(errors.some((e) => e.includes("tests/harness/fake-tui.ts"))).toBe(true);
-			expect(errors.some((e) => e.includes("setHostRuntimeAdapter"))).toBe(true);
-			expect(errors.some((e) => e.includes("tests/sample-integration.test.ts:1:"))).toBe(true);
-			expect(errors.some((e) => e.includes("tests/sample-integration.test.ts:2:"))).toBe(true);
+			writeFileSync(
+				join(tmpRoot, "src", "features", "alpha", "index.ts"),
+				[
+					'import { readFileSync } from "node:fs";',
+					'import { inner } from "../beta/internal.ts";',
+					singleSlashComment,
+					tsIgnoreComment,
+					oxlintDisableComment,
+					jscpdIgnoreComment,
+					'export const closeLabel = "[\u2715]";',
+					"export function runAlpha(x: unknown): number {",
+					"\tconst casted = (x as unknown) as { hasOverlayEntries?: boolean };",
+					"\ttry { inner(); void readFileSync; } catch {}",
+					"\treturn casted.hasOverlayEntries ? 1 : 0;",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "beta", "internal.ts"),
+				'import { runAlpha } from "../alpha/index.ts";\nexport function inner() { return runAlpha(1); }\n',
+				"utf8",
+			);
+
+			writeFileSync(
+				join(tmpRoot, "tests", "anti-mock-sample.test.ts"),
+				[
+					'import type { TUI } from "@earendil-works/pi-tui";',
+					'import { describe, it } from "vitest";',
+					'describe("suite", () => {',
+					'\tit.only("focused", () => {',
+					"\t\tconst tui = {} as unknown as TUI;",
+					"\t\tconst stack = (tui as { overlayStack?: unknown[] }).overlayStack;",
+					"\t\tconst comp = { handleMouse: (_ev: unknown) => undefined };",
+					"\t\tcomp.handleMouse(stack);",
+					"\t});",
+				"});",
+				].join("\n"),
+				"utf8",
+			);
+
+			const diagnostics = runOxlintJson(tmpRoot, ["src", "tests"]);
+			const codes = new Set(diagnostics.map((d) => d.code));
+			const messages = diagnostics.map((d) => d.message);
+
+			expect(codes.has("boundaries(dependencies)")).toBe(true);
+			expect(codes.has("import(no-cycle)")).toBe(true);
+			expect(codes.has("eslint(no-restricted-imports)")).toBe(true);
+			expect(codes.has("eslint(no-empty)")).toBe(true);
+			expect(codes.has("typescript(ban-ts-comment)")).toBe(true);
+			expect(codes.has("pi-ui(no-double-cast)")).toBe(true);
+			expect(codes.has("pi-ui(no-host-backdoors)")).toBe(true);
+			expect(codes.has("pi-ui(standardized-close-glyph)")).toBe(true);
+			expect(codes.has("pi-ui(comment-discipline)")).toBe(true);
+			expect(codes.has("vitest(no-focused-tests)")).toBe(true);
+
+			expect(messages.some((m) => m.includes("inline linter suppression comments"))).toBe(true);
+			expect(messages.some((m) => m.includes("jscpd:ignore-start/end"))).toBe(true);
+			expect(messages.some((m) => m.includes("instead of single-line //"))).toBe(true);
+			expect(messages.some((m) => m.includes(".hasOverlayEntries"))).toBe(true);
+			expect(messages.some((m) => m.includes(".overlayStack"))).toBe(true);
+			expect(messages.some((m) => m.includes(".handleMouse(...)"))).toBe(true);
+			expect(messages.some((m) => m.includes("as unknown as TUI"))).toBe(true);
 		} finally {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
 	});
 
-	it("passes repository-wide standards check on clean workspace", () => {
+	it("validates commit messages through commitlint.config.mjs", () => {
+		expect(runCommitlint("feat(chrome): refine status header alignment\n").status).toBe(0);
+		expect(
+			runCommitlint("fix(composer): keep --flag inside command example\n").status,
+		).toBe(0);
+
+		const coAuthor = runCommitlint("feat: add card\n\nCo-Authored-By: Bot <bot@example.com>\n");
+		expect(coAuthor.status).not.toBe(0);
+		expect(coAuthor.output).toContain("Co-Authored-By");
+
+		const emDash = runCommitlint("feat: add card\n\nBody with \u2014 dash\n");
+		expect(emDash.status).not.toBe(0);
+		expect(emDash.output).toContain("em-dash");
+
+		const proseDoubleHyphen = runCommitlint("feat: add card\n\nBody -- prose separator\n");
+		expect(proseDoubleHyphen.status).not.toBe(0);
+		expect(proseDoubleHyphen.output).toContain("double hyphen");
+	});
+
+	it("locks existing test lines and tests/harness during bugfixes while allowing additive regression tests", () => {
+		const additiveDiff = [
+			"diff --git a/tests/composer.test.ts b/tests/composer.test.ts",
+			"--- a/tests/composer.test.ts",
+			"+++ b/tests/composer.test.ts",
+			"@@ -120,0 +121,6 @@",
+			'+\tit("preserves trailing space after chip insertion", () => {',
+			"+\t\texpect(true).toBe(true);",
+			"+\t});",
+		].join("\n");
+		expect(parseBugfixTestDiffViolations(additiveDiff)).toEqual([]);
+
+		const tamperedDiff = [
+			"diff --git a/tests/composer.test.ts b/tests/composer.test.ts",
+			"--- a/tests/composer.test.ts",
+			"+++ b/tests/composer.test.ts",
+			"@@ -88,1 +88,1 @@",
+			"-\t\texpect(screen.text()).toContain(\"Sticky\");",
+			"+\t\texpect(screen.text()).toContain(\"Other\");",
+			"diff --git a/tests/harness/interactive-harness.ts b/tests/harness/interactive-harness.ts",
+			"--- a/tests/harness/interactive-harness.ts",
+			"+++ b/tests/harness/interactive-harness.ts",
+			"@@ -10,0 +11,2 @@",
+			"+export const extra = true;",
+		].join("\n");
+
+		const errors = parseBugfixTestDiffViolations(tamperedDiff);
+		expect(errors.some((e) => e.includes("tests/composer.test.ts:88:"))).toBe(true);
+		expect(errors.some((e) => e.includes("tests/harness/interactive-harness.ts"))).toBe(true);
+		expect(
+			parseBugfixTestDiffViolations(tamperedDiff, {
+				allowTestEdits: true,
+				allowHarnessEdits: true,
+			}),
+		).toEqual([]);
+
+		const tmpRepo = mkdtempSync(join(tmpdir(), "pi-ui-bugfix-lock-"));
+		try {
+			mkdirSync(join(tmpRepo, "tests", "harness"), { recursive: true });
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(1);\n\t});\n});\n',
+				"utf8",
+			);
+			writeFileSync(join(tmpRepo, "tests", "harness", "helper.ts"), "export const h = 1;\n", "utf8");
+			execFileSync("git", ["init"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["add", "."], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["commit", "-m", "initial"], { cwd: tmpRepo, stdio: "ignore" });
+
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(1);\n\t});\n\n\tit("new regression", () => {\n\t\texpect(2).toBe(2);\n\t});\n});\n',
+				"utf8",
+			);
+			expect(checkBugfixTestLock(tmpRepo)).toEqual([]);
+
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(2);\n\t});\n});\n',
+				"utf8",
+			);
+			expect(
+				checkBugfixTestLock(tmpRepo).some((e) => e.includes("tests/sample.test.ts:3:")),
+			).toBe(true);
+		} finally {
+			rmSync(tmpRepo, { recursive: true, force: true });
+		}
+	});
+
+	it("blocks newly introduced Type-1/Type-2/Type-3 clones via jscpd baseline ratchet while accepting recorded clones", () => {
+		const tmpDir = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-jscpd-guard-"));
+		try {
+			mkdirSync(join(tmpDir, "src"), { recursive: true });
+			mkdirSync(join(tmpDir, "baselines"), { recursive: true });
+			symlinkSync(join(ROOT_DIR, ".jscpd.json"), join(tmpDir, ".jscpd.json"));
+
+			const legacyBody = [
+				"export function computeLegacyMetric(items: readonly number[], scale: number): number {",
+				"\tlet total = 0;",
+				"\tfor (let idx = 0; idx < items.length; idx += 1) {",
+				"\t\tconst current = items[idx] ?? 0;",
+				"\t\tif (current > 0) {",
+				"\t\t\ttotal += current * scale;",
+				"\t\t} else {",
+				"\t\t\ttotal -= current;",
+				"\t\t}",
+				"\t}",
+				"\treturn Math.round(total);",
+				"}",
+			].join("\n");
+
+			writeFileSync(join(tmpDir, "src", "one.ts"), legacyBody, "utf8");
+			writeFileSync(
+				join(tmpDir, "src", "two.ts"),
+				legacyBody.replaceAll("items", "values").replaceAll("total", "acc"),
+				"utf8",
+			);
+
+			const initRes = spawnSync(
+				JSCPD_BIN,
+				["--config", ".jscpd.json", "--threshold", "100", "--update-baseline"],
+				{ cwd: tmpDir, encoding: "utf8" },
+			);
+			expect(initRes.status).toBe(0);
+
+			const cleanGate = spawnSync(
+				JSCPD_BIN,
+				["--config", ".jscpd.json", "--threshold", "100"],
+				{ cwd: tmpDir, encoding: "utf8" },
+			);
+			expect(cleanGate.status).toBe(0);
+
+			writeFileSync(
+				join(tmpDir, "src", "three.ts"),
+				legacyBody.replaceAll("items", "entries").replaceAll("scale", "factor"),
+				"utf8",
+			);
+			const newCloneGate = spawnSync(
+				JSCPD_BIN,
+				["--config", ".jscpd.json", "--threshold", "100"],
+				{ cwd: tmpDir, encoding: "utf8" },
+			);
+			expect(newCloneGate.status).not.toBe(0);
+			expect(`${newCloneGate.stdout}\n${newCloneGate.stderr}`).toContain("new clones not in the baseline");
+		} finally {
+			rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	it("passes repository-wide environment and peer-isolation check on clean workspace", () => {
 		expect(checkRepositoryStandards()).toEqual([]);
 	});
 });

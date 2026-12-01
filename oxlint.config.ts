@@ -1,0 +1,280 @@
+import { defineConfig, type OxlintConfig } from "oxlint";
+import ratchetBaseline from "./baselines/complexity-ratchet.json" with { type: "json" };
+
+interface FileRatchetEntry {
+	readonly complexity?: number;
+	readonly maxDepth?: number;
+	readonly maxParams?: number;
+	readonly maxLinesPerFunction?: number;
+	readonly maxLines?: number;
+	readonly maxDoubleCasts?: number;
+	readonly maxLineComments?: number;
+	readonly allowLegacyExplicitAny?: boolean;
+}
+
+const BANNED_FAKE_HOST_PATTERNS = [
+	{
+		group: ["**/fake-tui*", "**/fake-theme*", "**/extension-harness*"],
+		message: "Do not import removed fake-host harness modules; boot real InteractiveMode (ADR-0006).",
+	},
+];
+
+/* Только перечисленные граничные модули могут обращаться к node:fs (ADR-0008) */
+const ALLOWED_FS_SRC_FILES = [
+	"src/features/prompt-chips/clipboard.ts",
+	"src/features/prompt-chips/index.ts",
+	"src/features/prompt-suggestion/supersede-external.ts",
+	"src/features/tool-calls/command.ts",
+	"src/features/tool-calls/config.ts",
+	"src/features/tool-calls/index.ts",
+	"src/features/tool-calls/runtime.ts",
+	"src/features/tool-calls/thinking.ts",
+	"src/shared/atomic-config-file.ts",
+	"src/shared/link-targets.ts",
+	"src/shared/pi-ui-config.ts",
+	"src/shared/session-workflow.ts",
+	"src/shared/skill-tags.ts",
+];
+
+const PURE_UNIT_TEST_FILES = [
+	"tests/animation-scheduler.test.ts",
+	"tests/check-standards.test.ts",
+	"tests/composer-draft-core.test.ts",
+	"tests/host-peers.test.ts",
+	"tests/keyboard-layout.test.ts",
+	"tests/prompt-chips.test.ts",
+	"tests/quotes.test.ts",
+	"tests/shell-analysis.test.ts",
+	"tests/viewport-chrome-geometry.test.ts",
+];
+
+const NODE_FS_PATHS = ["fs", "node:fs", "fs/promises", "node:fs/promises"].map((name) => ({
+	name,
+	message:
+		"Do not import node:fs in UI render/component modules; route config/disk I/O through edge modules or loadPiUiUserConfig() (ADR-0008).",
+}));
+
+const ratchetOverrides: NonNullable<OxlintConfig["overrides"]> = Object.entries(
+	ratchetBaseline as Record<string, FileRatchetEntry>,
+).map(([file, entry]) => {
+	const rules: Record<string, unknown> = {};
+	if (entry.complexity !== undefined) {
+		rules["eslint/complexity"] = ["error", entry.complexity];
+	}
+	if (entry.maxDepth !== undefined) {
+		rules["eslint/max-depth"] = ["error", entry.maxDepth];
+	}
+	if (entry.maxParams !== undefined) {
+		rules["eslint/max-params"] = ["error", entry.maxParams];
+	}
+	if (entry.maxLinesPerFunction !== undefined) {
+		rules["eslint/max-lines-per-function"] = [
+			"error",
+			{ max: entry.maxLinesPerFunction, skipBlankLines: true, skipComments: true },
+		];
+	}
+	if (entry.maxLines !== undefined) {
+		rules["eslint/max-lines"] = [
+			"error",
+			{ max: entry.maxLines, skipBlankLines: true, skipComments: true },
+		];
+	}
+	if (entry.maxDoubleCasts !== undefined) {
+		rules["pi-ui/no-double-cast"] = ["error", { maxPerFile: entry.maxDoubleCasts }];
+	}
+	if (entry.maxLineComments !== undefined) {
+		rules["pi-ui/comment-discipline"] = ["error", { maxLineComments: entry.maxLineComments }];
+	}
+	if (entry.allowLegacyExplicitAny) {
+		rules["typescript/no-explicit-any"] = "off";
+	}
+	return {
+		files: [file],
+		rules: rules as NonNullable<OxlintConfig["rules"]>,
+	};
+});
+
+export default defineConfig({
+	plugins: ["typescript", "import", "unicorn", "oxc", "vitest"],
+	jsPlugins: ["eslint-plugin-boundaries", "./scripts/oxlint-pi-ui-plugin.mjs"],
+	categories: {
+		correctness: "off",
+	},
+	options: {
+		respectEslintDisableDirectives: false,
+		reportUnusedDisableDirectives: "error",
+	},
+	settings: {
+		"boundaries/elements": [
+			{ type: "shared", pattern: "src/shared" },
+			{ type: "feature", pattern: "src/features/*", capture: ["featureName"] },
+		],
+		"boundaries/ignore": ["src/index.ts", "tests/**", "scripts/**", "*.ts"],
+	},
+	ignorePatterns: ["node_modules/**", ".vitest/**", "coverage/**", "dist/**"],
+	rules: {
+		"eslint/constructor-super": "error",
+		"eslint/for-direction": "error",
+		"eslint/getter-return": "error",
+		"eslint/no-async-promise-executor": "error",
+		"eslint/no-caller": "error",
+		"eslint/no-class-assign": "error",
+		"eslint/no-compare-neg-zero": "error",
+		"eslint/no-cond-assign": "error",
+		"eslint/no-const-assign": "error",
+		"eslint/no-constant-binary-expression": "error",
+		"eslint/no-debugger": "error",
+		"eslint/no-dupe-class-members": "error",
+		"eslint/no-dupe-else-if": "error",
+		"eslint/no-dupe-keys": "error",
+		"eslint/no-duplicate-case": "error",
+		"eslint/no-empty-pattern": "error",
+		"eslint/no-empty-static-block": "error",
+		"eslint/no-eval": "error",
+		"eslint/no-ex-assign": "error",
+		"eslint/no-func-assign": "error",
+		"eslint/no-import-assign": "error",
+		"eslint/no-loss-of-precision": "error",
+		"eslint/no-new-native-nonconstructor": "error",
+		"eslint/no-obj-calls": "error",
+		"eslint/no-promise-executor-return": "error",
+		"eslint/no-self-assign": "error",
+		"eslint/no-setter-return": "error",
+		"eslint/no-shadow-restricted-names": "error",
+		"eslint/no-sparse-arrays": "error",
+		"eslint/no-this-before-super": "error",
+		"eslint/no-unreachable": "error",
+		"eslint/no-unreachable-loop": "error",
+		"eslint/no-unsafe-finally": "error",
+		"eslint/no-unsafe-negation": "error",
+		"eslint/no-useless-catch": "error",
+		"eslint/no-with": "error",
+		"eslint/use-isnan": "error",
+		"eslint/valid-typeof": "error",
+		"import/no-cycle": "error",
+		"oxc/bad-comparison-sequence": "error",
+		"oxc/const-comparisons": "error",
+		"oxc/double-comparisons": "error",
+		"oxc/erasing-op": "error",
+		"oxc/missing-throw": "error",
+		"typescript/ban-ts-comment": "error",
+		"typescript/no-duplicate-enum-values": "error",
+		"typescript/no-extra-non-null-assertion": "error",
+		"typescript/no-misused-new": "error",
+		"typescript/no-wrapper-object-types": "error",
+		"unicorn/error-message": "error",
+		"unicorn/throw-new-error": "error",
+		"pi-ui/domain-naming": "error",
+		"pi-ui/comment-discipline": ["error", { maxLineComments: 0 }],
+	},
+	overrides: [
+		{
+			files: ["src/**/*.ts"],
+			rules: {
+				"boundaries/dependencies": [
+					"error",
+					{
+						checkInternals: true,
+						default: "disallow",
+						policies: [
+							{
+								from: { element: { type: "shared" } },
+								allow: [{ to: { element: { type: "shared" } } }],
+							},
+							{
+								from: { element: { type: "feature" } },
+								allow: [
+									{ to: { element: { type: "shared" } } },
+									{
+										to: {
+											element: {
+												type: "feature",
+												captured: { featureName: "{{from.element.captured.featureName}}" },
+											},
+										},
+									},
+									{ to: { element: { type: "feature", fileInternalPath: "index.ts" } } },
+								],
+							},
+						],
+					},
+				],
+				"eslint/complexity": ["error", 16],
+				"eslint/max-depth": ["error", 4],
+				"eslint/max-params": ["error", 5],
+				"eslint/max-lines-per-function": [
+					"error",
+					{ max: 120, skipBlankLines: true, skipComments: true },
+				],
+				"eslint/max-lines": ["error", { max: 750, skipBlankLines: true, skipComments: true }],
+				"eslint/no-empty": ["error", { allowEmptyCatch: false }],
+				"eslint/no-unused-vars": [
+					"error",
+					{ argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" },
+				],
+				"eslint/no-restricted-imports": [
+					"error",
+					{
+						paths: NODE_FS_PATHS,
+						patterns: BANNED_FAKE_HOST_PATTERNS,
+					},
+				],
+				"typescript/no-explicit-any": "error",
+				"pi-ui/no-double-cast": ["error", { maxPerFile: 0 }],
+				"pi-ui/no-host-backdoors": ["error", { mode: "src" }],
+				"pi-ui/standardized-close-glyph": "error",
+			},
+		},
+		{
+			files: ALLOWED_FS_SRC_FILES,
+			rules: {
+				"eslint/no-restricted-imports": [
+					"error",
+					{
+						patterns: BANNED_FAKE_HOST_PATTERNS,
+					},
+				],
+			},
+		},
+		{
+			files: ["src/index.ts"],
+			rules: {
+				"eslint/no-restricted-imports": [
+					"error",
+					{
+						paths: NODE_FS_PATHS,
+						patterns: [
+							...BANNED_FAKE_HOST_PATTERNS,
+							{
+								group: ["./features/*/*", "!./features/*/index.ts"],
+								message: "Import features through their index.ts public interface (ADR-0010).",
+							},
+						],
+					},
+				],
+			},
+		},
+		{
+			files: ["tests/**/*.ts"],
+			rules: {
+				"eslint/no-promise-executor-return": "off",
+				"vitest/no-focused-tests": "error",
+				"vitest/no-disabled-tests": "error",
+				"eslint/no-restricted-imports": [
+					"error",
+					{
+						patterns: BANNED_FAKE_HOST_PATTERNS,
+					},
+				],
+				"pi-ui/no-host-backdoors": ["error", { mode: "test", allowHandleMouse: false }],
+			},
+		},
+		{
+			files: PURE_UNIT_TEST_FILES,
+			rules: {
+				"pi-ui/no-host-backdoors": ["error", { mode: "test", allowHandleMouse: true }],
+			},
+		},
+		...ratchetOverrides,
+	],
+});

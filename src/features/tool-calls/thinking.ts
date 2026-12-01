@@ -139,10 +139,6 @@ function sectionsHaveDetail(sections: readonly ThinkingSection[]): boolean {
 	return sections.some(({ detail }) => detail.length > 0);
 }
 
-export function hasThinkingDetail(markdown: string): boolean {
-	return sectionsHaveDetail(splitThinkingSections(markdown));
-}
-
 function renderThinkingSections(
 	sections: readonly ThinkingSection[],
 	view: ThinkingView,
@@ -177,16 +173,6 @@ function renderThinkingSections(
 			return hardBreak([title, ...controlLines]);
 		})
 		.join("\n\n");
-}
-
-/** Display-only transformation; the original thinking remains unchanged in session/model context. */
-export function renderThinkingView(
-	markdown: string,
-	view: ThinkingView,
-	availableWidth: number,
-	options: ThinkingRenderOptions = {},
-): string {
-	return renderThinkingSections(splitThinkingSections(markdown), view, availableWidth, options);
 }
 
 function getInitialThinkingPhase(): ThinkingPhase {

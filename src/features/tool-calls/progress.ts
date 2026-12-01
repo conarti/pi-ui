@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
-import { restoreDefaultWorkingIndicator, setComposerWorkingSuppressed } from "../chrome/working-indicator.ts";
+import { restoreDefaultWorkingIndicator, setComposerWorkingSuppressed } from "../chrome/index.ts";
 import { onTick } from "./clock.ts";
 import { colorizeRgb, interpolateRgb, paletteOf } from "./color.ts";
 import { progressGlow, type ColorRamp, type ThinkingLevel } from "./palette.ts";
@@ -46,15 +46,6 @@ function glowRadius(length: number): number {
 	return Math.max(2, Math.min(8, Math.ceil(length / 4)));
 }
 
-/** Render the working label with a proportional highlight sweeping left to right. */
-export function glowProgressMessage(
-	message: string,
-	frame: number,
-	theme: Theme,
-	level: ThinkingLevel,
-): string {
-	return paintGlowFrame(message, frame, theme, progressGlow(theme, level));
-}
 
 function paintGlowFrame(message: string, frame: number, theme: Theme, glow: ColorRamp | undefined): string {
 	const characters = [...message];

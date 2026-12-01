@@ -1,0 +1,28 @@
+export {
+	getActiveComposerEditor,
+	mountComposer,
+	setActiveComposerEditor,
+} from "./composer.ts";
+export {
+	closeActiveComposerPopover,
+	openComposerPopover,
+} from "./composer-popovers.ts";
+export {
+	createPinnedSessionHeaderSlot,
+	mountSessionHeader,
+} from "./header.ts";
+export {
+	installExtensionWidgetMargins,
+	resetMidTurnQueueUi,
+} from "./mid-turn-queue.ts";
+export {
+	disposeShortcutsBar,
+	mountShortcutsBar,
+	setParkedAskUserController,
+	syncShortcutsBar,
+} from "./shortcuts-bar.ts";
+export {
+	registerComposerWorkingAnimation,
+	restoreDefaultWorkingIndicator,
+	setComposerWorkingSuppressed,
+} from "./working-indicator.ts";

@@ -183,23 +183,6 @@ export function prefixedText(text: string, firstPrefix: string, continuationPref
 }
 
 /**
- * Lines under a tree prefix. With `truncate`, each keeps to one row and ends in an
- * ellipsis, the way Claude Code previews; otherwise each wraps in full. Lines are
- * handled one by one, so the indentation that output starts with survives.
- */
-export function prefixedLines(text: string, firstPrefix: string, continuationPrefix: string, truncate: boolean): Component {
-	const prefixWidth = Math.max(visibleWidth(firstPrefix), visibleWidth(continuationPrefix));
-	const lines = text.replace(/\t/g, "   ").split("\n");
-	return new CachedComponent((width) => {
-		const available = Math.max(1, width - prefixWidth);
-		const rows = truncate
-			? lines.map((line) => truncateToWidth(line, available, "…"))
-			: lines.flatMap((line) => hardWrapTextWithAnsi(line, available));
-		return rows.map((row, index) => `${index === 0 ? firstPrefix : continuationPrefix}${row}`);
-	});
-}
-
-/**
  * A sentence under a tree prefix, wrapped at words as a terminal UI wraps prose:
  * a word moves to the next row whole, and only a word longer than a row is split.
  */
@@ -227,7 +210,7 @@ export function prefixedSentence(text: string, firstPrefix: string, continuation
  * its own do. `fromEnd` follows a running command's tail and reports even a single
  * hidden row. Completion rows never count toward the output-preview limit.
  */
-export function claudeRows(
+export function classicRows(
 	lines: readonly string[],
 	firstPrefix: string,
 	continuationPrefix: string,
@@ -692,7 +675,7 @@ export function renderCodeView(code: string, path: string, theme: Theme, options
  * across the whole width. A wrapped row continues under the code; `⋮` marks a gap
  * between hunks. `maxRows` keeps the first rows, as Codex's collapsed preview does.
  */
-export function renderCodexDiff(
+export function renderTailDiff(
 	lines: readonly CodeDiffLine[],
 	path: string,
 	theme: Theme,

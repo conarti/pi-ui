@@ -6,14 +6,21 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import {
-	computeStickyPushOffset,
-	type FullscreenShellContext,
-	type StickyOverlayRender,
+import type {
+	FullscreenShellContext,
+	StickyOverlayRender,
 } from "../../shared/fullscreen-layout.ts";
-import { claimHover } from "../../shared/runtime-hooks.ts";
 import {
-	selectStickyTurn,
+	createBracketedPasteTracker,
+	matchesLayoutChord,
+} from "../../shared/keyboard-layout.ts";
+import { claimHover } from "../../shared/runtime-hooks.ts";
+import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
+import { dispatchLocalShortcut } from "../../shared/slot-arbitration.ts";
+import { t } from "../../shared/i18n.ts";
+import {
+	formatTurnTime,
 	type IndexedTurn,
 	type StickyDisplayMode,
 	type TranscriptTurnIndex,
@@ -21,7 +28,24 @@ import {
 import {
 	renderUserPromptCardLines,
 	type PromptPillHitTarget,
-} from "../transcript/user-prompt.ts";
+} from "../transcript/index.ts";
+import {
+	assertNeverSticky,
+	findAdjacentMountedTurn,
+	materializeStickyOverlayRender,
+	projectStickyOverlayGeometry,
+	pruneUnmountedExpandedIds,
+	resolveStickyClickAction,
+	resolveStickyReferenceTurn,
+	resolveStickyTurnSelection,
+} from "./sticky-state.ts";
+
+export {
+	materializeStickyOverlayRender,
+	projectStickyOverlayGeometry,
+	resolveStickyClickAction,
+	resolveStickyTurnSelection,
+} from "./sticky-state.ts";
 
 export interface StickyPromptConfig {
 	enabled: boolean;
@@ -31,7 +55,6 @@ export interface StickyPromptConfig {
 }
 
 const STICKY_CONFIG_KEY = Symbol.for("conarti.pi-ui.sticky-config.v1");
-const COLLAPSED_MAX_CONTENT_LINES = 3;
 
 export function getStickyConfig(): StickyPromptConfig {
 	const g = globalThis as Record<symbol, StickyPromptConfig | undefined>;
@@ -52,6 +75,7 @@ export class StickyPromptBar implements Component {
 	private expanded = new Set<string>();
 	private hovered = false;
 	private pillHits: readonly PromptPillHitTarget[] = [];
+	private lastTruncated = false;
 	private disposed = false;
 	lastRenderedHeight = 0;
 	lastVisibleHeight = 0;
@@ -73,6 +97,7 @@ export class StickyPromptBar implements Component {
 		this.expanded.clear();
 		this.hovered = false;
 		this.pillHits = [];
+		this.lastTruncated = false;
 		this.lastRenderedHeight = 0;
 		this.lastVisibleHeight = 0;
 		this.lastPushOffset = 0;
@@ -89,48 +114,37 @@ export class StickyPromptBar implements Component {
 	}
 
 	toggleExpanded(): void {
-		const target = this.active ?? this.resolveCurrentTurn();
+		const target =
+			this.active ??
+			resolveStickyReferenceTurn(this.turnIndex.getTurns(), this.shell.scroll.scrollTop ?? 0);
 		if (!target) return;
-		const key = target.id;
-		if (this.expanded.has(key)) this.expanded.delete(key);
-		else this.expanded.add(key);
+		if (this.expanded.has(target.id)) {
+			this.expanded.delete(target.id);
+		} else {
+			this.expanded.add(target.id);
+		}
 		this.shell.requestRender();
-	}
-
-	private resolveCurrentTurn(): IndexedTurn | undefined {
-		const turns = this.turnIndex.getTurns();
-		const mounted = turns.filter((t) => t.mounted);
-		if (mounted.length === 0) return undefined;
-		const scrollTop = this.shell.scroll.scrollTop ?? 0;
-		return mounted.findLast((t) => t.start <= scrollTop) ?? mounted[0];
-	}
-
-	private findAdjacentMountedTurn(fromTurn: IndexedTurn | undefined, direction: "prev" | "next"): IndexedTurn | undefined {
-		if (!fromTurn) return undefined;
-		if (direction === "prev") {
-			for (let i = fromTurn.index - 1; i >= 0; i--) {
-				if (this.turns[i]?.mounted) return this.turns[i];
-			}
-			return undefined;
-		}
-		for (let i = fromTurn.index + 1; i < this.turns.length; i++) {
-			if (this.turns[i]?.mounted) return this.turns[i];
-		}
-		return undefined;
 	}
 
 	navigate(direction: "prev" | "next"): void {
 		this.turns = this.turnIndex.getTurns();
-		const reference = this.resolveCurrentTurn();
-		const target = this.findAdjacentMountedTurn(reference, direction);
+		const reference = resolveStickyReferenceTurn(this.turns, this.shell.scroll.scrollTop ?? 0);
+		const target = findAdjacentMountedTurn(this.turns, reference, direction);
 		if (!target) return;
 		this.turnIndex.jumpToTurn(target.index, { direction });
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		if (!this.active || event.y < 0 || event.y >= this.lastRenderedHeight) return undefined;
+		if (!this.active || this.lastVisibleHeight <= 0 || event.y < 0 || event.y >= this.lastVisibleHeight) {
+			return undefined;
+		}
+		const contentRowY = event.y + this.lastPushOffset;
+		const matchedPill = this.pillHits.find(
+			(hit) => contentRowY === hit.y && event.x >= hit.xStart && event.x < hit.xEnd,
+		);
 
 		if (event.type === "move") {
+			matchedPill?.onHover?.(event.screenX, event.screenY);
 			claimHover(this, () => {
 				if (this.hovered) {
 					this.hovered = false;
@@ -152,43 +166,49 @@ export class StickyPromptBar implements Component {
 			return undefined;
 		}
 
-		const matchedPill = this.pillHits.find(
-			(hit) => event.y === hit.y && event.x >= hit.xStart && event.x < hit.xEnd,
-		);
-		if (matchedPill) {
-			matchedPill.onClick?.(event.screenX, event.screenY);
-			return { handled: true, render: true };
-		}
+		const action = resolveStickyClickAction({
+			activeTurn: this.active,
+			visibleHeight: this.lastVisibleHeight,
+			pushOffset: this.lastPushOffset,
+			localX: event.x,
+			localY: event.y,
+			pillHits: this.pillHits,
+			wasTruncated: this.lastTruncated,
+			isExpanded: this.expanded.has(this.active.id),
+		});
 
-		this.toggleExpanded();
-		return { handled: true, render: true };
+		switch (action.kind) {
+			case "none":
+				return undefined;
+			case "pill":
+				action.hit.onClick?.(event.screenX, event.screenY);
+				return { handled: true, render: true };
+			case "jump-turn-start":
+				this.turnIndex.jumpToTurn(action.turnIndex, { direction: "prev" });
+				return { handled: true, render: true };
+			case "toggle-expand":
+				this.toggleExpanded();
+				return { handled: true, render: true };
+			default:
+				return assertNeverSticky(action);
+		}
 	}
 
 	renderStickyOverlay(width: number, viewportWidth?: number): StickyOverlayRender {
 		const lines = this.renderInternal(width, viewportWidth);
-		if (lines.length === 0 || !this.active) {
-			this.lastVisibleHeight = 0;
-			this.lastPushOffset = 0;
-			return {
-				lines: [],
-				visibleLines: [],
-				fullHeight: 0,
-				pushOffset: 0,
-			};
-		}
-
-		const nextTurn = this.findAdjacentMountedTurn(this.active, "next");
 		const scrollTop = this.shell.scroll.scrollTop ?? 0;
-		const push = computeStickyPushOffset(lines.length, scrollTop, nextTurn?.start);
-		const visibleLines = push.pushOffset > 0 ? lines.slice(push.pushOffset) : lines;
-		this.lastPushOffset = push.pushOffset;
-		this.lastVisibleHeight = visibleLines.length;
-		return {
-			lines,
-			visibleLines,
+		const nextTurn = findAdjacentMountedTurn(this.turns, this.active, "next");
+		const projection = projectStickyOverlayGeometry({
 			fullHeight: lines.length,
-			pushOffset: push.pushOffset,
-		};
+			activeTurn: this.active,
+			nextTurn,
+			scrollTop,
+			mode: this.config.mode,
+		});
+		const output = materializeStickyOverlayRender(lines, width, projection);
+		this.lastPushOffset = output.pushOffset;
+		this.lastVisibleHeight = output.visibleLines.length;
+		return output;
 	}
 
 	render(width: number): string[] {
@@ -198,56 +218,51 @@ export class StickyPromptBar implements Component {
 	private renderInternal(cardWidth: number, viewportWidth?: number): string[] {
 		this.active = undefined;
 		this.pillHits = [];
-		if (this.disposed || !this.config.enabled || cardWidth < 16) {
-			this.lastRenderedHeight = 0;
-			return [];
-		}
+		this.lastTruncated = false;
 
 		const { scroll } = this.shell;
-		if (!scroll.children[0]) {
+		if (!this.disposed && this.config.enabled && cardWidth >= 16 && scroll.children[0]) {
+			this.turns = this.turnIndex.getTurns(viewportWidth);
+			this.expanded = pruneUnmountedExpandedIds(this.expanded, this.turns);
+		}
+
+		const selection = resolveStickyTurnSelection({
+			disposed: this.disposed,
+			enabled: this.config.enabled,
+			cardWidth,
+			hasContent: Boolean(scroll.children[0]),
+			turns: this.turns,
+			scrollTop: scroll.scrollTop ?? 0,
+			viewportHeight: scroll.viewportHeight ?? 0,
+			mode: this.config.mode,
+			expandedIds: this.expanded,
+		});
+
+		if (selection.status === "hidden") {
 			this.lastRenderedHeight = 0;
 			return [];
 		}
 
-		this.turns = this.turnIndex.getTurns(viewportWidth);
-
-		const mountedIds = new Set<string>(this.turns.filter((t) => t.mounted).map((t) => t.id));
-		for (const key of this.expanded) {
-			if (!mountedIds.has(key)) this.expanded.delete(key);
-		}
-
-		this.active = selectStickyTurn(this.turns, scroll.scrollTop ?? 0, this.config.mode);
-		if (!this.active) {
-			this.lastRenderedHeight = 0;
-			return [];
-		}
-
-		const isExpanded = this.expanded.has(this.active.id);
-		const vpHeight = scroll.viewportHeight ?? 0;
-		const maxContentLines = isExpanded
-			? vpHeight > 0
-				? Math.max(1, vpHeight - 3)
-				: undefined
-			: vpHeight > 0 && vpHeight < COLLAPSED_MAX_CONTENT_LINES + 2
-				? Math.max(1, vpHeight - 2)
-				: COLLAPSED_MAX_CONTENT_LINES;
-
+		this.active = selection.activeTurn;
 		const rendered = renderUserPromptCardLines(
-			this.active.prompt,
+			selection.activeTurn.prompt,
 			cardWidth,
 			this.shell.theme(),
 			{
-				formattedTime: this.config.showTimestamp ? this.active.formattedTime : "",
+				formattedTime: this.config.showTimestamp
+					? formatTurnTime(selection.activeTurn.timestamp)
+					: "",
 				hovered: this.hovered,
 				showCopyBadge: false,
-				maxContentLines,
+				maxContentLines: selection.maxContentLines,
 				surface: "sticky",
-				messageId: this.active.id,
-				timestamp: this.active.timestamp,
+				messageId: selection.activeTurn.id,
+				timestamp: selection.activeTurn.timestamp,
 			},
 		);
 
 		this.pillHits = rendered.pillHits;
+		this.lastTruncated = rendered.truncated;
 		this.lastRenderedHeight = rendered.lines.length;
 		return rendered.lines;
 	}
@@ -260,11 +275,11 @@ export function registerStickyPromptCommands(
 	const usage = "/sticky [toggle | prev | next | expand | time | auto | always | status]";
 
 	pi.registerCommand("sticky", {
-		description: `Закреплённый сверху активный промпт: ${usage}`,
+		description: t("sticky.command", { usage }),
 		handler: async (args, ctx) => {
 			const bar = getBar();
 			if (!bar) {
-				ctx.ui.notify("Sticky prompt доступен в fullscreen TUI", "info");
+				ctx.ui.notify(t("sticky.fullscreenOnly"), "info");
 				return;
 			}
 			const cfg = bar.config;
@@ -273,7 +288,10 @@ export function registerStickyPromptCommands(
 				case "":
 				case "toggle":
 					cfg.enabled = !cfg.enabled;
-					ctx.ui.notify(`Sticky prompt: ${cfg.enabled ? "включён" : "выключен"}`, "info");
+					ctx.ui.notify(
+						t("sticky.toggled", { state: cfg.enabled ? t("state.on") : t("state.off") }),
+						"info",
+					);
 					break;
 				case "prev":
 				case "up":
@@ -298,7 +316,7 @@ export function registerStickyPromptCommands(
 				case "auto":
 				case "always":
 					cfg.mode = sub;
-					ctx.ui.notify(`Sticky режим: ${cfg.mode}`, "info");
+					ctx.ui.notify(t("sticky.modeChanged", { mode: cfg.mode }), "info");
 					break;
 				case "status":
 					ctx.ui.notify(
@@ -307,7 +325,7 @@ export function registerStickyPromptCommands(
 					);
 					return;
 				default:
-					ctx.ui.notify(`Использование: ${usage}`, "info");
+					ctx.ui.notify(t("sticky.usage", { usage }), "info");
 					return;
 			}
 			bar.invalidate();
@@ -315,21 +333,24 @@ export function registerStickyPromptCommands(
 	});
 }
 
-export function bindStickyExpandKey(
-	ctx: ExtensionContext,
-	shell: FullscreenShellContext,
-	bar: StickyPromptBar,
-): () => void {
+export function bindStickyExpandKey(ctx: ExtensionContext): () => void {
+	const paste = createBracketedPasteTracker();
 	return ctx.ui.onTerminalInput((data) => {
-		if (
-			!isKeyRelease(data) &&
-			!isKeyRepeat(data) &&
-			bar.config.enabled &&
-			bar.getActivePrompt() &&
-			shell.keybindings.matches(data, "app.tools.expand")
-		) {
-			bar.toggleExpanded();
+		const segments = paste.split(data);
+		const tui = getActiveHostRuntime()?.tui;
+		if (tui && hasBlockingModalOverlay(tui)) return;
+		let forwarded = "";
+		let matched = false;
+		for (const segment of segments) {
+			const { text, inPaste } = segment;
+			if (!inPaste && !isKeyRelease(text) && !isKeyRepeat(text) && matchesLayoutChord(text, "alt+s")) {
+				matched = true;
+			} else {
+				forwarded += text;
+			}
 		}
-		return undefined;
+		if (!matched) return;
+		void dispatchLocalShortcut("alt+s");
+		return forwarded ? { data: forwarded } : { consume: true };
 	});
 }

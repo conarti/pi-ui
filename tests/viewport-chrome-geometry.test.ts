@@ -1,10 +1,24 @@
+import { homedir } from "node:os";
 import { describe, expect, it } from "vitest";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import {
+	formatTildeWorkspacePath,
+	renderHeaderContextHoverBar,
+} from "../src/features/chrome/header.ts";
 import {
 	computeOutlineGeometry,
 	computeRailViewport,
 	wrapPreviewLines,
 } from "../src/features/outline-rail/rail-view.ts";
 import {
+	materializeStickyOverlayRender,
+	projectStickyOverlayGeometry,
+	resolveStickyClickAction,
+	resolveStickyTurnSelection,
+} from "../src/features/sticky-prompt/index.ts";
+import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
+import {
+	computeOuterCanvasMargin,
 	computeStickyPushOffset,
 	computeTranscriptContentWidth,
 	cropKittyLineBelowSticky,
@@ -12,6 +26,7 @@ import {
 	stripInlineImageSequences,
 } from "../src/shared/fullscreen-layout.ts";
 import { selectStickyTurn, type IndexedTurn } from "../src/shared/turn-index.ts";
+import { loadPackageThemes } from "./harness/index.ts";
 
 function makeIndexedTurn(
 	index: number,
@@ -197,5 +212,112 @@ describe("Viewport chrome pure geometry and push-offset math", () => {
 		expect(manyGeo!.downY).toBe(7);
 
 		expect(wrapPreviewLines("   \n\t  ", 20)).toEqual([]);
+	});
+
+	it("computes symmetric outer canvas margins, tilde workspace paths, and fixed-width Header hover context bars without width shift", async () => {
+		expect(computeOuterCanvasMargin(80)).toBe(2);
+		expect(computeOuterCanvasMargin(40)).toBe(2);
+		expect(computeOuterCanvasMargin(36)).toBe(2);
+		expect(computeOuterCanvasMargin(23)).toBe(2);
+		expect(computeOuterCanvasMargin(12)).toBe(0);
+
+		const home = homedir();
+		expect(formatTildeWorkspacePath(home)).toBe("~");
+		expect(formatTildeWorkspacePath(`${home}/projects/pi-ui`)).toBe("~/projects/pi-ui");
+		expect(formatTildeWorkspacePath("/tmp/non-home-path")).toBe("/tmp/non-home-path");
+
+		const { dark, light } = await loadPackageThemes();
+		for (const theme of [dark, light]) {
+			const pal = getThemeSurfacePalette(theme);
+			for (const pct of [0, 10.3, 25, 87.5, 100]) {
+				for (const slotW of [11, 12, 14]) {
+					const bar = renderHeaderContextHoverBar(
+						pct,
+						slotW,
+						pal.accentBright,
+						pal.codeHeaderBg,
+						theme,
+					);
+					expect(visibleWidth(bar)).toBe(slotW);
+				}
+			}
+		}
+	});
+
+	it("projects Sticky Prompt discriminated-union states, push-off separator masking, and click routing purely", () => {
+		const longTurn = makeIndexedTurn(0, 0, 8);
+		const secondTurn = makeIndexedTurn(1, 14, 3);
+		const turns = [longTurn, secondTurn];
+
+		const selAtScroll3 = resolveStickyTurnSelection({
+			disposed: false,
+			enabled: true,
+			cardWidth: 80,
+			hasContent: true,
+			turns,
+			scrollTop: 3,
+			viewportHeight: 24,
+			mode: "auto",
+			expandedIds: new Set(),
+		});
+		expect(selAtScroll3.status).toBe("selected");
+
+		/* При scrollTop=3 сама длинная карточка [0..8] ещё занимает 5 строк (>= fullHeight=5), проекция скрыта */
+		const hiddenSelfOverlap = projectStickyOverlayGeometry({
+			fullHeight: 5,
+			activeTurn: longTurn,
+			nextTurn: secondTurn,
+			scrollTop: 3,
+			mode: "auto",
+		});
+		expect(hiddenSelfOverlap.status).toBe("hidden");
+
+		/* При подходе следующего Turn на расстояние 4 (< fullHeight=5) нижняя строка-разделитель маскируется пробелами */
+		const touchingProj = projectStickyOverlayGeometry({
+			fullHeight: 5,
+			activeTurn: longTurn,
+			nextTurn: secondTurn,
+			scrollTop: 10,
+			mode: "auto",
+		});
+		expect(touchingProj).toEqual({
+			status: "visible",
+			fullHeight: 5,
+			visibleHeight: 4,
+			pushOffset: 1,
+			maskBottomSeparator: true,
+		});
+		const rendered = materializeStickyOverlayRender(
+			["r0", "r1", "r2", "r3", "r4"],
+			10,
+			touchingProj,
+		);
+		expect(rendered.visibleLines).toEqual(["r1", "r2", "r3", "          "]);
+
+		expect(
+			resolveStickyClickAction({
+				activeTurn: longTurn,
+				visibleHeight: 4,
+				pushOffset: 1,
+				localX: 6,
+				localY: 1,
+				pillHits: [{ id: "chip-1", xStart: 4, xEnd: 10, y: 2, onClick: () => {} }],
+				wasTruncated: true,
+				isExpanded: false,
+			}).kind,
+		).toBe("pill");
+
+		expect(
+			resolveStickyClickAction({
+				activeTurn: secondTurn,
+				visibleHeight: 3,
+				pushOffset: 0,
+				localX: 6,
+				localY: 1,
+				pillHits: [],
+				wasTruncated: false,
+				isExpanded: false,
+			}),
+		).toEqual({ kind: "jump-turn-start", turnIndex: 1 });
 	});
 });
