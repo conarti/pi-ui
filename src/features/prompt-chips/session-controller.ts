@@ -526,17 +526,7 @@ function createTerminalInputHandler(deps: {
 	readonly overlayController: PromptChipOverlayController;
 }) {
 	return (data: string): { consume: true } | undefined => {
-		const isEsc = !isKeyRelease(data) && (data === "\x1b" || matchesKey(data, "escape"));
-		if (isEsc && deps.overlayController.source === "sent-pill") {
-			deps.overlayController.hide(["sent-pill"]);
-			requestRender();
-			return { consume: true };
-		}
-		if (isEsc) {
-			if (deps.overlayController.isShowing) {
-				deps.overlayController.hide();
-				requestRender();
-			}
+		if (!isKeyRelease(data) && (data === "\x1b" || matchesKey(data, "escape"))) {
 			return undefined;
 		}
 		queueMicrotask(() => {

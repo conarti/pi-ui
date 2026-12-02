@@ -20,6 +20,7 @@ import piUiExtension from "../src/index.ts";
 import { getCapturedCapabilityExtensionSpecs } from "../src/features/subagent/capability-capture.ts";
 import { stopAllAnimations } from "../src/shared/animation-scheduler.ts";
 import { getPiUiConfigPath, loadPiUiUserConfig, updatePiUiUserConfig } from "../src/shared/pi-ui-config.ts";
+import { hasSessionAction } from "../src/shared/ui-action-bridge.ts";
 import {
 	createAssistantMessageEventStream,
 	createInteractiveHarness,
@@ -949,19 +950,21 @@ describe("Dynamic capability-based Slot Arbitration (ADR-0007)", () => {
 		});
 
 		await waitForCondition(() => harness!.screen().text().includes("Slot Arbitration"));
+		expect(hasSessionAction("runAppAction")).toBe(true);
 		await harness.pressKey("\x1b[C");
 		await harness.pressKey("\r");
 		await flushDeferredUi(harness);
 
-		/* Когда editor принадлежит стороннему расширению, host-margins не оборачивает editorContainer в 2-колоночный отступ */
 		const edgeHit = harness.screen().findText("FULL_BLEED_EDITOR_EDGE");
 		expect(edgeHit).toBeDefined();
 		expect(edgeHit!.col).toBe(0);
+		expect(hasSessionAction("runAppAction")).toBe(false);
+		expect(hasSessionAction("requestRender")).toBe(true);
 
-		/* Возвращаем editor обратно @conarti/pi-ui и убеждаемся, что кастомный редактор исчез */
 		await harness.submitInput("/slots editor @conarti/pi-ui");
 		await flushDeferredUi(harness);
 		expect(harness.screen().findText("FULL_BLEED_EDITOR_EDGE")).toBeUndefined();
+		expect(hasSessionAction("runAppAction")).toBe(true);
 	});
 
 	it("preserves provider-bearing extensions across DefaultResourceLoader.getExtensions and ExtensionRunner.bindCore during slot arbitration", async () => {
@@ -993,11 +996,9 @@ describe("Dynamic capability-based Slot Arbitration (ADR-0007)", () => {
 		});
 
 		await waitForCondition(() => harness!.screen().text().includes("Slot Arbitration"));
-		/* Оставляем footer за @conarti/pi-ui */
 		await harness.pressKey("\r");
 		await flushDeferredUi(harness);
 
-		/* Провайдерская модель и захват расширения для Subagent должны остаться нетронутыми */
 		const providerModels = harness.modelRegistry.getAll().filter((m) => m.provider === "acme-custom-provider");
 		expect(providerModels.map((m) => m.id)).toContain("acme-m1");
 		expect(getCapturedCapabilityExtensionSpecs()).toContain(providerExtPath);

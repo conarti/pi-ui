@@ -202,21 +202,31 @@ export function buildComposerVisualSlice(
 	};
 }
 
-/**
- * Находит спан чипа и его экранные координаты `(col, rowOffset)` под курсором мыши в многострочном черновике.
- */
-export function hitTestComposerSpanAtMouse<
-	TSpan extends { readonly start: number; readonly end: number },
->(params: {
-	readonly mouseX: number;
-	readonly mouseY: number;
+export interface ComposerVisualSliceGeometry<
+	TSpan extends { readonly start: number; readonly end: number } = {
+		readonly start: number;
+		readonly end: number;
+	},
+> {
 	readonly leftOffset: number;
 	readonly visibleRows: number;
 	readonly scrollOffset: number;
 	readonly lines: readonly string[];
 	readonly visualLines: readonly ComposerVisualLineEntry[];
 	readonly findSpans: (logicalLine: string) => ReadonlyArray<TSpan>;
-}): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined {
+}
+
+/**
+ * Находит спан чипа и его экранные координаты `(col, rowOffset)` под курсором мыши в многострочном черновике.
+ */
+export function hitTestComposerSpanAtMouse<
+	TSpan extends { readonly start: number; readonly end: number },
+>(
+	params: ComposerVisualSliceGeometry<TSpan> & {
+		readonly mouseX: number;
+		readonly mouseY: number;
+	},
+): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined {
 	const { mouseX, mouseY, leftOffset, visibleRows, scrollOffset, lines, visualLines, findSpans } =
 		params;
 	if (mouseY < 1 || mouseY > visibleRows) return undefined;
@@ -258,17 +268,13 @@ function findSpanMatchingCursor<TSpan extends { readonly start: number; readonly
  */
 export function hitTestComposerSpanAtCursor<
 	TSpan extends { readonly start: number; readonly end: number },
->(params: {
-	readonly focused: boolean;
-	readonly leftOffset: number;
-	readonly visibleRows: number;
-	readonly scrollOffset: number;
-	readonly lines: readonly string[];
-	readonly cursorLine: number;
-	readonly cursorCol: number;
-	readonly visualLines: readonly ComposerVisualLineEntry[];
-	readonly findSpans: (logicalLine: string) => ReadonlyArray<TSpan>;
-}): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined {
+>(
+	params: ComposerVisualSliceGeometry<TSpan> & {
+		readonly focused: boolean;
+		readonly cursorLine: number;
+		readonly cursorCol: number;
+	},
+): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined {
 	const {
 		focused,
 		leftOffset,
@@ -520,16 +526,12 @@ export function decorateComposerVisualSliceWithAtomicTokens(params: {
 	return rawIdx < rawInner.length ? out + rawInner.slice(rawIdx) : out;
 }
 
-function buildHoverAtomicTokenHit(params: {
-	readonly pointer: ComposerPointerSnapshot;
-	readonly topRow: number;
-	readonly leftOffset: number;
-	readonly visibleRows: number;
-	readonly scrollOffset: number;
-	readonly lines: readonly string[];
-	readonly visualLines: readonly ComposerVisualLineEntry[];
-	readonly findSpans: (logicalLine: string) => ReadonlyArray<{ readonly start: number; readonly end: number }>;
-}): ComposerAtomicTokenHit | undefined {
+function buildHoverAtomicTokenHit(
+	params: ComposerVisualSliceGeometry & {
+		readonly pointer: ComposerPointerSnapshot;
+		readonly topRow: number;
+	},
+): ComposerAtomicTokenHit | undefined {
 	const hit = hitTestComposerSpanAtMouse({
 		mouseX: params.pointer.x,
 		mouseY: params.pointer.y,
@@ -559,18 +561,14 @@ function buildHoverAtomicTokenHit(params: {
 	};
 }
 
-function buildCaretAtomicTokenHit(params: {
-	readonly focused: boolean;
-	readonly topRow: number;
-	readonly leftOffset: number;
-	readonly visibleRows: number;
-	readonly scrollOffset: number;
-	readonly lines: readonly string[];
-	readonly cursorLine: number;
-	readonly cursorCol: number;
-	readonly visualLines: readonly ComposerVisualLineEntry[];
-	readonly findSpans: (logicalLine: string) => ReadonlyArray<{ readonly start: number; readonly end: number }>;
-}): ComposerAtomicTokenHit | undefined {
+function buildCaretAtomicTokenHit(
+	params: ComposerVisualSliceGeometry & {
+		readonly focused: boolean;
+		readonly topRow: number;
+		readonly cursorLine: number;
+		readonly cursorCol: number;
+	},
+): ComposerAtomicTokenHit | undefined {
 	const hit = hitTestComposerSpanAtCursor({
 		focused: params.focused,
 		leftOffset: params.leftOffset,
@@ -598,20 +596,17 @@ function buildCaretAtomicTokenHit(params: {
  * Вычисляет согласованный снимок наведения/каретки по атомарным токенам Composer,
  * сохраняя экранные координаты указателя для коридора удержания `Hover Popup`.
  */
-export function resolveComposerAtomicTokenHits(params: {
-	readonly hovered: boolean;
-	readonly pointer?: ComposerPointerSnapshot;
-	readonly topRow: number;
-	readonly focused: boolean;
-	readonly leftOffset: number;
-	readonly visibleRows: number;
-	readonly scrollOffset: number;
-	readonly lines: readonly string[];
-	readonly cursorLine: number;
-	readonly cursorCol: number;
-	readonly visualLines: readonly ComposerVisualLineEntry[];
-	readonly findSpans?: (logicalLine: string) => ReadonlyArray<{ readonly start: number; readonly end: number }>;
-}): ComposerPointerInfo {
+export function resolveComposerAtomicTokenHits(
+	params: Omit<ComposerVisualSliceGeometry, "findSpans"> & {
+		readonly hovered: boolean;
+		readonly pointer?: ComposerPointerSnapshot;
+		readonly topRow: number;
+		readonly focused: boolean;
+		readonly cursorLine: number;
+		readonly cursorCol: number;
+		readonly findSpans?: ComposerVisualSliceGeometry["findSpans"];
+	},
+): ComposerPointerInfo {
 	const { hovered, pointer, findSpans } = params;
 	const hoveredToken =
 		hovered && pointer && findSpans

@@ -61,11 +61,9 @@ export function registerSessionActions(handlers: Partial<SessionActionHandlers>)
 			disposers.push(registerSessionAction(action, handlers[action]));
 		}
 	};
-	bind("requestRender");
-	bind("runAppAction");
-	bind("syncShortcutsBar");
-	bind("openModePopover");
-	bind("openCommandPalette");
+	for (const action of SESSION_ACTION_NAMES) {
+		bind(action);
+	}
 	return () => {
 		for (const dispose of disposers) {
 			dispose();

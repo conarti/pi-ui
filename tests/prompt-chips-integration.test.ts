@@ -1460,4 +1460,85 @@ describe("Prompt Chips end-to-end (real InteractiveMode)", () => {
 			expect(harness.screen().text()).not.toContain("palette-line-1");
 		},
 	);
+
+	it("dismisses PromptChipPreviewPopup on body click without starting background selection, contains wheel scrolling, and keeps Skill Chip popup open on body click", async () => {
+		const tmpCwd = mkdtempSync(join(tmpdir(), "pi-ui-popup-body-click-"));
+		try {
+			const skillDir = join(tmpCwd, ".agents", "skills", "click-check");
+			mkdirSync(skillDir, { recursive: true });
+			writeFileSync(
+				join(skillDir, "SKILL.md"),
+				[
+					"---",
+					"name: click-check",
+					"description: Verify body click semantics",
+					"---",
+					"Skill body stays open on body click.",
+				].join("\n"),
+				"utf8",
+			);
+
+			harness = await createInteractiveHarness({
+				theme: "dark",
+				cwd: tmpCwd,
+				additionalSkillPaths: [skillDir],
+				width: 100,
+				height: 26,
+				responses: [
+					fauxAssistantMessage(
+						Array.from({ length: 18 }, (_, i) => `reply-line-${i + 1}`).join("\n"),
+					),
+					fauxAssistantMessage("Skill reply."),
+				],
+			});
+
+			const longPaste = Array.from({ length: 16 }, (_, i) => `scroll-paste-${i + 1}`).join("\n");
+			await harness.paste(longPaste, true);
+
+			const composerChip = harness.screen().findText("[📋 Pasted #1")!;
+			await harness.mouseMove(composerChip.col + 2, composerChip.row);
+			const composerBodyHit = harness.screen().findText("scroll-paste-1")!;
+			expect(composerBodyHit).toBeDefined();
+			await harness.mouseClick(composerBodyHit.col + 2, composerBodyHit.row);
+			expect(harness.screen().text()).not.toContain("scroll-paste-1");
+
+			await harness.submitDraft();
+			await harness.waitForIdle();
+
+			const sentChip = harness.screen().findText("Pasted #1")!;
+			expect(sentChip).toBeDefined();
+			await harness.mouseClick(sentChip.col + 2, sentChip.row);
+
+			const sentBodyHit = harness.screen().findText("scroll-paste-1")!;
+			expect(sentBodyHit).toBeDefined();
+			const scrollTopBefore = getActiveHostRuntime()!.scroll!.scrollTop;
+			await harness.mouseWheel("down", sentBodyHit.col + 2, sentBodyHit.row, 3);
+			expect(getActiveHostRuntime()!.scroll!.scrollTop).toBe(scrollTopBefore);
+			expect(harness.screen().text()).not.toMatch(/\bscroll-paste-1\b/);
+			expect(harness.screen().text()).toContain("scroll-paste-3");
+
+			const scrolledBodyHit = harness.screen().findText("scroll-paste-")!;
+			expect(scrolledBodyHit).toBeDefined();
+			await harness.mouseClick(scrolledBodyHit.col + 2, scrolledBodyHit.row);
+			expect(harness.screen().text()).not.toContain("scroll-paste-");
+			expect(harness.screen().text()).not.toContain("Quote");
+
+			await harness.typeText("/skill:click-check run");
+			await harness.submitDraft();
+			await harness.waitForIdle();
+
+			const skillPill = harness.screen().findText("/click-check")!;
+			expect(skillPill).toBeDefined();
+			await harness.mouseClick(skillPill.col + 2, skillPill.row);
+			const skillBodyHit = harness.screen().findText("Skill body stays open on body click.")!;
+			expect(skillBodyHit).toBeDefined();
+			await harness.mouseClick(skillBodyHit.col + 2, skillBodyHit.row);
+			expect(harness.screen().text()).toContain("Skill body stays open on body click.");
+
+			await harness.pressKey("\x1b");
+			expect(harness.screen().text()).not.toContain("Skill body stays open on body click.");
+		} finally {
+			rmSync(tmpCwd, { recursive: true, force: true });
+		}
+	});
 });

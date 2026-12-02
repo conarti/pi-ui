@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, matchesKey, visibleWidth } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import type { FullscreenShellContext } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
@@ -27,7 +27,7 @@ export function getOutlineSettings(): OutlineSettings {
 }
 
 export function createOutlineRailSlot(
-	ctx: ExtensionContext,
+	_ctx: ExtensionContext,
 	shell: FullscreenShellContext,
 	turnIndex: TranscriptTurnIndex,
 ): OutlineRailComponent & { dispose(): void } {
@@ -74,6 +74,7 @@ export function createOutlineRailSlot(
 		const cardH = (bodyLines.length || 1) + 2;
 
 		const maxRow = Math.max(0, Math.min(termRows - cardH, viewportRows - cardH));
+		const railLeftCol = Math.max(0, termCols - RAIL_WIDTH);
 		popup.time = formattedTime;
 		popup.preview = previewSource;
 		popupController.show(
@@ -87,7 +88,10 @@ export function createOutlineRailSlot(
 			},
 			{
 				key: turn.id,
+				triggerBounds: { xStart: railLeftCol, xEnd: termCols, y: screenY },
+				includeTriggerRowInBridge: true,
 				dismissOnPrimaryScroll: true,
+				dismissOnOutsidePointer: true,
 				fromRender,
 			},
 		);
@@ -107,18 +111,8 @@ export function createOutlineRailSlot(
 	);
 	railRef = rail;
 
-	const unsubscribeEscape = ctx.ui.onTerminalInput((data) => {
-		if (!popupController.isShowing) return;
-		const blocked = hasBlockingModalOverlay(shell.tui);
-		if (!blocked && (isKeyRelease(data) || !matchesKey(data, "escape"))) return;
-		rail.clearHover(true);
-		shell.requestRender();
-		return blocked ? undefined : { consume: true };
-	});
-
 	return Object.assign(rail, {
 		dispose() {
-			unsubscribeEscape();
 			popupController.dispose();
 		},
 	});

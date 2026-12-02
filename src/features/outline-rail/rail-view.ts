@@ -183,7 +183,6 @@ export class OutlinePreviewPopup implements Component {
 				const lines = body.length > 0 ? body : [" "];
 				return {
 					topRightMeta: this.time.trim() || undefined,
-					borderTone: "accent",
 					rows: lines.map((text) => ({ text, ellipsis: "" })),
 					interactive: false,
 				};

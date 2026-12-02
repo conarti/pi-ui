@@ -76,6 +76,17 @@ export class StickyPromptBar implements Component {
 	private pillHits: readonly PromptPillHitTarget[] = [];
 	private lastTruncated = false;
 	private disposed = false;
+	private renderCache?: {
+		readonly turn: IndexedTurn;
+		readonly cardWidth: number;
+		readonly theme: ReturnType<FullscreenShellContext["theme"]>;
+		readonly hovered: boolean;
+		readonly showTimestamp: boolean;
+		readonly maxContentLines: number | undefined;
+		readonly lines: string[];
+		readonly pillHits: readonly PromptPillHitTarget[];
+		readonly truncated: boolean;
+	};
 	lastRenderedHeight = 0;
 	lastVisibleHeight = 0;
 	lastPushOffset = 0;
@@ -87,6 +98,7 @@ export class StickyPromptBar implements Component {
 	) {}
 
 	invalidate(): void {
+		this.renderCache = undefined;
 		this.shell.requestRender();
 	}
 
@@ -97,6 +109,7 @@ export class StickyPromptBar implements Component {
 		this.hovered = false;
 		this.pillHits = [];
 		this.lastTruncated = false;
+		this.renderCache = undefined;
 		this.lastRenderedHeight = 0;
 		this.lastVisibleHeight = 0;
 		this.lastPushOffset = 0;
@@ -243,10 +256,27 @@ export class StickyPromptBar implements Component {
 		}
 
 		this.active = selection.activeTurn;
+		const theme = this.shell.theme();
+		const cached = this.renderCache;
+		if (
+			cached &&
+			cached.turn === selection.activeTurn &&
+			cached.cardWidth === cardWidth &&
+			cached.theme === theme &&
+			cached.hovered === this.hovered &&
+			cached.showTimestamp === this.config.showTimestamp &&
+			cached.maxContentLines === selection.maxContentLines
+		) {
+			this.pillHits = cached.pillHits;
+			this.lastTruncated = cached.truncated;
+			this.lastRenderedHeight = cached.lines.length;
+			return cached.lines;
+		}
+
 		const rendered = renderUserPromptCardLines(
 			selection.activeTurn.prompt,
 			cardWidth,
-			this.shell.theme(),
+			theme,
 			{
 				formattedTime: this.config.showTimestamp
 					? selection.activeTurn.formattedTime
@@ -257,9 +287,22 @@ export class StickyPromptBar implements Component {
 				surface: "sticky",
 				messageId: selection.activeTurn.id,
 				timestamp: selection.activeTurn.timestamp,
+				skills: selection.activeTurn.skills,
+				reconstructedPrompt: selection.activeTurn.reconstructedPrompt,
 			},
 		);
 
+		this.renderCache = {
+			turn: selection.activeTurn,
+			cardWidth,
+			theme,
+			hovered: this.hovered,
+			showTimestamp: this.config.showTimestamp,
+			maxContentLines: selection.maxContentLines,
+			lines: rendered.lines,
+			pillHits: rendered.pillHits,
+			truncated: rendered.truncated,
+		};
 		this.pillHits = rendered.pillHits;
 		this.lastTruncated = rendered.truncated;
 		this.lastRenderedHeight = rendered.lines.length;

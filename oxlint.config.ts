@@ -26,7 +26,7 @@ const ALLOWED_FS_ONLY_SRC_FILES = [
 	"src/features/slot-arbitration/superseded-extensions.ts",
 	"src/features/tool-calls/config.ts",
 	"src/features/tool-calls/runtime.ts",
-	"src/features/transcript/skill-popup.ts",
+	"src/features/transcript/skill-document-loader.ts",
 	"src/shared/link-targets.ts",
 	"src/shared/pi-ui-config.ts",
 ];
@@ -65,7 +65,6 @@ const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 const PURE_UNIT_TEST_FILES = [
 	"tests/animation-scheduler.test.ts",
 	"tests/check-standards.test.ts",
-	"tests/chrome-prompt-chips-deepened.test.ts",
 	"tests/composer-draft-core.test.ts",
 	"tests/host-peers.test.ts",
 	"tests/keyboard-layout.test.ts",

@@ -4,11 +4,11 @@ import {
 	UserMessageComponent,
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { Spacer, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
-import { getPiUiConfigVersion } from "../../shared/pi-ui-config.ts";
+import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import {
 	claimHover,
 	createCopyFeedbackTimerRegistry,
@@ -16,6 +16,8 @@ import {
 } from "../../shared/runtime-hooks.ts";
 import {
 	extractSkillInvocations,
+	findActiveIndexedTurnForComponent,
+	findPrecedingSkillBlockTag,
 	formatTurnTime,
 	sanitizeTurnText,
 	serializeSkillBlockTag,
@@ -229,22 +231,6 @@ function resolveFallbackTimestampFromBranch(
 	return byIndex.value;
 }
 
-function findImmediatePrecedingSkillTag(
-	children: readonly unknown[],
-	userCardIdx: number,
-): string | undefined {
-	for (let i = userCardIdx - 1; i >= 0; i -= 1) {
-		const prev = children[i];
-		if (prev instanceof Spacer) continue;
-		if (prev instanceof SkillInvocationMessageComponent) {
-			const sb = readSkillBlock(prev);
-			if (sb?.name) return serializeSkillBlockTag(sb);
-		}
-		return undefined;
-	}
-	return undefined;
-}
-
 function resolvePrecedingSkillTagForUserComponent(
 	self: UserMessageComponent,
 	state: PromptCardInstanceState,
@@ -262,7 +248,7 @@ function resolvePrecedingSkillTagForUserComponent(
 
 	const idx = children.indexOf(self);
 	if (idx < 0) return undefined;
-	const resolved = idx === 0 ? undefined : findImmediatePrecedingSkillTag(children, idx);
+	const resolved = idx === 0 ? undefined : findPrecedingSkillBlockTag(children, idx);
 	state.precedingSkillCache = { firstChild, value: resolved };
 	return resolved;
 }
@@ -278,6 +264,28 @@ function matchesPromptCacheKey(
 	return true;
 }
 
+function resolveTranscriptCardTurnData(
+	self: UserMessageComponent | SkillInvocationMessageComponent,
+	state: PromptCardInstanceState,
+	rawPromptText: string,
+) {
+	const indexedTurn = findActiveIndexedTurnForComponent(self);
+	const canonicalTurn =
+		indexedTurn && indexedTurn.prompt === sanitizeTurnText(rawPromptText).trim()
+			? indexedTurn
+			: undefined;
+	const ownTs = readOptionalTimestamp(Reflect.get(self, "timestamp"));
+	const effectiveTs =
+		canonicalTurn?.timestamp ?? ownTs ?? resolveFallbackTimestampFromBranch(self, state);
+	const rawMessageId = Reflect.get(self, "messageId");
+	const messageId =
+		canonicalTurn?.id ?? (rawMessageId !== undefined ? String(rawMessageId) : undefined);
+	const formattedTime = canonicalTurn
+		? canonicalTurn.formattedTime
+		: formatTurnTime(effectiveTs, { mode: loadPiUiUserConfig().timestamps });
+	return { canonicalTurn, effectiveTs, formattedTime, messageId };
+}
+
 function renderCachedTranscriptPromptCard(params: {
 	readonly self: UserMessageComponent | SkillInvocationMessageComponent;
 	readonly width: number;
@@ -291,6 +299,11 @@ function renderCachedTranscriptPromptCard(params: {
 	const theme = getActiveGlobalTheme(Reflect.get(self, "theme") as Theme | undefined);
 	const configVersion = getPiUiConfigVersion();
 	const registryVersion = includeRegistryVersion ? getActivePromptChipRegistry().version : 0;
+	const { canonicalTurn, effectiveTs, formattedTime, messageId } = resolveTranscriptCardTurnData(
+		self,
+		state,
+		rawPromptText,
+	);
 	const cacheKey = [
 		width,
 		rawPromptText,
@@ -299,6 +312,7 @@ function renderCachedTranscriptPromptCard(params: {
 		state.copied,
 		configVersion,
 		registryVersion,
+		canonicalTurn,
 	] as const;
 
 	if (state.renderCache && matchesPromptCacheKey(state.renderCache.key, cacheKey)) {
@@ -307,17 +321,16 @@ function renderCachedTranscriptPromptCard(params: {
 		return state.renderCache.lines;
 	}
 
-	const ownTs = readOptionalTimestamp(Reflect.get(self, "timestamp"));
-	const effectiveTs = ownTs ?? resolveFallbackTimestampFromBranch(self, state);
-	const messageId = Reflect.get(self, "messageId");
 	const rendered = renderUserPromptCardLines(rawPromptText, width, theme, {
-		formattedTime: formatTurnTime(effectiveTs),
+		formattedTime,
 		hovered: state.hovered,
 		copied: state.copied,
 		showCopyBadge: true,
 		surface: "transcript",
-		messageId: messageId !== undefined ? String(messageId) : undefined,
+		messageId,
 		timestamp: effectiveTs,
+		skills: canonicalTurn?.skills,
+		reconstructedPrompt: canonicalTurn?.reconstructedPrompt,
 	});
 
 	state.copyHit = rendered.copyHit;

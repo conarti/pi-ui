@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
+import { isKeyRelease } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import { resolveActiveClipboardProvider } from "../../shared/host-os-adapters.ts";
@@ -7,7 +7,6 @@ import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord, registerOptionShortcutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import { requestRender } from "../../shared/ui-action-bridge.ts";
 import { registerQuoteChipEditHandler } from "../prompt-chips/index.ts";
 import { insertQuoteIntoDraft } from "./draft-session.ts";
 import {
@@ -105,23 +104,12 @@ function bindQuotesTerminalInput(
 ): () => void {
 	return ctx.ui.onTerminalInput((data) => {
 		const tui = getActiveHostRuntime()?.tui;
-		if (!isKeyRelease(data) && tui) {
-			if (
-				(data === "\x1b" || matchesKey(data, "escape")) &&
-				selectionController.isShowing &&
-				!hasBlockingModalOverlay(tui)
-			) {
+		if (!isKeyRelease(data) && tui && isSelectionCopyChord(data)) {
+			const activeText = readHostActiveSelectionText(tui) || selectionController.snapshottedText;
+			if (activeText && activeText.trim().length > 0) {
 				selectionController.hide();
-				requestRender();
+				copySelectionAndFlash(activeText, tui);
 				return { consume: true };
-			}
-			if (isSelectionCopyChord(data)) {
-				const activeText = readHostActiveSelectionText(tui) || selectionController.snapshottedText;
-				if (activeText && activeText.trim().length > 0) {
-					selectionController.hide();
-					copySelectionAndFlash(activeText, tui);
-					return { consume: true };
-				}
 			}
 		}
 		queueMicrotask(() => {

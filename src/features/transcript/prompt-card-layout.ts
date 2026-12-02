@@ -13,6 +13,7 @@ import {
 	extractSkillInvocations,
 	renderStyledSkillChip,
 	sanitizeTurnText,
+	type ParsedSkillInvocation,
 } from "../../shared/turn-index.ts";
 import { getPromptPillFormatter, type PromptPillDescriptor } from "../prompt-chips/index.ts";
 import { toggleSkillPreviewPopup } from "./skill-popup.ts";
@@ -43,6 +44,8 @@ export interface RenderUserPromptCardOptions {
 	readonly surface: "transcript" | "sticky";
 	readonly messageId?: string;
 	readonly timestamp?: number | string;
+	readonly skills?: readonly ParsedSkillInvocation[];
+	readonly reconstructedPrompt?: string;
 }
 
 export interface RenderedUserPromptCard {
@@ -245,6 +248,45 @@ function styleBodyPreservingPills(line: string, rgb: RgbTuple): string {
 	return `${fgEsc}${patched}\x1b[39m`;
 }
 
+const LEGACY_INLINE_IMAGE_TOKEN_RE = /\[Image #\d+:[^\]]+\]/;
+
+function resolveCardSkillsAndBody(
+	cleanRaw: string,
+	options: RenderUserPromptCardOptions,
+	hasFormatter: boolean,
+): { readonly skills: readonly ParsedSkillInvocation[]; readonly userText: string } {
+	if (options.skills !== undefined) {
+		if (hasFormatter && LEGACY_INLINE_IMAGE_TOKEN_RE.test(cleanRaw)) {
+			const userText =
+				options.skills.length > 0 && cleanRaw.includes("<skill")
+					? extractSkillInvocations(cleanRaw).userText
+					: cleanRaw;
+			return { skills: options.skills, userText };
+		}
+		const canonical =
+			options.reconstructedPrompt !== undefined
+				? sanitizeTurnText(options.reconstructedPrompt).replace(/\t/g, "  ").trim()
+				: cleanRaw;
+		if (options.skills.length === 0) {
+			return { skills: options.skills, userText: canonical };
+		}
+		const shortPrefix = options.skills.map((s) => `/${s.name}`).join(" ");
+		if (canonical === shortPrefix) {
+			return { skills: options.skills, userText: "" };
+		}
+		if (canonical.startsWith(`${shortPrefix} · `)) {
+			return { skills: options.skills, userText: canonical.slice(shortPrefix.length + 3) };
+		}
+		const fallbackText = canonical.includes("<skill")
+			? extractSkillInvocations(canonical).userText
+			: canonical;
+		return { skills: options.skills, userText: fallbackText };
+	}
+	const cwd = getActiveHostRuntime()?.ctx?.cwd ?? process.cwd();
+	const skillExtraction = extractSkillInvocations(cleanRaw, { cwd });
+	return { skills: skillExtraction.skills, userText: skillExtraction.userText };
+}
+
 function buildFormattedPromptContent(
 	cleanRaw: string,
 	theme: Theme,
@@ -252,12 +294,12 @@ function buildFormattedPromptContent(
 	surfaceRgb: RgbTuple,
 	options: RenderUserPromptCardOptions,
 ): { readonly formattedText: string; readonly pillDescriptors: readonly PromptPillDescriptor[] } {
-	const cwd = getActiveHostRuntime()?.ctx?.cwd ?? process.cwd();
-	const skillExtraction = extractSkillInvocations(cleanRaw, { cwd });
+	const formatter = getPromptPillFormatter();
+	const { skills, userText } = resolveCardSkillsAndBody(cleanRaw, options, Boolean(formatter));
 	const skillDescriptors: PromptPillDescriptor[] = [];
 	const styledSkills: string[] = [];
 
-	for (const skill of skillExtraction.skills) {
+	for (const skill of skills) {
 		const renderedSkill = renderStyledSkillChip(skill.name, theme);
 		styledSkills.push(renderedSkill.styled);
 		skillDescriptors.push({
@@ -267,8 +309,7 @@ function buildFormattedPromptContent(
 		});
 	}
 
-	const formatter = getPromptPillFormatter();
-	let formattedUserBody = skillExtraction.userText;
+	let formattedUserBody = userText;
 	let promptChipDescriptors: readonly PromptPillDescriptor[] = [];
 	if (formatter && formattedUserBody) {
 		const res = formatter(formattedUserBody, {

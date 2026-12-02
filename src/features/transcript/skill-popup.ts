@@ -1,34 +1,23 @@
-import { existsSync, readFileSync } from "node:fs";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
-import { CLOSE_BUTTON_LABEL, getActiveGlobalTheme } from "../../shared/ansi.ts";
+import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import {
 	createClickedHoverPopup,
 	createFramedHoverPopupComponent,
 	formatPopupScrollStatus,
-	measurePopupLineNaturalWidth,
+	measureFramedHoverPopupSize,
 	renderPopupMarkdownLines,
 	type FramedHoverPopupRow,
+	type FramedHoverPopupSpec,
 } from "../../shared/hover-popup.ts";
 import { t } from "../../shared/i18n.ts";
 import type { ParsedSkillInvocation } from "../../shared/turn-index.ts";
-
-function resolveSkillBodyText(skill: ParsedSkillInvocation): string {
-	if (skill.body.trim().length > 0) return skill.body;
-	if (skill.location && existsSync(skill.location)) {
-		try {
-			return readFileSync(skill.location, "utf8").trim();
-		} catch {
-			/* Если файл недоступен для чтения, показываем только путь */
-		}
-	}
-	return "";
-}
+import { loadSkillDocumentBody } from "./skill-document-loader.ts";
 
 function buildSkillContentRows(
 	skill: ParsedSkillInvocation,
+	resolvedBody: string,
 	textWidth: number,
 	theme: Theme,
 ): FramedHoverPopupRow[] {
@@ -37,7 +26,6 @@ function buildSkillContentRows(
 	if (displayPath) {
 		rows.push({ text: displayPath, muted: true }, { text: "", muted: true });
 	}
-	const resolvedBody = resolveSkillBodyText(skill);
 	if (resolvedBody) {
 		for (const mdLine of renderPopupMarkdownLines(resolvedBody, Math.max(8, textWidth), theme, {
 			stripYamlFrontmatter: true,
@@ -50,8 +38,36 @@ function buildSkillContentRows(
 	return rows;
 }
 
+function buildSkillPopupSpec(params: {
+	readonly skill: ParsedSkillInvocation;
+	readonly resolvedBody: string;
+	readonly textWidth: number;
+	readonly termRows: number;
+	readonly theme: Theme;
+}): FramedHoverPopupSpec {
+	const { skill, resolvedBody, textWidth, termRows, theme } = params;
+	const maxBodyRows = Math.max(5, Math.min(14, termRows - 8));
+	const allRows = buildSkillContentRows(skill, resolvedBody, textWidth, theme);
+	return {
+		title: `✦ /${skill.name}`,
+		showCloseButton: true,
+		rows: allRows,
+		maxVisibleContentRows:
+			allRows.length > maxBodyRows ? Math.max(1, maxBodyRows - 1) : maxBodyRows,
+		formatScrollStatus: (offset, remaining) =>
+			formatPopupScrollStatus(offset, remaining, {
+				formatMore: (count) =>
+					t(count === 1 ? "transcript.popup.moreLine" : "transcript.popup.moreLines", {
+						count,
+					}),
+				suffix: t("transcript.popup.scrollHint"),
+			}),
+	};
+}
+
 function createSkillPopupComponent(onDismiss: () => void) {
 	let currentSkill: ParsedSkillInvocation | undefined;
+	let currentResolvedBody = "";
 	const getTheme = () => getActiveGlobalTheme(getActiveHostRuntime()?.theme());
 	const card = createFramedHoverPopupComponent({
 		getTheme,
@@ -60,49 +76,38 @@ function createSkillPopupComponent(onDismiss: () => void) {
 		buildSpec(textWidth) {
 			if (!currentSkill) return undefined;
 			const termRows = getActiveHostRuntime()?.tui?.terminal?.rows ?? 30;
-			const maxBodyRows = Math.max(5, Math.min(14, termRows - 8));
-			const allRows = buildSkillContentRows(currentSkill, textWidth, getTheme());
-			return {
-				title: `✦ /${currentSkill.name}`,
-				showCloseButton: true,
-				rows: allRows,
-				maxVisibleContentRows:
-					allRows.length > maxBodyRows ? Math.max(1, maxBodyRows - 1) : maxBodyRows,
-				formatScrollStatus: (offset, remaining) =>
-					formatPopupScrollStatus(offset, remaining, {
-						formatMore: (count) =>
-							t(count === 1 ? "transcript.popup.moreLine" : "transcript.popup.moreLines", {
-								count,
-							}),
-						suffix: t("transcript.popup.scrollHint"),
-					}),
-			};
+			return buildSkillPopupSpec({
+				skill: currentSkill,
+				resolvedBody: currentResolvedBody,
+				textWidth,
+				termRows,
+				theme: getTheme(),
+			});
 		},
 	});
 
 	return Object.assign(card, {
-		setSkill(skill: ParsedSkillInvocation) {
+		setSkill(skill: ParsedSkillInvocation, resolvedBody: string) {
 			currentSkill = skill;
+			currentResolvedBody = resolvedBody;
 			card.reset();
 		},
 		computeDimensions(termCols: number, termRows: number): { width: number; height: number } {
-			const maxWidth = Math.max(24, Math.min(84, termCols - 6));
-			const maxBodyRows = Math.max(5, Math.min(14, termRows - 8));
-			const theme = getTheme();
-			const measured = currentSkill
-				? buildSkillContentRows(currentSkill, Math.max(12, maxWidth - 4), theme)
-				: [];
-			const contentW = Math.max(
-				visibleWidth(` ✦ /${currentSkill?.name ?? "skill"} ${CLOSE_BUTTON_LABEL} `),
-				...measured.map((r) =>
-					r.markdown ? measurePopupLineNaturalWidth(r.text) : visibleWidth(r.text),
-				),
-			);
-			const width = Math.max(24, Math.min(maxWidth, contentW + 4));
-			const finalRows = currentSkill
-				? buildSkillContentRows(currentSkill, Math.max(12, width - 4), theme)
-				: [];
-			return { width, height: Math.min(finalRows.length || 1, maxBodyRows) + 2 };
+			if (!currentSkill) return { width: 24, height: 3 };
+			const skill = currentSkill;
+			const resolvedBody = currentResolvedBody;
+			return measureFramedHoverPopupSize({
+				minWidth: 24,
+				maxWidth: Math.max(24, Math.min(84, termCols - 6)),
+				buildSpec: (textWidth) =>
+					buildSkillPopupSpec({
+						skill,
+						resolvedBody,
+						textWidth,
+						termRows,
+						theme: getTheme(),
+					}),
+			});
 		},
 	});
 }
@@ -114,8 +119,6 @@ const skillPopupSlot = () =>
 		createClickedHoverPopup("skillChips.preview", createSkillPopupComponent, { x: 4, y: 2 }),
 	);
 
-export const isSkillPreviewPopupVisible = (): boolean => skillPopupSlot().isVisible();
-
 export const hideSkillPreviewPopup = (): void => {
 	skillPopupSlot().hide();
 };
@@ -125,11 +128,12 @@ export function toggleSkillPreviewPopup(
 	screenX: number,
 	screenY: number,
 ): void {
+	const resolvedBody = loadSkillDocumentBody(skill);
 	skillPopupSlot().toggle(
 		getActiveHostRuntime()?.tui,
 		`${skill.id}:${skill.location ?? ""}`,
 		screenX,
 		screenY,
-		(popup) => popup.setSkill(skill),
+		(popup) => popup.setSkill(skill, resolvedBody),
 	);
 }
