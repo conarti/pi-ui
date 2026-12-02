@@ -19,6 +19,7 @@ import {
 	paintThemeSurfaceRow,
 	renderCloseButton,
 	renderPill,
+	themeFgRgb,
 	type HitBox,
 	type PillVariant,
 	type RgbTuple,
@@ -26,6 +27,7 @@ import {
 } from "./ansi.ts";
 import { createBracketedPasteTracker, matchesLayoutChord } from "./keyboard-layout.ts";
 import { claimHover } from "./runtime-hooks.ts";
+import { requestRender } from "./ui-action-bridge.ts";
 
 export { getThemeSurfacePalette, type PillVariant, type RgbTuple };
 
@@ -338,11 +340,20 @@ export interface ModalActionPill {
 	onClick: () => void;
 }
 
+export interface ModalCardTabSpec {
+	readonly id: string;
+	readonly label: string;
+	readonly active: boolean;
+	readonly onSelect: () => void;
+}
+
 export interface ModalCardRenderSpec {
 	title: string;
 	headerMeta?: string;
 	closable?: boolean;
 	onClose?: () => void;
+	tabs?: readonly ModalCardTabSpec[];
+	maxBodyRows?: number;
 	bodyLines: string[];
 	footerText?: string;
 	footerPills?: ModalActionPill[];
@@ -358,6 +369,12 @@ export interface ModalCardMouseOutcome {
 
 export interface ModalCardController {
 	readonly hoveredId: string | null;
+	readonly scrollOffset: number;
+	readonly activeFlashId: string | null;
+	resetScroll(): void;
+	handleScrollInput(input: string, pageStep?: number): boolean;
+	flash(id: string, onUpdate: () => void, durationMs?: number): void;
+	dispose(): void;
 	render(width: number, theme: Theme, spec: ModalCardRenderSpec): string[];
 	handleMouse(event: TuiMouseEvent): ModalCardMouseOutcome;
 }
@@ -375,164 +392,377 @@ function resolveBorderRgb(palette: ThemeSurfacePalette, spec: ModalCardRenderSpe
 	}
 }
 
+function buildModalTopBorder(opts: {
+	safeWidth: number;
+	theme: Theme;
+	bColor: (s: string) => string;
+	hoveredId: string | null;
+	spec: ModalCardRenderSpec;
+	headerMeta: string | undefined;
+}): { topLine: string; closeHit: HitBox | null } {
+	const { safeWidth, theme, bColor, hoveredId, spec, headerMeta } = opts;
+	const closable = spec.closable !== false && typeof spec.onClose === "function";
+	const closeGlyph = renderCloseButton(theme, hoveredId === "top-close");
+	const closeW = visibleWidth(closeGlyph);
+
+	/* Сборка верхней рамки с гарантией видимости кнопки [×] справа */
+	let metaPart = headerMeta ? `${headerMeta}  ` : "";
+	if (closable && metaPart) {
+		const maxMetaW = Math.max(0, safeWidth - 9 - closeW);
+		if (maxMetaW < 4) {
+			metaPart = "";
+		} else if (visibleWidth(metaPart) > maxMetaW) {
+			const trimmedMeta = truncateToWidth(headerMeta!, Math.max(1, maxMetaW - 2), "…");
+			metaPart = trimmedMeta ? `${trimmedMeta}  ` : "";
+		}
+	}
+	const rightContent = closable ? `${metaPart}${closeGlyph}` : (headerMeta ?? "");
+	const rightPart = rightContent ? ` ${rightContent} ` : "";
+	const rightWidth = visibleWidth(rightPart);
+
+	/* Резервируем "╭─" (2) + rightPart + "╮" (1) + минимум 1 тире рамки */
+	const maxLeftWidth = Math.max(2, safeWidth - 3 - rightWidth - (rightWidth > 0 ? 1 : 0));
+	const leftTitle = truncateToWidth(` ${spec.title} `, maxLeftWidth, "…");
+	const leftWidth = visibleWidth(leftTitle);
+	const fillCount = Math.max(0, safeWidth - 3 - leftWidth - rightWidth);
+
+	const topPrefix = `${bColor("╭─")}${leftTitle}${bColor("─".repeat(fillCount))}`;
+	const topLine = truncateToWidth(`${topPrefix}${rightPart}${bColor("╮")}`, safeWidth, "");
+
+	if (closable && spec.onClose) {
+		const closeCol = visibleWidth(topPrefix) + 1 + visibleWidth(metaPart);
+		return {
+			topLine,
+			closeHit: {
+				id: "top-close",
+				xStart: Math.max(0, closeCol),
+				xEnd: Math.min(safeWidth - 1, closeCol + closeW),
+				y: 0,
+				onClick: spec.onClose,
+			},
+		};
+	}
+	return { topLine, closeHit: null };
+}
+
+function buildModalTabHeaderRows(opts: {
+	tabs: readonly ModalCardTabSpec[];
+	innerWidth: number;
+	theme: Theme;
+	palette: ThemeSurfacePalette;
+	hoveredId: string | null;
+}): { rows: string[]; hits: HitBox[] } {
+	const { tabs, innerWidth, theme, palette, hoveredId } = opts;
+	const hits: HitBox[] = [];
+	const parts: string[] = [];
+	let cursorX = 0;
+
+	for (const tab of tabs) {
+		const hitId = `tab:${tab.id}`;
+		const styled = tab.active
+			? theme.bold(themeFgRgb(theme, palette.accentBright, tab.label))
+			: hoveredId === hitId
+				? theme.fg("text", tab.label)
+				: themeFgRgb(theme, palette.codeMetaFg, tab.label);
+		const labelW = visibleWidth(tab.label);
+		/* Модальная рамка добавляет "│ " слева (2 колонки), верхняя рамка занимает y = 0 */
+		hits.push({
+			id: hitId,
+			xStart: 2 + cursorX,
+			xEnd: 2 + cursorX + labelW,
+			y: 1,
+			onClick: tab.onSelect,
+		});
+		parts.push(styled);
+		cursorX += labelW + 3;
+	}
+
+	return {
+		rows: [parts.join("   "), theme.fg("borderMuted", "─".repeat(innerWidth))],
+		hits,
+	};
+}
+
+function appendFramedRows(
+	out: string[],
+	rawLines: readonly string[],
+	innerWidth: number,
+	bColor: (s: string) => string,
+): void {
+	for (const raw of rawLines) {
+		const clipped = truncateToWidth(raw, innerWidth, "…");
+		const pad = " ".repeat(Math.max(0, innerWidth - visibleWidth(clipped)));
+		out.push(`${bColor("│")} ${clipped}${pad} ${bColor("│")}`);
+	}
+}
+
+function buildModalPillRows(opts: {
+	pills: readonly ModalActionPill[];
+	innerWidth: number;
+	footerStartRow: number;
+	hoveredId: string | null;
+	theme: Theme;
+}): { rows: string[]; hits: HitBox[] } {
+	const { pills, innerWidth, footerStartRow, hoveredId, theme } = opts;
+	const gap = "  ";
+	const gapW = 2;
+	const rows: string[] = [];
+	const hits: HitBox[] = [];
+	let currentRowText = "";
+	let currentRowWidth = 0;
+	let rowIdx = 0;
+
+	for (const pill of pills) {
+		const rendered = renderPill(pill.label, {
+			hovered: hoveredId === pill.id,
+			active: pill.active,
+			variant: pill.variant,
+			rgb: pill.rgb,
+			theme,
+		});
+		const pillW = visibleWidth(rendered);
+
+		/* Переносим пилюлю на следующую строку футера при нехватке ширины */
+		if (currentRowWidth > 0 && currentRowWidth + gapW + pillW > innerWidth) {
+			rows.push(currentRowText);
+			rowIdx += 1;
+			currentRowText = "";
+			currentRowWidth = 0;
+		}
+
+		const prefixOffset = currentRowWidth > 0 ? currentRowWidth + gapW : 0;
+		const clippedPill = pillW > innerWidth ? truncateToWidth(rendered, innerWidth, "…") : rendered;
+		const actualW = visibleWidth(clippedPill);
+
+		hits.push({
+			id: pill.id,
+			xStart: 2 + prefixOffset,
+			xEnd: 2 + prefixOffset + actualW,
+			y: footerStartRow + rowIdx,
+			onClick: pill.onClick,
+		});
+
+		currentRowText = currentRowWidth > 0 ? `${currentRowText}${gap}${clippedPill}` : clippedPill;
+		currentRowWidth = prefixOffset + actualW;
+	}
+	if (currentRowText) rows.push(currentRowText);
+	return { rows, hits };
+}
+
+interface ModalCardInternalState {
+	hoveredId: string | null;
+	closeHit: HitBox | null;
+	tabHits: HitBox[];
+	pillHits: HitBox[];
+	scrollOffset: number;
+	maxScrollOffset: number;
+	hasScrollViewport: boolean;
+}
+
+function renderModalCardFrame(
+	state: ModalCardInternalState,
+	width: number,
+	theme: Theme,
+	spec: ModalCardRenderSpec,
+): string[] {
+	const palette = getThemeSurfacePalette(theme);
+	const safeWidth = Math.max(20, width);
+	const innerWidth = Math.max(1, safeWidth - 4);
+	const borderRgb = resolveBorderRgb(palette, spec);
+	const bColor = (s: string) => fgRgb(borderRgb, s);
+	const dimBorder = (s: string) => theme.fg("borderMuted", s);
+
+	state.hasScrollViewport = spec.maxBodyRows !== undefined;
+	let visibleBodyLines = spec.bodyLines;
+	let effectiveHeaderMeta = spec.headerMeta;
+
+	if (spec.maxBodyRows !== undefined) {
+		const limit = Math.max(1, spec.maxBodyRows);
+		state.maxScrollOffset = Math.max(0, spec.bodyLines.length - limit);
+		state.scrollOffset = Math.max(0, Math.min(state.scrollOffset, state.maxScrollOffset));
+		visibleBodyLines = spec.bodyLines.slice(state.scrollOffset, state.scrollOffset + limit);
+		if (effectiveHeaderMeta === undefined && state.maxScrollOffset > 0) {
+			const endRow = Math.min(spec.bodyLines.length, state.scrollOffset + limit);
+			effectiveHeaderMeta = themeFgRgb(
+				theme,
+				palette.codeMetaFg,
+				`${state.scrollOffset + 1}..${endRow}/${spec.bodyLines.length}`,
+			);
+		}
+	} else {
+		state.maxScrollOffset = 0;
+	}
+
+	const topBuilt = buildModalTopBorder({
+		safeWidth,
+		theme,
+		bColor,
+		hoveredId: state.hoveredId,
+		spec,
+		headerMeta: effectiveHeaderMeta,
+	});
+	state.closeHit = topBuilt.closeHit;
+
+	const out: string[] = [topBuilt.topLine];
+	if (spec.tabs && spec.tabs.length > 0) {
+		const builtTabs = buildModalTabHeaderRows({
+			tabs: spec.tabs,
+			innerWidth,
+			theme,
+			palette,
+			hoveredId: state.hoveredId,
+		});
+		state.tabHits = builtTabs.hits;
+		appendFramedRows(out, builtTabs.rows, innerWidth, bColor);
+	} else {
+		state.tabHits = [];
+	}
+
+	appendFramedRows(out, visibleBodyLines, innerWidth, bColor);
+
+	state.pillHits = [];
+	const hasPills = Boolean(spec.footerPills && spec.footerPills.length > 0);
+	const hasFooterText = spec.footerText !== undefined;
+
+	if (hasPills || hasFooterText) {
+		out.push(`${bColor("├")}${dimBorder("─".repeat(Math.max(0, safeWidth - 2)))}${bColor("┤")}`);
+		if (hasPills && spec.footerPills) {
+			const builtPills = buildModalPillRows({
+				pills: spec.footerPills,
+				innerWidth,
+				footerStartRow: out.length,
+				hoveredId: state.hoveredId,
+				theme,
+			});
+			state.pillHits = builtPills.hits;
+			appendFramedRows(out, builtPills.rows, innerWidth, bColor);
+		} else if (hasFooterText && spec.footerText !== undefined) {
+			appendFramedRows(out, [spec.footerText], innerWidth, bColor);
+		}
+	}
+
+	out.push(`${bColor("╰")}${bColor("─".repeat(Math.max(0, safeWidth - 2)))}${bColor("╯")}`);
+	return out.map((row) => paintThemeSurfaceRow(theme, row, safeWidth, palette.popupSurfaceBg, true));
+}
+
 export function createModalCard(): ModalCardController {
 	const hoverOwner = {};
-	let hoveredId: string | null = null;
-	let closeHit: HitBox | null = null;
-	let pillHits: HitBox[] = [];
+	const state: ModalCardInternalState = {
+		hoveredId: null,
+		closeHit: null,
+		tabHits: [],
+		pillHits: [],
+		scrollOffset: 0,
+		maxScrollOffset: 0,
+		hasScrollViewport: false,
+	};
+	let activeFlashId: string | null = null;
+	let flashTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const clearFlashTimer = (): void => {
+		if (flashTimer !== undefined) {
+			clearTimeout(flashTimer);
+			flashTimer = undefined;
+		}
+	};
+
+	const clampScroll = (next: number): boolean => {
+		const clamped = Math.max(0, Math.min(state.maxScrollOffset, next));
+		const changed = clamped !== state.scrollOffset;
+		state.scrollOffset = clamped;
+		return changed;
+	};
+
+	const findHit = (x: number, y: number): HitBox | undefined => {
+		if (state.closeHit && y === state.closeHit.y && x >= state.closeHit.xStart && x < state.closeHit.xEnd) {
+			return state.closeHit;
+		}
+		const tabHit = state.tabHits.find((h) => h.y === y && x >= h.xStart && x < h.xEnd);
+		if (tabHit) return tabHit;
+		return state.pillHits.find((h) => h.y === y && x >= h.xStart && x < h.xEnd);
+	};
 
 	return {
 		get hoveredId() {
-			return hoveredId;
+			return state.hoveredId;
+		},
+		get scrollOffset() {
+			return state.scrollOffset;
+		},
+		get activeFlashId() {
+			return activeFlashId;
+		},
+		resetScroll(): void {
+			state.scrollOffset = 0;
+		},
+		handleScrollInput(input: string, pageStep = 6): boolean {
+			if (matchesKey(input, "up")) {
+				clampScroll(state.scrollOffset - 1);
+				return true;
+			}
+			if (matchesKey(input, "down")) {
+				clampScroll(state.scrollOffset + 1);
+				return true;
+			}
+			if (matchesKey(input, "pageUp")) {
+				clampScroll(state.scrollOffset - pageStep);
+				return true;
+			}
+			if (matchesKey(input, "pageDown")) {
+				clampScroll(state.scrollOffset + pageStep);
+				return true;
+			}
+			return false;
+		},
+		flash(id: string, onUpdate: () => void, durationMs = 1500): void {
+			clearFlashTimer();
+			activeFlashId = id;
+			onUpdate();
+			flashTimer = setTimeout(() => {
+				if (activeFlashId === id) {
+					activeFlashId = null;
+					onUpdate();
+				}
+				flashTimer = undefined;
+			}, durationMs);
+		},
+		dispose(): void {
+			clearFlashTimer();
+			activeFlashId = null;
 		},
 		render(width: number, theme: Theme, spec: ModalCardRenderSpec): string[] {
-			const palette = getThemeSurfacePalette(theme);
-			const safeWidth = Math.max(20, width);
-			const innerWidth = Math.max(1, safeWidth - 4);
-			const borderRgb = resolveBorderRgb(palette, spec);
-			const bColor = (s: string) => fgRgb(borderRgb, s);
-			const dimBorder = (s: string) => theme.fg("borderMuted", s);
-
-			const closable = spec.closable !== false && typeof spec.onClose === "function";
-			const closeGlyph = renderCloseButton(theme, hoveredId === "top-close");
-			const closeW = visibleWidth(closeGlyph);
-
-			/* Сборка верхней рамки с гарантией видимости кнопки [×] справа */
-			let metaPart = spec.headerMeta ? `${spec.headerMeta}  ` : "";
-			if (closable && metaPart) {
-				const maxMetaW = Math.max(0, safeWidth - 9 - closeW);
-				if (maxMetaW < 4) {
-					metaPart = "";
-				} else if (visibleWidth(metaPart) > maxMetaW) {
-					const trimmedMeta = truncateToWidth(spec.headerMeta!, Math.max(1, maxMetaW - 2), "…");
-					metaPart = trimmedMeta ? `${trimmedMeta}  ` : "";
-				}
-			}
-			const rightContent = closable ? `${metaPart}${closeGlyph}` : (spec.headerMeta ?? "");
-			const rightPart = rightContent ? ` ${rightContent} ` : "";
-			const rightWidth = visibleWidth(rightPart);
-
-			/* Резервируем "╭─" (2) + rightPart + "╮" (1) + минимум 1 тире рамки */
-			const maxLeftWidth = Math.max(2, safeWidth - 3 - rightWidth - (rightWidth > 0 ? 1 : 0));
-			const leftTitle = truncateToWidth(` ${spec.title} `, maxLeftWidth, "…");
-			const leftWidth = visibleWidth(leftTitle);
-			const fillCount = Math.max(0, safeWidth - 3 - leftWidth - rightWidth);
-
-			const topPrefix = `${bColor("╭─")}${leftTitle}${bColor("─".repeat(fillCount))}`;
-			const top = truncateToWidth(`${topPrefix}${rightPart}${bColor("╮")}`, safeWidth, "");
-
-			if (closable && spec.onClose) {
-				const closeCol = visibleWidth(topPrefix) + 1 + visibleWidth(metaPart);
-				closeHit = {
-					id: "top-close",
-					xStart: Math.max(0, closeCol),
-					xEnd: Math.min(safeWidth - 1, closeCol + closeW),
-					y: 0,
-					onClick: spec.onClose,
-				};
-			} else {
-				closeHit = null;
-			}
-
-			const out: string[] = [top];
-			for (const raw of spec.bodyLines) {
-				const clipped = truncateToWidth(raw, innerWidth, "…");
-				const pad = " ".repeat(Math.max(0, innerWidth - visibleWidth(clipped)));
-				out.push(`${bColor("│")} ${clipped}${pad} ${bColor("│")}`);
-			}
-
-			pillHits = [];
-			const hasPills = Boolean(spec.footerPills && spec.footerPills.length > 0);
-			const hasFooterText = spec.footerText !== undefined;
-
-			if (hasPills || hasFooterText) {
-				out.push(`${bColor("├")}${dimBorder("─".repeat(Math.max(0, safeWidth - 2)))}${bColor("┤")}`);
-				const footerStartRow = out.length;
-
-				if (hasPills && spec.footerPills) {
-					const gap = "  ";
-					const gapW = 2;
-					const renderedRows: string[] = [];
-					let currentRowText = "";
-					let currentRowWidth = 0;
-					let rowIdx = 0;
-
-					for (const pill of spec.footerPills) {
-						const rendered = renderPill(pill.label, {
-							hovered: hoveredId === pill.id,
-							active: pill.active,
-							variant: pill.variant,
-							rgb: pill.rgb,
-							theme,
-						});
-						const pillW = visibleWidth(rendered);
-
-						/* Переносим пилюлю на следующую строку футера при нехватке ширины */
-						if (currentRowWidth > 0 && currentRowWidth + gapW + pillW > innerWidth) {
-							renderedRows.push(currentRowText);
-							rowIdx++;
-							currentRowText = "";
-							currentRowWidth = 0;
-						}
-
-						const prefixOffset = currentRowWidth > 0 ? currentRowWidth + gapW : 0;
-						const clippedPill = pillW > innerWidth ? truncateToWidth(rendered, innerWidth, "…") : rendered;
-						const actualW = visibleWidth(clippedPill);
-
-						pillHits.push({
-							id: pill.id,
-							xStart: 2 + prefixOffset,
-							xEnd: 2 + prefixOffset + actualW,
-							y: footerStartRow + rowIdx,
-							onClick: pill.onClick,
-						});
-
-						currentRowText = currentRowWidth > 0 ? `${currentRowText}${gap}${clippedPill}` : clippedPill;
-						currentRowWidth = prefixOffset + actualW;
-					}
-					if (currentRowText) renderedRows.push(currentRowText);
-
-					for (const rowText of renderedRows) {
-						const clipped = truncateToWidth(rowText, innerWidth, "…");
-						const pad = " ".repeat(Math.max(0, innerWidth - visibleWidth(clipped)));
-						out.push(`${bColor("│")} ${clipped}${pad} ${bColor("│")}`);
-					}
-				} else if (hasFooterText && spec.footerText !== undefined) {
-					const clippedFoot = truncateToWidth(spec.footerText, innerWidth, "…");
-					const padFoot = " ".repeat(Math.max(0, innerWidth - visibleWidth(clippedFoot)));
-					out.push(`${bColor("│")} ${clippedFoot}${padFoot} ${bColor("│")}`);
-				}
-			}
-
-			out.push(`${bColor("╰")}${bColor("─".repeat(Math.max(0, safeWidth - 2)))}${bColor("╯")}`);
-			return out.map((row) => paintThemeSurfaceRow(theme, row, safeWidth, palette.popupSurfaceBg, true));
+			return renderModalCardFrame(state, width, theme, spec);
 		},
 		handleMouse(event: TuiMouseEvent): ModalCardMouseOutcome {
-			const findHit = (x: number, y: number): HitBox | undefined => {
-				if (closeHit && y === closeHit.y && x >= closeHit.xStart && x < closeHit.xEnd) {
-					return closeHit;
-				}
-				return pillHits.find((h) => h.y === y && x >= h.xStart && x < h.xEnd);
-			};
+			if (state.hasScrollViewport && event.type === "wheel" && event.wheelDelta) {
+				const delta = event.wheelDelta < 0 ? -2 : 2;
+				return { handled: true, render: clampScroll(state.scrollOffset + delta) };
+			}
 
 			if (event.type === "move") {
 				const hit = findHit(event.x, event.y);
 				const nextHover = hit?.id ?? null;
 				if (nextHover !== null) {
 					claimHover(hoverOwner, () => {
-						hoveredId = null;
+						if (state.hoveredId !== null) {
+							state.hoveredId = null;
+							requestRender();
+						}
 					});
 				}
-				if (nextHover !== hoveredId) {
-					hoveredId = nextHover;
+				if (nextHover !== state.hoveredId) {
+					state.hoveredId = nextHover;
 					return { handled: true, render: true };
 				}
 				return { handled: Boolean(hit), render: false };
 			}
 
-			if (event.type === "click" && event.button === "left") {
+			if (event.button === "left") {
 				const hit = findHit(event.x, event.y);
-				if (hit) {
+				if (event.type === "press" && hit) {
+					return { handled: true, render: false };
+				}
+				if (event.type === "click" && hit) {
 					hit.onClick();
 					return { handled: true, render: true, triggered: true };
 				}

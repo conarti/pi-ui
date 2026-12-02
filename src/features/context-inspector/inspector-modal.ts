@@ -1,0 +1,482 @@
+import {
+	VERSION,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+	isKeyRelease,
+	matchesKey,
+	truncateToWidth,
+	visibleWidth,
+	type Component,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
+import {
+	fgRgb,
+	formatCompactTokens,
+	getThemeSurfacePalette,
+	themeFgRgb,
+	type RgbTuple,
+	type ThemeSurfacePalette,
+} from "../../shared/ansi.ts";
+import {
+	buildContextWindowSnapshot,
+	type ContextWindowSnapshot,
+} from "../../shared/context-window.ts";
+import { t } from "../../shared/i18n.ts";
+import {
+	createModalCard,
+	openModalCard,
+	type ModalActionPill,
+	type ModalCardTabSpec,
+} from "../../shared/modal-card.ts";
+import { copyToClipboard } from "../../shared/runtime-hooks.ts";
+import {
+	aggregateSessionTelemetry,
+	buildSessionUsageMarkdownTable,
+	formatIntegerCount,
+	formatMetricsDuration,
+	formatMetricsRate,
+	type ModelEffortSummary,
+	type SessionTelemetrySummary,
+	type TurnTelemetrySummary,
+} from "./telemetry.ts";
+
+export type ContextInspectorTab = "context" | "usage" | "session";
+
+const TABS: ReadonlyArray<{
+	readonly id: ContextInspectorTab;
+	readonly labelKey: "context.tab.context" | "context.tab.usage" | "context.tab.session";
+}> = [
+	{ id: "context", labelKey: "context.tab.context" },
+	{ id: "usage", labelKey: "context.tab.usage" },
+	{ id: "session", labelKey: "context.tab.session" },
+];
+
+function padRight(text: string, width: number): string {
+	const w = visibleWidth(text);
+	if (w >= width) return truncateToWidth(text, width, "…");
+	return text + " ".repeat(width - w);
+}
+
+function padLeft(text: string, width: number): string {
+	const w = visibleWidth(text);
+	if (w >= width) return truncateToWidth(text, width, "…");
+	return " ".repeat(width - w) + text;
+}
+
+function renderDiamondGridRows(
+	data: ContextWindowSnapshot,
+	innerWidth: number,
+	theme: Theme,
+	pal: ThemeSurfacePalette,
+): string[] {
+	/* Сетка 20x5 (100 ячеек ◆/◇ = 1% на ячейку) при стандартной ширине карточки */
+	const cols = innerWidth >= 39 ? 20 : Math.max(10, Math.floor((innerWidth + 1) / 2));
+	const rows = 5;
+	const totalCells = cols * rows;
+	const win = Math.max(1, data.contextWindow);
+	const sysCells = Math.round((data.systemTokens / win) * totalCells);
+	const msgCells = Math.round((data.messageTokens / win) * totalCells);
+	const overheadCells = Math.round((data.reasoningAndOverheadTokens / win) * totalCells);
+	const usedTotal = Math.min(
+		totalCells,
+		Math.max(data.totalTokens > 0 ? 1 : 0, sysCells + msgCells + overheadCells),
+	);
+
+	const out: string[] = [];
+	for (let r = 0; r < rows; r += 1) {
+		const rowDiamonds: string[] = [];
+		for (let c = 0; c < cols; c += 1) {
+			const idx = r * cols + c;
+			if (idx < sysCells) {
+				rowDiamonds.push(themeFgRgb(theme, pal.accent, "◆"));
+			} else if (idx < sysCells + msgCells) {
+				rowDiamonds.push(themeFgRgb(theme, pal.accentBright, "◆"));
+			} else if (idx < usedTotal) {
+				rowDiamonds.push(themeFgRgb(theme, pal.info, "◆"));
+			} else {
+				rowDiamonds.push(themeFgRgb(theme, pal.freeBar, "◇"));
+			}
+		}
+		out.push(rowDiamonds.join(" "));
+	}
+	return out;
+}
+
+interface InspectorPaint {
+	readonly pal: ThemeSurfacePalette;
+	readonly dim: (s: string) => string;
+	readonly bright: (s: string) => string;
+	readonly val: (s: string) => string;
+	readonly accent: (s: string) => string;
+}
+
+function createInspectorPaint(theme: Theme): InspectorPaint {
+	const pal = getThemeSurfacePalette(theme);
+	return {
+		pal,
+		dim: (s: string) => themeFgRgb(theme, pal.codeMetaFg, s),
+		bright: (s: string) => theme.bold(theme.fg("text", s)),
+		val: (s: string) => theme.fg("text", s),
+		accent: (s: string) => themeFgRgb(theme, pal.accentBright, s),
+	};
+}
+
+function buildContextUsageLines(
+	data: ContextWindowSnapshot,
+	innerWidth: number,
+	theme: Theme,
+): string[] {
+	const { pal, dim, bright, val } = createInspectorPaint(theme);
+	const win = Math.max(1, data.contextWindow);
+
+	const lines: string[] = [
+		`${bright(data.modelLabel)}  ${dim("·")}  ${val(
+			t("context.tokensLine", {
+				used: formatCompactTokens(data.totalTokens),
+				window: formatCompactTokens(data.contextWindow),
+				percent: data.percent.toFixed(1),
+			}),
+		)}`,
+		"",
+		...renderDiamondGridRows(data, innerWidth, theme, pal),
+		"",
+	];
+
+	const labelCol = Math.max(16, Math.min(24, innerWidth - 22));
+	const pct = (tokens: number) => `(${((tokens / win) * 100).toFixed(1)}%)`;
+	const categoryRow = (dotRgb: RgbTuple | null, label: string, tokens: number): string => {
+		const dot = dotRgb ? themeFgRgb(theme, dotRgb, "◆") : themeFgRgb(theme, pal.freeBar, "◇");
+		const tokStr = t("context.tokensValue", { count: formatCompactTokens(tokens) });
+		return `${dot} ${padRight(val(label), labelCol)}${dim(padLeft(tokStr, 13))}  ${dim(padLeft(pct(tokens), 7))}`;
+	};
+
+	lines.push(categoryRow(pal.accent, t("context.row.system"), data.systemTokens));
+	lines.push(categoryRow(pal.accentBright, t("context.row.chat"), data.messageTokens));
+	lines.push(categoryRow(pal.info, t("context.row.tools"), data.reasoningAndOverheadTokens));
+	lines.push(categoryRow(null, t("context.row.free"), data.freeTokens));
+	lines.push("");
+	lines.push(dim(t("context.alreadyCounted")));
+	lines.push(
+		`${themeFgRgb(theme, pal.codeMetaFg, "◈")} ${padRight(val(t("context.row.toolDefs")), labelCol)}${dim(t("context.toolsCount", { count: data.toolCount }))}`,
+	);
+	lines.push(
+		`${themeFgRgb(theme, pal.codeMetaFg, "◈")} ${padRight(val(t("context.row.skills")), labelCol)}${dim(t("context.skillsCount", { count: data.skillCount }))}`,
+	);
+
+	return lines;
+}
+
+function appendTitledTableSection(opts: {
+	lines: string[];
+	title: string;
+	headerRow: string;
+	bodyRows: readonly string[];
+	paint: InspectorPaint;
+}): void {
+	if (opts.bodyRows.length === 0) return;
+	opts.lines.push("", opts.paint.bright(opts.title), opts.paint.dim(opts.headerRow), ...opts.bodyRows);
+}
+
+function buildModelGroupSection(
+	groups: readonly ModelEffortSummary[],
+	innerWidth: number,
+	paint: InspectorPaint,
+): { headerRow: string; bodyRows: string[] } {
+	const modelCol = Math.max(14, Math.min(28, innerWidth - 36));
+	const headerRow = `${padRight(t("context.usage.byModel"), modelCol)}  ${padLeft(t("context.usage.column.calls"), 5)}  ${padLeft(t("context.usage.column.ttft"), 7)}  ${padLeft(t("context.usage.column.rate"), 9)}  ${padLeft(t("context.usage.column.api"), 7)}`;
+	const bodyRows = groups.map((group) => {
+		const ttft = group.medianTtftMs !== undefined ? formatMetricsDuration(group.medianTtftMs) : "-";
+		const rateVal = group.medianStreamTps ?? group.medianEffectiveTps;
+		const rate = rateVal !== undefined ? `${formatMetricsRate(rateVal)} t/s` : "-";
+		const api = formatMetricsDuration(group.apiTimeMs);
+		return `${paint.val(padRight(group.label, modelCol))}  ${paint.val(padLeft(String(group.calls), 5))}  ${paint.dim(padLeft(ttft, 7))}  ${paint.accent(padLeft(rate, 9))}  ${paint.dim(padLeft(api, 7))}`;
+	});
+	return { headerRow, bodyRows };
+}
+
+function buildTurnSummarySection(
+	turns: readonly TurnTelemetrySummary[],
+	innerWidth: number,
+	paint: InspectorPaint,
+): { headerRow: string; bodyRows: string[] } {
+	const turnModelCol = Math.max(12, Math.min(24, innerWidth - 34));
+	const headerRow = `${padRight(t("context.usage.column.turn"), 5)}  ${padRight(t("context.usage.column.model"), turnModelCol)}  ${padLeft(t("context.usage.column.ttft"), 7)}  ${padLeft(t("context.usage.column.rate"), 9)}  ${padLeft(t("context.usage.column.duration"), 7)}`;
+	const bodyRows = turns.map((turn) => {
+		const ttft = turn.ttftMs !== undefined ? formatMetricsDuration(turn.ttftMs) : "-";
+		const tps = turn.tps !== undefined ? `${formatMetricsRate(turn.tps)} t/s` : "-";
+		const dur = formatMetricsDuration(turn.durationMs);
+		return `${paint.dim(padRight(`#${turn.turnIndex}`, 5))}  ${paint.val(padRight(turn.model, turnModelCol))}  ${paint.dim(padLeft(ttft, 7))}  ${paint.accent(padLeft(tps, 9))}  ${paint.dim(padLeft(dur, 7))}`;
+	});
+	return { headerRow, bodyRows };
+}
+
+function buildSessionUsageLines(
+	telemetry: SessionTelemetrySummary,
+	innerWidth: number,
+	theme: Theme,
+): string[] {
+	const paint = createInspectorPaint(theme);
+	const { dim, bright, val } = paint;
+
+	const cacheSuffix =
+		telemetry.cacheReadTokens > 0
+			? dim(t("context.usage.cachedSuffix", { count: formatIntegerCount(telemetry.cacheReadTokens) }))
+			: "";
+	const reasoningSuffix =
+		telemetry.reasoningTokens > 0
+			? dim(t("context.usage.reasoningSuffix", { count: formatIntegerCount(telemetry.reasoningTokens) }))
+			: "";
+	const apiTimeSuffix = dim(
+		t("context.usage.apiTimeSuffix", { duration: formatMetricsDuration(telemetry.apiTimeMs) }),
+	);
+
+	const lines: string[] = [
+		bright(t("context.usageHeader")),
+		`  ${padRight(dim(t("context.usage.input")), 16)}${val(formatIntegerCount(telemetry.inputTokens))}${cacheSuffix}`,
+		`  ${padRight(dim(t("context.usage.output")), 16)}${val(formatIntegerCount(telemetry.outputTokens))}${reasoningSuffix}`,
+		`  ${padRight(dim(t("context.usage.total")), 16)}${val(formatIntegerCount(telemetry.totalTokens))}`,
+		`  ${padRight(dim(t("context.usage.calls")), 16)}${val(String(telemetry.modelCalls))}${apiTimeSuffix}`,
+		`  ${padRight(dim(t("context.usage.cost")), 16)}${val(`$${telemetry.costTotal.toFixed(4)}`)}`,
+	];
+
+	if (telemetry.modelGroups.length === 0 && telemetry.turnSummaries.length === 0) {
+		lines.push("", dim(t("context.usage.empty")));
+		return lines;
+	}
+
+	const modelSec = buildModelGroupSection(telemetry.modelGroups, innerWidth, paint);
+	appendTitledTableSection({
+		lines,
+		title: t("context.usage.byModel"),
+		headerRow: modelSec.headerRow,
+		bodyRows: modelSec.bodyRows,
+		paint,
+	});
+
+	const turnSec = buildTurnSummarySection(telemetry.turnSummaries, innerWidth, paint);
+	appendTitledTableSection({
+		lines,
+		title: t("context.usage.byTurn"),
+		headerRow: turnSec.headerRow,
+		bodyRows: turnSec.bodyRows,
+		paint,
+	});
+	return lines;
+}
+
+function buildSessionInfoLines(
+	data: ContextWindowSnapshot,
+	turnCount: number,
+	theme: Theme,
+): string[] {
+	const { dim, val } = createInspectorPaint(theme);
+	const contextSummary = `${formatIntegerCount(data.totalTokens)} / ${formatIntegerCount(data.contextWindow)} tokens (${data.percent.toFixed(1)}%)`;
+
+	const pairs: ReadonlyArray<readonly [string, string, boolean]> = [
+		[t("context.info.title"), data.sessionTitle, true],
+		[t("context.info.piVersion"), VERSION, false],
+		[t("context.info.sessionId"), data.sessionId, true],
+		[t("context.info.workingDir"), data.workingDir, true],
+		[t("context.info.model"), data.modelLabel, false],
+		[t("context.info.turn"), String(turnCount), false],
+		[t("context.info.context"), contextSummary, false],
+	];
+
+	const out: string[] = [];
+	for (const [label, value, multiline] of pairs) {
+		if (multiline) {
+			out.push(dim(`${label}:`), `  ${val(value)}`);
+		} else {
+			out.push(`${dim(`${label}:`)} ${val(value)}`);
+		}
+	}
+	return out;
+}
+
+function formatSessionInfoClipboardText(data: ContextWindowSnapshot, turnCount: number): string {
+	return [
+		`${t("context.info.title")}: ${data.sessionTitle}`,
+		`${t("context.info.piVersion")}: ${VERSION}`,
+		`${t("context.info.sessionId")}: ${data.sessionId}`,
+		`${t("context.info.workingDir")}: ${data.workingDir}`,
+		`${t("context.info.model")}: ${data.modelLabel}`,
+		`${t("context.info.turn")}: ${turnCount}`,
+		`${t("context.info.context")}: ${formatIntegerCount(data.totalTokens)} / ${formatIntegerCount(data.contextWindow)} tokens (${data.percent.toFixed(1)}%)`,
+	].join("\n");
+}
+
+function buildInspectorFooterPills(opts: {
+	activeTab: ContextInspectorTab;
+	flashedId: string | null;
+	onCopyMarkdown: () => void;
+	onCopyAll: () => void;
+	onCopyId: () => void;
+	onClose: () => void;
+}): ModalActionPill[] {
+	const pills: ModalActionPill[] = [];
+	if (opts.activeTab === "usage") {
+		const isCopied = opts.flashedId === "markdown";
+		pills.push({
+			id: "copy-markdown",
+			label: isCopied ? t("context.pill.copiedMarkdown") : t("context.pill.copyMarkdown"),
+			variant: isCopied ? "success" : "primary",
+			active: true,
+			onClick: opts.onCopyMarkdown,
+		});
+	} else {
+		if (opts.activeTab === "session") {
+			const allCopied = opts.flashedId === "all";
+			pills.push({
+				id: "copy-all",
+				label: allCopied ? t("context.pill.copiedAll") : t("context.pill.copyAll"),
+				variant: allCopied ? "success" : "primary",
+				active: true,
+				onClick: opts.onCopyAll,
+			});
+		}
+		const idCopied = opts.flashedId === "id";
+		pills.push({
+			id: "copy-id",
+			label: idCopied ? t("context.pill.copiedId") : t("context.pill.copyId"),
+			variant: idCopied ? "success" : "secondary",
+			onClick: opts.onCopyId,
+		});
+	}
+	pills.push({
+		id: "close",
+		label: t("context.pill.close"),
+		variant: "neutral",
+		onClick: opts.onClose,
+	});
+	return pills;
+}
+
+export async function showContextInspector(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	initialTab: ContextInspectorTab = "context",
+): Promise<void> {
+	if (ctx.mode !== "tui") return;
+
+	const entries = ctx.sessionManager.getEntries();
+	const branch = ctx.sessionManager.getBranch();
+	const data = buildContextWindowSnapshot(pi, ctx, branch);
+	const telemetry = aggregateSessionTelemetry(branch, data.modelLabel, entries);
+	const markdownTable = buildSessionUsageMarkdownTable(telemetry);
+	const sessionInfoText = formatSessionInfoClipboardText(data, telemetry.turnCount);
+
+	await openModalCard<void>(
+		ctx,
+		(tui, theme, _kb, done) => {
+			const card = createModalCard();
+			let activeTab: ContextInspectorTab = initialTab;
+			const rerender = () => tui.requestRender();
+
+			const copyMarkdownSummary = () => {
+				copyToClipboard(markdownTable);
+				card.flash("markdown", rerender);
+			};
+			const copySessionId = () => {
+				copyToClipboard(data.sessionId);
+				card.flash("id", rerender);
+			};
+			const copyAllSessionInfo = () => {
+				copyToClipboard(sessionInfoText);
+				card.flash("all", rerender);
+			};
+			const switchTab = (next: ContextInspectorTab) => {
+				if (activeTab === next) return;
+				activeTab = next;
+				card.resetScroll();
+				rerender();
+			};
+			const stepTab = (delta: 1 | -1) => {
+				const idx = TABS.findIndex((tab) => tab.id === activeTab);
+				switchTab(TABS[(idx + delta + TABS.length) % TABS.length]!.id);
+			};
+			const closeModal = () => {
+				card.dispose();
+				done(undefined);
+			};
+
+			const comp: Component & {
+				handleInput?(input: string): void;
+				handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
+			} = {
+				invalidate() {},
+				render(width: number): string[] {
+					const pal = getThemeSurfacePalette(theme);
+					const safeWidth = Math.max(24, width);
+					const innerWidth = Math.max(20, safeWidth - 4);
+					const termRows = tui.terminal?.rows ?? 32;
+					const maxBodyRows = Math.max(6, Math.min(18, termRows - 10));
+
+					const tabs: ModalCardTabSpec[] = TABS.map((tab) => ({
+						id: tab.id,
+						label: t(tab.labelKey),
+						active: activeTab === tab.id,
+						onSelect: () => switchTab(tab.id),
+					}));
+
+					const bodyLines =
+						activeTab === "context"
+							? buildContextUsageLines(data, innerWidth, theme)
+							: activeTab === "usage"
+								? buildSessionUsageLines(telemetry, innerWidth, theme)
+								: buildSessionInfoLines(data, telemetry.turnCount, theme);
+
+					return card.render(safeWidth, theme, {
+						title: fgRgb(pal.accentBright, theme.bold(t("context.title"))),
+						closable: true,
+						onClose: closeModal,
+						tabs,
+						maxBodyRows,
+						bodyLines,
+						borderVariant: "primary",
+						footerPills: buildInspectorFooterPills({
+							activeTab,
+							flashedId: card.activeFlashId,
+							onCopyMarkdown: copyMarkdownSummary,
+							onCopyAll: copyAllSessionInfo,
+							onCopyId: copySessionId,
+							onClose: closeModal,
+						}),
+					});
+				},
+				handleInput(input: string): void {
+					if (isKeyRelease(input)) return;
+					if (matchesKey(input, "escape") || input === "q" || input === "Q") {
+						closeModal();
+						return;
+					}
+					if (matchesKey(input, "tab") || matchesKey(input, "right")) {
+						stepTab(1);
+						return;
+					}
+					if (matchesKey(input, "shift+tab") || matchesKey(input, "left")) {
+						stepTab(-1);
+						return;
+					}
+					if (card.handleScrollInput(input, 6)) {
+						rerender();
+						return;
+					}
+					if (input === "m" || input === "M") copyMarkdownSummary();
+					else if (input === "y" || input === "Y") copyAllSessionInfo();
+					else if (input === "c" || input === "C") copySessionId();
+				},
+				handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+					const outcome = card.handleMouse(event);
+					return { handled: true, render: outcome.render };
+				},
+			};
+
+			return comp;
+		},
+		{ width: 76, minWidth: 44, anchor: "center", margin: 2 },
+	);
+}

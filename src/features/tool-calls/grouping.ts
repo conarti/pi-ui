@@ -24,7 +24,7 @@ import {
 	type ExploreAction,
 	type Segment,
 } from "./exploration-tail.ts";
-import { LEGACY_STAMP_ENTRY_TYPE, METRICS_ENTRY_TYPE } from "../context-inspector/index.ts";
+import { classifyIntermediateMetricsNode } from "../context-inspector/index.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { withPiUiConfigRenderPass } from "../../shared/pi-ui-config.ts";
@@ -442,20 +442,11 @@ function isFoldable(child: unknown): boolean {
 
 /* Промежуточные метрики шага toolUse складываются внутрь свёрнутой группы, но последняя информативная строка выносится под группу. */
 function isIntermediateStepMetricsEntry(child: unknown): boolean {
-	if (!child || typeof child !== "object") return false;
-	const entry = (child as { entry?: { type?: unknown; customType?: unknown; data?: unknown } }).entry;
-	if (!entry || entry.type !== "custom") return false;
-	if (entry.customType !== METRICS_ENTRY_TYPE && entry.customType !== LEGACY_STAMP_ENTRY_TYPE) {
-		return false;
-	}
-	const data = entry.data as { stopReason?: unknown } | undefined;
-	return Boolean(data && typeof data === "object" && data.stopReason === "toolUse");
+	return classifyIntermediateMetricsNode(child) !== undefined;
 }
 
 function isStreamedIntermediateMetricsEntry(child: unknown): boolean {
-	if (!isIntermediateStepMetricsEntry(child)) return false;
-	const data = (child as { entry?: { data?: { streamDeltaCount?: unknown } } }).entry?.data;
-	return typeof data?.streamDeltaCount !== "number" || data.streamDeltaCount > 2;
+	return classifyIntermediateMetricsNode(child) === "displayable";
 }
 
 export function groupChildren(

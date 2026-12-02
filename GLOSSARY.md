@@ -57,7 +57,7 @@ The transcript verbosity preset (`Balanced` by default, `Compact`, `Grouped`, `D
 _Avoid_: Tool theme, compact mode, vendor style
 
 **Response Metrics**:
-The quiet summary row beneath each assistant step and turn reply showing first-token latency (`ttft`), streaming throughput (`tok/s`), and total turn duration (`Worked for …` on final steps), and opening session usage statistics on click.
+The quiet summary row beneath each assistant step and turn reply showing first-token latency (`ttft`), streaming throughput (`tok/s`), and total turn duration (`Worked for …` on final steps), opening session usage statistics on click. When consecutive tool steps fold into a collapsed group, intermediate step rows fold with them and only the last displayable step row surfaces beneath the group.
 _Avoid_: Stamp footer, step timer, token footer
 
 ### Overlays
@@ -97,3 +97,14 @@ _Avoid_: Terminal palette sync, dark-mode hack
 **Slot Arbitration**:
 The user-governed choice of which extension owns a contended host UI capability (such as header, footer, composer, working indicator, command, shortcut, or renderer) when `@conarti/pi-ui` and a third-party extension register for the same slot.
 _Avoid_: Plugin blocklist, extension conflict hack, last-writer-wins
+
+### Delegation
+
+**Subagent**:
+An isolated child agent run delegated by the main session with a clean context window, an optional `Agent Profile`, and its own resolved model, thinking level, and permitted tool set, returning a condensed result to the parent `Turn`.
+_Avoid_: Worker thread, side chat, swarm member, background daemon
+
+**Agent Profile**:
+A named role definition specifying a `Subagent`'s purpose, behavioral instructions, default model and thinking preferences, and allowed tools.
+_Avoid_: Persona, custom mode, prompt template, agent plugin
+

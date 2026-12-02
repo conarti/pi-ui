@@ -9,6 +9,8 @@ import {
 } from "../src/features/context-inspector/telemetry.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
+import { updatePiUiUserConfig } from "../src/shared/pi-ui-config.ts";
+import { requestRender } from "../src/shared/ui-action-bridge.ts";
 import {
 	createAssistantMessageEventStream,
 	createInteractiveHarness,
@@ -1121,5 +1123,190 @@ export default function (pi) {
 		const readHitOffAgain = offAgain.findText("2 files")!;
 		const finalHitOffAgain = offAgain.findText("Both files checked.")!;
 		expect(finalHitOffAgain.row - readHitOffAgain.row).toBe(2);
+	});
+
+	it("hoists displayable legacy pi-stamp toolUse metrics over short trailing bursts, refreshes rows via config version, and matches header context count pre-turn", async () => {
+		const projDir = allocateTempDir("pi-ui-sealed-seam-");
+		const agentDir = allocateTempDir("pi-ui-sealed-seam-agent-");
+		writeFileSync(join(projDir, "a.txt"), "alpha\n", "utf8");
+		writeFileSync(join(projDir, "b.txt"), "beta\n", "utf8");
+
+		/* Проверяем совпадение счётчика контекста в шапке и в Context Inspector на пустой сессии до первого хода */
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			agentDir,
+			width: 104,
+			height: 30,
+		});
+
+		const preTurnHeader = harness.screen().rowText(1).slice(0, 102);
+		const preTurnHeaderMatch = /(\d+(?:\.\d+)?[kM]?)\s*\/\s*(\d+(?:\.\d+)?[kM]?)\s*$/u.exec(preTurnHeader);
+		expect(preTurnHeaderMatch).toBeTruthy();
+		await harness.mouseClick(100, 1);
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		expect(harness.screen().text()).toContain(
+			`${preTurnHeaderMatch![1]} / ${preTurnHeaderMatch![2]} tokens`,
+		);
+		await harness.pressKey("\x1b");
+		await harness.dispose();
+		harness = undefined;
+
+		/* Группа из 2 шагов: исторический pi-stamp с реальным стримингом, затем короткая вспышка (< 250ms decodeMs, но streamDeltaCount = 5) */
+		const t0 = new Date(2026, 11, 2, 7, 10, 0).getTime();
+		const entries: unknown[] = [
+			makeUserEntry("u-seam", null, "Check both files", t0),
+			{
+				type: "message",
+				id: "a-legacy-tool",
+				parentId: "u-seam",
+				timestamp: new Date(t0 + 4_100).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "tc-s1", name: "read", arguments: { path: "a.txt" } }],
+					usage: { input: 800, cacheRead: 2_000, cacheWrite: 0, output: 300, reasoning: 0, totalTokens: 3_100 },
+					timestamp: t0 + 100,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-legacy-tool",
+				parentId: "a-legacy-tool",
+				timestamp: new Date(t0 + 4_110).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-s1",
+					toolName: "read",
+					content: [{ type: "text", text: "alpha\n" }],
+					isError: false,
+					timestamp: t0 + 4_110,
+				},
+			},
+			{
+				type: "custom",
+				id: "s-legacy-tool",
+				parentId: "tr-legacy-tool",
+				timestamp: new Date(t0 + 4_120).toISOString(),
+				customType: LEGACY_STAMP_ENTRY_TYPE,
+				data: {
+					role: "assistant",
+					timestamp: t0 + 100,
+					firstContentAt: t0 + 1_100,
+					completedAt: t0 + 4_100,
+					outputTokens: 300,
+					metadata: { model: "gemini-4-carbon", thinkingLevel: "medium", stopReason: "toolUse" },
+				},
+			},
+			{
+				type: "message",
+				id: "a-short-burst",
+				parentId: "s-legacy-tool",
+				timestamp: new Date(t0 + 5_200).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "tc-s2", name: "read", arguments: { path: "b.txt" } }],
+					usage: { input: 900, cacheRead: 2_100, cacheWrite: 0, output: 90, reasoning: 0, totalTokens: 3_090 },
+					timestamp: t0 + 4_200,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-short-burst",
+				parentId: "a-short-burst",
+				timestamp: new Date(t0 + 5_210).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-s2",
+					toolName: "read",
+					content: [{ type: "text", text: "beta\n" }],
+					isError: false,
+					timestamp: t0 + 5_210,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-short-burst",
+				parentId: "tr-short-burst",
+				timestamp: new Date(t0 + 5_220).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 4_200,
+					firstContentAt: t0 + 5_120,
+					completedAt: t0 + 5_200,
+					streamDeltaCount: 5,
+					outputTokens: 90,
+					model: "gemini-4-carbon",
+					thinkingLevel: "medium",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "message",
+				id: "a-seam-final",
+				parentId: "m-short-burst",
+				timestamp: new Date(t0 + 8_300).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+					content: [{ type: "text", text: "Summary complete." }],
+					usage: { input: 1_000, cacheRead: 2_200, cacheWrite: 0, output: 150, reasoning: 0, totalTokens: 3_350 },
+					timestamp: t0 + 5_300,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-seam-final",
+				parentId: "a-seam-final",
+				timestamp: new Date(t0 + 8_310).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 5_300,
+					firstContentAt: t0 + 6_300,
+					firstTextAt: t0 + 6_300,
+					completedAt: t0 + 8_300,
+					timeSinceUserMs: 8_300,
+					streamDeltaCount: 40,
+					outputTokens: 150,
+					model: "gemini-4-carbon",
+					thinkingLevel: "medium",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			agentDir,
+			width: 104,
+			height: 30,
+			initialEntries: entries as never,
+		});
+
+		/* Под свёрнутую группу "2 files" поднимается информативная строка pi-stamp (ttft 1s · 100 tok/s) */
+		expect(harness.screen().text()).toContain("2 files");
+		expect(harness.screen().text()).toContain("ttft 1s · 100 tok/s");
+		expect(harness.screen().text()).toContain("Worked for 8.3s · ttft 1s · 75 tok/s");
+
+		/* Прямое обновление pi-ui.json + requestRender() скрывает и возвращает строки без обхода chatContainer */
+		updatePiUiUserConfig({ responseMetrics: false, timestamps: "off" });
+		requestRender();
+		await harness.flush();
+		expect(harness.screen().text()).not.toContain("tok/s");
+		expect(harness.screen().text()).not.toContain("Worked for");
+
+		updatePiUiUserConfig({ responseMetrics: true, timestamps: "time" });
+		requestRender();
+		await harness.flush();
+		expect(harness.screen().text()).toContain("ttft 1s · 100 tok/s");
+		expect(harness.screen().text()).toContain("Worked for 8.3s · ttft 1s · 75 tok/s");
+		expect(harness.screen().text()).toContain("07:10");
 	});
 });

@@ -44,10 +44,7 @@ import {
 	syncShortcutsBarBridge as syncShortcutsBar,
 } from "../../shared/ui-action-bridge.ts";
 import { notifyLiveToolDensityChange } from "../tool-calls/index.ts";
-import {
-	invalidateResponseMetricsRows,
-	showContextInspector,
-} from "../context-inspector/index.ts";
+import { showContextInspector } from "../context-inspector/index.ts";
 import { getOutlineSettings } from "../outline-rail/index.ts";
 import { setSessionMode, showPlanApproval } from "../plan-approval/index.ts";
 import { showSlotArbitrationModal } from "../slot-arbitration/index.ts";
@@ -264,7 +261,7 @@ export async function showCommandPalette(pi: ExtensionAPI, ctx: ExtensionContext
 			run: () => {
 				const next = !loadPiUiUserConfig().responseMetrics;
 				updatePiUiUserConfig({ responseMetrics: next });
-				invalidateResponseMetricsRows();
+				requestRender();
 				ctx.ui.notify(
 					t("config.updated", {
 						setting: "Response Metrics",
@@ -310,7 +307,7 @@ export async function showCommandPalette(pi: ExtensionAPI, ctx: ExtensionContext
 						(TIMESTAMP_DISPLAY_MODES.indexOf(cur) + 1) % TIMESTAMP_DISPLAY_MODES.length
 					]!;
 				updatePiUiUserConfig({ timestamps: next });
-				invalidateResponseMetricsRows();
+				requestRender();
 				ctx.ui.notify(t("config.updated", { setting: "Timestamps", value: next }), "info");
 			},
 		},

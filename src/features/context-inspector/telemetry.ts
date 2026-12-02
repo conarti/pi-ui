@@ -17,16 +17,16 @@ export interface ResponseMetricsData {
 	readonly firstTextAt?: number;
 	readonly lastContentAt?: number;
 	readonly toolExecutionMs?: number;
+	readonly timeSinceUserMs?: number;
+	readonly model?: string;
+	readonly thinkingLevel?: string;
+	readonly stopReason?: string;
 	readonly streamedThinkingChars?: number;
 	readonly streamDeltaCount?: number;
-	readonly timeSinceUserMs?: number;
 	readonly outputTokens?: number;
 	readonly reasoningTokens?: number;
 	readonly inputTokens?: number;
 	readonly cacheReadTokens?: number;
-	readonly model?: string;
-	readonly thinkingLevel?: string;
-	readonly stopReason?: string;
 }
 
 export interface ComputedStepMetrics {
@@ -91,38 +91,34 @@ export function isValidMs(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-function isPositiveCount(value: unknown): value is number {
+export function isPositiveCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
-export function isNonNegativeCount(value: unknown): value is number {
+function isNonNegativeCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
-export function isMeaningfulAssistantUpdate(value: unknown): boolean {
-	if (!isRecord(value) || typeof value.type !== "string") return false;
-	if (
-		value.type === "text_delta" ||
-		value.type === "thinking_delta" ||
-		value.type === "toolcall_delta"
-	) {
-		return typeof value.delta === "string" && value.delta.length > 0;
-	}
-	if (value.type === "text_end" || value.type === "thinking_end") {
-		return typeof value.content === "string" && value.content.length > 0;
-	}
-	return value.type === "toolcall_end" && isRecord(value.toolCall);
+export function readTrimmedString(value: unknown): string | undefined {
+	return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
-export function isTextAssistantUpdate(value: unknown): boolean {
-	if (!isRecord(value) || typeof value.type !== "string") return false;
-	if (value.type === "text_delta") {
-		return typeof value.delta === "string" && value.delta.length > 0;
-	}
-	if (value.type === "text_end") {
-		return typeof value.content === "string" && value.content.length > 0;
-	}
-	return false;
+function pickPositiveCount(primary: unknown, fallback?: unknown): number | undefined {
+	if (isPositiveCount(primary)) return primary;
+	return isPositiveCount(fallback) ? fallback : undefined;
+}
+
+function pickTrimmedString(primary: unknown, fallback?: unknown): string | undefined {
+	return readTrimmedString(primary) ?? readTrimmedString(fallback);
+}
+
+export function clampInstantToWindow(
+	value: number | undefined,
+	startMs: number,
+	endMs: number,
+): number | undefined {
+	if (value === undefined || !isValidMs(value)) return undefined;
+	return value >= startMs && value <= endMs ? value : undefined;
 }
 
 function isUnstreamedReasoning(
@@ -140,6 +136,63 @@ function isUnstreamedReasoning(
 	return hasWindow && firstTextAt - firstContentAt < MIN_STREAM_DECODE_MS;
 }
 
+function resolveStreamThroughput(opts: {
+	outputTokens: number | undefined;
+	reasoningTokens: number;
+	streamedThinkingChars: number | undefined;
+	streamDeltaCount: number | undefined;
+	stopReason: string | undefined;
+	firstContentAt: number | undefined;
+	firstTextAt: number | undefined;
+	completedAt: number;
+	toolWaitMs: number;
+	decodeMs: number | undefined;
+}): number | undefined {
+	if (opts.outputTokens === undefined) return undefined;
+	if (opts.stopReason === "toolUse" && opts.streamDeltaCount !== undefined && opts.streamDeltaCount <= 2) {
+		return undefined;
+	}
+	/* Если провайдер не стримил размышления (0 символов thinking_delta или вспышка
+	 * сводки непосредственно перед текстом < MIN_STREAM_DECODE_MS), токены мышления
+	 * генерировались до firstContentAt и не должны раздувать скорость пост-стрима. */
+	const unstreamedReasoning = isUnstreamedReasoning(
+		opts.reasoningTokens,
+		opts.streamedThinkingChars,
+		opts.firstContentAt,
+		opts.firstTextAt,
+	);
+	const streamedTokens = unstreamedReasoning
+		? Math.max(0, opts.outputTokens - opts.reasoningTokens)
+		: opts.outputTokens;
+	if (streamedTokens < MIN_STREAM_OUTPUT_TOKENS) return undefined;
+
+	const streamDecodeMs =
+		unstreamedReasoning && opts.firstTextAt !== undefined
+			? Math.max(0, opts.completedAt - opts.firstTextAt - opts.toolWaitMs)
+			: opts.decodeMs;
+	if (streamDecodeMs === undefined || streamDecodeMs < MIN_STREAM_DECODE_MS) {
+		return undefined;
+	}
+	return streamedTokens / (streamDecodeMs / 1000);
+}
+
+function resolveBoundedToolWait(rawTotalMs: number, toolExecutionMs: unknown): number {
+	return isValidMs(toolExecutionMs) && toolExecutionMs > 0
+		? Math.min(rawTotalMs, toolExecutionMs)
+		: 0;
+}
+
+function resolveEffectiveThroughput(outputTokens: number | undefined, totalMs: number): number | undefined {
+	if (
+		outputTokens === undefined ||
+		outputTokens < MIN_STREAM_OUTPUT_TOKENS ||
+		totalMs < MIN_EFFECTIVE_DURATION_MS
+	) {
+		return undefined;
+	}
+	return outputTokens / (totalMs / 1000);
+}
+
 export function computeStepMetrics(data: {
 	timestamp: number;
 	completedAt: number;
@@ -153,80 +206,38 @@ export function computeStepMetrics(data: {
 	reasoningTokens?: number;
 	stopReason?: string;
 }): ComputedStepMetrics | undefined {
-	if (
-		!isValidMs(data.timestamp) ||
-		!isValidMs(data.completedAt) ||
-		data.completedAt < data.timestamp
-	) {
+	if (!isValidMs(data.timestamp) || !isValidMs(data.completedAt) || data.completedAt < data.timestamp) {
 		return undefined;
 	}
+
 	const rawTotalMs = data.completedAt - data.timestamp;
-	const toolWaitMs = isValidMs(data.toolExecutionMs) ? Math.min(rawTotalMs, data.toolExecutionMs) : 0;
+	const toolWaitMs = resolveBoundedToolWait(rawTotalMs, data.toolExecutionMs);
 	const totalMs = Math.max(0, rawTotalMs - toolWaitMs);
 
-	const firstContentAt = isValidMs(data.firstContentAt) ? data.firstContentAt : undefined;
-	const hasFirstContent =
-		firstContentAt !== undefined &&
-		firstContentAt >= data.timestamp &&
-		firstContentAt <= data.completedAt;
-	const ttftMs = hasFirstContent ? firstContentAt - data.timestamp : undefined;
-	const decodeMs = hasFirstContent
-		? Math.max(0, data.completedAt - firstContentAt - toolWaitMs)
-		: undefined;
-
-	const firstTextAt = isValidMs(data.firstTextAt) ? data.firstTextAt : undefined;
-	const hasFirstText =
-		firstTextAt !== undefined &&
-		firstTextAt >= data.timestamp &&
-		firstTextAt <= data.completedAt;
-	const firstTextMs = hasFirstText ? firstTextAt - data.timestamp : undefined;
+	const firstContentAt = clampInstantToWindow(data.firstContentAt, data.timestamp, data.completedAt);
+	const firstTextAt = clampInstantToWindow(data.firstTextAt, data.timestamp, data.completedAt);
+	const ttftMs = firstContentAt !== undefined ? firstContentAt - data.timestamp : undefined;
+	const firstTextMs = firstTextAt !== undefined ? firstTextAt - data.timestamp : undefined;
+	const decodeMs =
+		firstContentAt !== undefined
+			? Math.max(0, data.completedAt - firstContentAt - toolWaitMs)
+			: undefined;
 
 	const outputTokens = isPositiveCount(data.outputTokens) ? data.outputTokens : undefined;
 	const reasoningTokens = isPositiveCount(data.reasoningTokens) ? data.reasoningTokens : 0;
-
-	/* Если провайдер не стримил размышления (0 символов thinking_delta или вспышка
-	 * сводки непосредственно перед текстом < MIN_STREAM_DECODE_MS), токены мышления
-	 * генерировались до firstContentAt и не должны раздувать скорость пост-стрима.
-	 * При живом стриминге сводок мыслей decodeMs включает фазу размышления, поэтому
-	 * reasoningTokens остаются в числителе. */
-	const unstreamedReasoning = isUnstreamedReasoning(
+	const streamTps = resolveStreamThroughput({
+		outputTokens,
 		reasoningTokens,
-		data.streamedThinkingChars,
-		hasFirstContent ? firstContentAt : undefined,
-		hasFirstText ? firstTextAt : undefined,
-	);
-
-	const streamedTokens =
-		outputTokens !== undefined
-			? unstreamedReasoning
-				? Math.max(0, outputTokens - reasoningTokens)
-				: outputTokens
-			: undefined;
-
-	const streamDecodeMs =
-		unstreamedReasoning && hasFirstText
-			? Math.max(0, data.completedAt - firstTextAt - toolWaitMs)
-			: decodeMs;
-
-	const isBufferedToolBurst =
-		data.stopReason === "toolUse" &&
-		data.streamDeltaCount !== undefined &&
-		data.streamDeltaCount <= 2;
-
-	const hasEnoughStreamOutput =
-		!isBufferedToolBurst &&
-		streamedTokens !== undefined &&
-		streamedTokens >= MIN_STREAM_OUTPUT_TOKENS;
-	const streamTps =
-		hasEnoughStreamOutput && streamDecodeMs !== undefined && streamDecodeMs >= MIN_STREAM_DECODE_MS
-			? streamedTokens / (streamDecodeMs / 1000)
-			: undefined;
-	const effectiveTps =
-		outputTokens !== undefined &&
-		outputTokens >= MIN_STREAM_OUTPUT_TOKENS &&
-		totalMs >= MIN_EFFECTIVE_DURATION_MS
-			? outputTokens / (totalMs / 1000)
-			: undefined;
+		streamedThinkingChars: data.streamedThinkingChars,
+		streamDeltaCount: data.streamDeltaCount,
+		stopReason: data.stopReason,
+		firstContentAt,
+		firstTextAt,
+		completedAt: data.completedAt,
+		toolWaitMs,
+		decodeMs,
+	});
+	const effectiveTps = resolveEffectiveThroughput(outputTokens, totalMs);
 
 	return {
 		totalMs,
@@ -268,14 +279,8 @@ export function formatIntegerCount(value: number): string {
 	return Math.round(value).toLocaleString("en-US");
 }
 
-export function normalizeResponseMetricsEntry(raw: unknown): ResponseMetricsData | undefined {
-	if (!isRecord(raw) || !isValidMs(raw.timestamp) || !isValidMs(raw.completedAt)) {
-		return undefined;
-	}
+function readOptionalTimings(raw: Record<string, unknown>): Partial<ResponseMetricsData> {
 	return {
-		version: 1,
-		timestamp: raw.timestamp,
-		completedAt: raw.completedAt,
 		...(isValidMs(raw.firstContentAt) ? { firstContentAt: raw.firstContentAt } : {}),
 		...(isValidMs(raw.firstTextAt) ? { firstTextAt: raw.firstTextAt } : {}),
 		...(isValidMs(raw.lastContentAt) ? { lastContentAt: raw.lastContentAt } : {}),
@@ -289,17 +294,52 @@ export function normalizeResponseMetricsEntry(raw: unknown): ResponseMetricsData
 			? { streamDeltaCount: raw.streamDeltaCount }
 			: {}),
 		...(isValidMs(raw.timeSinceUserMs) ? { timeSinceUserMs: raw.timeSinceUserMs } : {}),
+	};
+}
+
+export function normalizeResponseMetricsEntry(raw: unknown): ResponseMetricsData | undefined {
+	if (!isRecord(raw) || !isValidMs(raw.timestamp) || !isValidMs(raw.completedAt)) {
+		return undefined;
+	}
+	const model = readTrimmedString(raw.model);
+	const thinkingLevel = readTrimmedString(raw.thinkingLevel);
+	const stopReason = readTrimmedString(raw.stopReason);
+
+	return {
+		version: 1,
+		timestamp: raw.timestamp,
+		completedAt: raw.completedAt,
+		...readOptionalTimings(raw),
 		...(isPositiveCount(raw.outputTokens) ? { outputTokens: raw.outputTokens } : {}),
 		...(isPositiveCount(raw.reasoningTokens) ? { reasoningTokens: raw.reasoningTokens } : {}),
 		...(isPositiveCount(raw.inputTokens) ? { inputTokens: raw.inputTokens } : {}),
 		...(isPositiveCount(raw.cacheReadTokens) ? { cacheReadTokens: raw.cacheReadTokens } : {}),
-		...(typeof raw.model === "string" && raw.model.trim() ? { model: raw.model.trim() } : {}),
-		...(typeof raw.thinkingLevel === "string" && raw.thinkingLevel.trim()
-			? { thinkingLevel: raw.thinkingLevel.trim() }
-			: {}),
-		...(typeof raw.stopReason === "string" && raw.stopReason.trim()
-			? { stopReason: raw.stopReason.trim() }
-			: {}),
+		...(model !== undefined ? { model } : {}),
+		...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+		...(stopReason !== undefined ? { stopReason } : {}),
+	};
+}
+
+function readLegacyStampMetadataFields(
+	raw: Record<string, unknown>,
+	meta: Record<string, unknown> | undefined,
+): Partial<ResponseMetricsData> {
+	const outputTokens = pickPositiveCount(raw.outputTokens, meta?.outputTokens);
+	const reasoningTokens = pickPositiveCount(raw.reasoningTokens, meta?.reasoningTokens);
+	const inputTokens = pickPositiveCount(raw.inputTokens, meta?.inputTokens);
+	const cacheReadTokens = pickPositiveCount(raw.cacheReadTokens, meta?.cacheReadTokens);
+	const model = pickTrimmedString(raw.model, meta?.model);
+	const thinkingLevel = pickTrimmedString(raw.thinkingLevel, meta?.thinkingLevel);
+	const stopReason = pickTrimmedString(raw.stopReason, meta?.stopReason);
+
+	return {
+		...(outputTokens !== undefined ? { outputTokens } : {}),
+		...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+		...(inputTokens !== undefined ? { inputTokens } : {}),
+		...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+		...(model !== undefined ? { model } : {}),
+		...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+		...(stopReason !== undefined ? { stopReason } : {}),
 	};
 }
 
@@ -314,49 +354,11 @@ export function normalizeLegacyPiStamp(
 	if (raw.role === "user") {
 		return { userTimestamp: raw.timestamp };
 	}
-	if (raw.role !== undefined && raw.role !== "assistant") return undefined;
-	if (!isValidMs(raw.completedAt)) return undefined;
+	if ((raw.role !== undefined && raw.role !== "assistant") || !isValidMs(raw.completedAt)) {
+		return undefined;
+	}
 
 	const meta = isRecord(raw.metadata) ? raw.metadata : undefined;
-	const outputTokens = isPositiveCount(raw.outputTokens)
-		? raw.outputTokens
-		: isPositiveCount(meta?.outputTokens)
-			? meta.outputTokens
-			: undefined;
-	const reasoningTokens = isPositiveCount(raw.reasoningTokens)
-		? raw.reasoningTokens
-		: isPositiveCount(meta?.reasoningTokens)
-			? meta.reasoningTokens
-			: undefined;
-	const inputTokens = isPositiveCount(raw.inputTokens)
-		? raw.inputTokens
-		: isPositiveCount(meta?.inputTokens)
-			? meta.inputTokens
-			: undefined;
-	const cacheReadTokens = isPositiveCount(raw.cacheReadTokens)
-		? raw.cacheReadTokens
-		: isPositiveCount(meta?.cacheReadTokens)
-			? meta.cacheReadTokens
-			: undefined;
-	const model =
-		typeof raw.model === "string" && raw.model.trim()
-			? raw.model.trim()
-			: typeof meta?.model === "string" && meta.model.trim()
-				? meta.model.trim()
-				: undefined;
-	const thinkingLevel =
-		typeof raw.thinkingLevel === "string" && raw.thinkingLevel.trim()
-			? raw.thinkingLevel.trim()
-			: typeof meta?.thinkingLevel === "string" && meta.thinkingLevel.trim()
-				? meta.thinkingLevel.trim()
-				: undefined;
-	const stopReason =
-		typeof raw.stopReason === "string" && raw.stopReason.trim()
-			? raw.stopReason.trim()
-			: typeof meta?.stopReason === "string" && meta.stopReason.trim()
-				? meta.stopReason.trim()
-				: undefined;
-
 	return {
 		version: 1,
 		timestamp: raw.timestamp,
@@ -364,44 +366,8 @@ export function normalizeLegacyPiStamp(
 		...(isValidMs(raw.firstContentAt) ? { firstContentAt: raw.firstContentAt } : {}),
 		...(isValidMs(raw.firstTextAt) ? { firstTextAt: raw.firstTextAt } : {}),
 		...(isValidMs(raw.timeSinceUserMs) ? { timeSinceUserMs: raw.timeSinceUserMs } : {}),
-		...(outputTokens !== undefined ? { outputTokens } : {}),
-		...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-		...(inputTokens !== undefined ? { inputTokens } : {}),
-		...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-		...(model !== undefined ? { model } : {}),
-		...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-		...(stopReason !== undefined ? { stopReason } : {}),
+		...readLegacyStampMetadataFields(raw, meta),
 	};
-}
-
-export function extractAssistantUsage(message: unknown): {
-	outputTokens?: number;
-	reasoningTokens?: number;
-	inputTokens?: number;
-	cacheReadTokens?: number;
-} {
-	if (!isRecord(message) || !isRecord(message.usage)) return {};
-	const u = message.usage;
-	return {
-		...(isPositiveCount(u.output) ? { outputTokens: u.output } : {}),
-		...(isPositiveCount(u.reasoning) ? { reasoningTokens: u.reasoning } : {}),
-		...(isPositiveCount(u.input) ? { inputTokens: u.input } : {}),
-		...(isPositiveCount(u.cacheRead) ? { cacheReadTokens: u.cacheRead } : {}),
-	};
-}
-
-export function elapsedSinceLastUser(
-	entries: readonly unknown[],
-	completedAt: number,
-): number | undefined {
-	for (let i = entries.length - 1; i >= 0; i -= 1) {
-		const entry = entries[i];
-		if (!isRecord(entry) || entry.type !== "message" || !isRecord(entry.message)) continue;
-		if (entry.message.role !== "user") continue;
-		const ts = entry.message.timestamp;
-		return isValidMs(ts) && ts <= completedAt ? completedAt - ts : undefined;
-	}
-	return undefined;
 }
 
 function median(values: readonly number[]): number {
@@ -411,22 +377,36 @@ function median(values: readonly number[]): number {
 	return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-function readStepMetrics(entry: Record<string, unknown>) {
+function readStepMetrics(entry: Record<string, unknown>): {
+	data: ResponseMetricsData;
+	computed: ComputedStepMetrics;
+} | undefined {
 	if (entry.type !== "custom") return undefined;
-	const data = entry.customType === METRICS_ENTRY_TYPE
-		? normalizeResponseMetricsEntry(entry.data)
-		: entry.customType === LEGACY_STAMP_ENTRY_TYPE ? normalizeLegacyPiStamp(entry.data) : undefined;
-	if (!data || "userTimestamp" in data) return undefined;
-	const computed = computeStepMetrics(data);
-	return computed ? { data, computed } : undefined;
+	const normalized =
+		entry.customType === METRICS_ENTRY_TYPE
+			? normalizeResponseMetricsEntry(entry.data)
+			: entry.customType === LEGACY_STAMP_ENTRY_TYPE
+				? normalizeLegacyPiStamp(entry.data)
+				: undefined;
+	if (!normalized || "userTimestamp" in normalized) return undefined;
+	const computed = computeStepMetrics(normalized);
+	return computed ? { data: normalized, computed } : undefined;
 }
 
-function computeTurnTtft(steps: readonly Pick<StepMetricsRecord, "data" | "computed">[]): number | undefined {
+function computeTurnTtft(
+	steps: readonly Pick<StepMetricsRecord, "data" | "computed">[],
+): number | undefined {
 	const firstContent = steps.find((step) => step.computed.ttftMs !== undefined);
-	return firstContent && firstContent.data.timestamp - steps[0]!.data.timestamp + firstContent.computed.ttftMs!;
+	return (
+		firstContent &&
+		firstContent.data.timestamp - steps[0]!.data.timestamp + firstContent.computed.ttftMs!
+	);
 }
 
-export function resolveTurnTtft(branch: readonly unknown[], finalEntryId: string): number | undefined {
+export function resolveTurnTtft(
+	branch: readonly unknown[],
+	finalEntryId: string,
+): number | undefined {
 	const end = branch.findLastIndex((entry) => isRecord(entry) && entry.id === finalEntryId);
 	const steps: NonNullable<ReturnType<typeof readStepMetrics>>[] = [];
 	for (let index = end; index >= 0; index -= 1) {
@@ -439,18 +419,14 @@ export function resolveTurnTtft(branch: readonly unknown[], finalEntryId: string
 	return computeTurnTtft(steps.reverse());
 }
 
-export function aggregateSessionTelemetry(
-	branch: readonly unknown[],
-	fallbackModel = "unknown",
-	usageEntries: readonly unknown[] = branch,
-): SessionTelemetrySummary {
+function collectBranchStepRecords(branch: readonly unknown[]): {
+	turnCount: number;
+	modelCalls: number;
+	records: StepMetricsRecord[];
+	turnUserTimestamp: Map<number, number>;
+} {
 	let turnCount = 0;
 	let modelCalls = 0;
-	let inputTokens = 0;
-	let cacheReadTokens = 0;
-	let outputTokens = 0;
-	let reasoningTokens = 0;
-	let costTotal = 0;
 	const records: StepMetricsRecord[] = [];
 	const turnUserTimestamp = new Map<number, number>();
 
@@ -468,33 +444,66 @@ export function aggregateSessionTelemetry(
 			}
 			continue;
 		}
-
 		const step = readStepMetrics(entry);
-		if (step) records.push({ turnIndex: Math.max(1, turnCount || records.length + 1), ...step });
+		if (step) {
+			records.push({ turnIndex: Math.max(1, turnCount || records.length + 1), ...step });
+		}
 	}
+
+	return { turnCount, modelCalls, records, turnUserTimestamp };
+}
+
+function resolveUsageRecord(entry: Record<string, unknown>): Record<string, unknown> | undefined {
+	if (entry.type === "message" && isRecord(entry.message)) {
+		return entry.message.role === "assistant" && isRecord(entry.message.usage)
+			? entry.message.usage
+			: undefined;
+	}
+	if (
+		(entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") &&
+		isRecord(entry.usage)
+	) {
+		return entry.usage;
+	}
+	return undefined;
+}
+
+function accumulateSessionUsageTotals(usageEntries: readonly unknown[]): {
+	inputTokens: number;
+	cacheReadTokens: number;
+	outputTokens: number;
+	reasoningTokens: number;
+	costTotal: number;
+} {
+	let inputTokens = 0;
+	let cacheReadTokens = 0;
+	let outputTokens = 0;
+	let reasoningTokens = 0;
+	let costTotal = 0;
 
 	/* Итоги затрат покрывают весь журнал сессии, а метрики ходов — только активную ветку. */
 	for (const entry of usageEntries) {
 		if (!isRecord(entry)) continue;
-		const msg = entry.type === "message" && isRecord(entry.message) ? entry.message : undefined;
-		const usage = msg?.role === "assistant"
-			? msg.usage
-			: entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary"
-				? entry.usage
-				: undefined;
-		if (!isRecord(usage)) continue;
+		const usage = resolveUsageRecord(entry);
+		if (!usage) continue;
 		const cacheRead = isNonNegativeCount(usage.cacheRead) ? usage.cacheRead : 0;
 		const cacheWrite = isNonNegativeCount(usage.cacheWrite) ? usage.cacheWrite : 0;
 		inputTokens += (isNonNegativeCount(usage.input) ? usage.input : 0) + cacheRead + cacheWrite;
 		cacheReadTokens += cacheRead;
 		outputTokens += isNonNegativeCount(usage.output) ? usage.output : 0;
 		reasoningTokens += isNonNegativeCount(usage.reasoning) ? usage.reasoning : 0;
-		if (isRecord(usage.cost) && isNonNegativeCount(usage.cost.total)) costTotal += usage.cost.total;
+		if (isRecord(usage.cost) && isNonNegativeCount(usage.cost.total)) {
+			costTotal += usage.cost.total;
+		}
 	}
 
-	const apiTimeMs = records.reduce((acc, rec) => acc + rec.computed.totalMs, 0);
-	const effectiveModelCalls = Math.max(modelCalls, records.length);
+	return { inputTokens, cacheReadTokens, outputTokens, reasoningTokens, costTotal };
+}
 
+function buildModelEffortGroups(
+	records: readonly StepMetricsRecord[],
+	fallbackModel: string,
+): ModelEffortSummary[] {
 	const byModel = new Map<string, StepMetricsRecord[]>();
 	for (const rec of records) {
 		const model = rec.data.model ?? fallbackModel;
@@ -516,77 +525,90 @@ export function aggregateSessionTelemetry(
 		const effectives = group
 			.map((item) => item.computed.effectiveTps)
 			.filter((v): v is number => v !== undefined);
-		const groupApiMs = group.reduce((acc, item) => acc + item.computed.totalMs, 0);
-		const groupOut = group.reduce((acc, item) => acc + (item.data.outputTokens ?? 0), 0);
-		const groupReas = group.reduce((acc, item) => acc + (item.data.reasoningTokens ?? 0), 0);
 		modelGroups.push({
 			label,
 			calls: group.length,
 			...(ttfts.length > 0 ? { medianTtftMs: median(ttfts) } : {}),
 			...(streams.length > 0 ? { medianStreamTps: median(streams) } : {}),
 			...(effectives.length > 0 ? { medianEffectiveTps: median(effectives) } : {}),
-			apiTimeMs: groupApiMs,
-			outputTokens: groupOut,
-			reasoningTokens: groupReas,
+			apiTimeMs: group.reduce((acc, item) => acc + item.computed.totalMs, 0),
+			outputTokens: group.reduce((acc, item) => acc + (item.data.outputTokens ?? 0), 0),
+			reasoningTokens: group.reduce((acc, item) => acc + (item.data.reasoningTokens ?? 0), 0),
 		});
 	}
+	return modelGroups;
+}
 
+function summarizeTurnSteps(
+	turnIndex: number,
+	steps: readonly StepMetricsRecord[],
+	userTs: number | undefined,
+	fallbackModel: string,
+): TurnTelemetrySummary {
+	const finalStep = steps[steps.length - 1]!;
+	const firstStep = steps[0]!;
+	const durationMs = isValidMs(finalStep.data.timeSinceUserMs)
+		? finalStep.data.timeSinceUserMs
+		: userTs !== undefined && finalStep.data.completedAt >= userTs
+			? finalStep.data.completedAt - userTs
+			: steps.reduce((acc, s) => acc + s.computed.totalMs, 0);
+	const ttftMs = computeTurnTtft(steps);
+	const tps =
+		finalStep.computed.streamTps ??
+		finalStep.computed.effectiveTps ??
+		firstStep.computed.streamTps ??
+		firstStep.computed.effectiveTps;
+
+	return {
+		turnIndex,
+		model: finalStep.data.model ?? fallbackModel,
+		...(finalStep.data.thinkingLevel ? { thinkingLevel: finalStep.data.thinkingLevel } : {}),
+		stepCount: steps.length,
+		...(ttftMs !== undefined ? { ttftMs } : {}),
+		...(tps !== undefined ? { tps } : {}),
+		durationMs,
+		outputTokens: steps.reduce((acc, s) => acc + (s.data.outputTokens ?? 0), 0),
+		reasoningTokens: steps.reduce((acc, s) => acc + (s.data.reasoningTokens ?? 0), 0),
+		completedAt: finalStep.data.completedAt,
+	};
+}
+
+function buildTurnSummaries(
+	records: readonly StepMetricsRecord[],
+	turnUserTimestamp: ReadonlyMap<number, number>,
+	fallbackModel: string,
+): TurnTelemetrySummary[] {
 	const byTurn = new Map<number, StepMetricsRecord[]>();
 	for (const rec of records) {
 		const bucket = byTurn.get(rec.turnIndex) ?? [];
 		bucket.push(rec);
 		byTurn.set(rec.turnIndex, bucket);
 	}
+	return [...byTurn.entries()]
+		.sort((a, b) => a[0] - b[0])
+		.map(([turnIndex, steps]) =>
+			summarizeTurnSteps(turnIndex, steps, turnUserTimestamp.get(turnIndex), fallbackModel),
+		);
+}
 
-	const turnSummaries: TurnTelemetrySummary[] = [];
-	for (const [turnIndex, steps] of [...byTurn.entries()].sort((a, b) => a[0] - b[0])) {
-		const finalStep = steps[steps.length - 1]!;
-		const firstStep = steps[0]!;
-		const userTs = turnUserTimestamp.get(turnIndex);
-		const durationMs =
-			isValidMs(finalStep.data.timeSinceUserMs)
-				? finalStep.data.timeSinceUserMs
-				: userTs !== undefined && finalStep.data.completedAt >= userTs
-					? finalStep.data.completedAt - userTs
-					: steps.reduce((acc, s) => acc + s.computed.totalMs, 0);
-
-		const ttftMs = computeTurnTtft(steps);
-		const tps =
-			finalStep.computed.streamTps ??
-			finalStep.computed.effectiveTps ??
-			firstStep.computed.streamTps ??
-			firstStep.computed.effectiveTps;
-
-		const turnOut = steps.reduce((acc, s) => acc + (s.data.outputTokens ?? 0), 0);
-		const turnReas = steps.reduce((acc, s) => acc + (s.data.reasoningTokens ?? 0), 0);
-
-		turnSummaries.push({
-			turnIndex,
-			model: finalStep.data.model ?? fallbackModel,
-			...(finalStep.data.thinkingLevel ? { thinkingLevel: finalStep.data.thinkingLevel } : {}),
-			stepCount: steps.length,
-			...(ttftMs !== undefined ? { ttftMs } : {}),
-			...(tps !== undefined ? { tps } : {}),
-			durationMs,
-			outputTokens: turnOut,
-			reasoningTokens: turnReas,
-			completedAt: finalStep.data.completedAt,
-		});
-	}
+export function aggregateSessionTelemetry(
+	branch: readonly unknown[],
+	fallbackModel = "unknown",
+	usageEntries: readonly unknown[] = branch,
+): SessionTelemetrySummary {
+	const { turnCount, modelCalls, records, turnUserTimestamp } = collectBranchStepRecords(branch);
+	const totals = accumulateSessionUsageTotals(usageEntries);
+	const apiTimeMs = records.reduce((acc, rec) => acc + rec.computed.totalMs, 0);
 
 	return {
 		turnCount,
-		modelCalls: effectiveModelCalls,
-		inputTokens,
-		cacheReadTokens,
-		outputTokens,
-		reasoningTokens,
-		totalTokens: inputTokens + outputTokens,
-		costTotal,
+		modelCalls: Math.max(modelCalls, records.length),
+		...totals,
+		totalTokens: totals.inputTokens + totals.outputTokens,
 		apiTimeMs,
 		records,
-		modelGroups,
-		turnSummaries,
+		modelGroups: buildModelEffortGroups(records, fallbackModel),
+		turnSummaries: buildTurnSummaries(records, turnUserTimestamp, fallbackModel),
 	};
 }
 
@@ -598,12 +620,8 @@ export function buildSessionUsageMarkdownTable(summary: SessionTelemetrySummary)
 
 	for (const group of summary.modelGroups) {
 		const ttft = group.medianTtftMs !== undefined ? formatMetricsDuration(group.medianTtftMs) : "-";
-		const rate =
-			group.medianStreamTps !== undefined
-				? formatMetricsRate(group.medianStreamTps)
-				: group.medianEffectiveTps !== undefined
-					? formatMetricsRate(group.medianEffectiveTps)
-					: "-";
+		const rateValue = group.medianStreamTps ?? group.medianEffectiveTps;
+		const rate = rateValue !== undefined ? formatMetricsRate(rateValue) : "-";
 		const apiTime = formatMetricsDuration(group.apiTimeMs);
 		const output =
 			group.outputTokens > 0

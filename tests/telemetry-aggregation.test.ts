@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { classifyIntermediateMetricsNode } from "../src/features/context-inspector/index.ts";
+import { createResponseMetricsRecorder } from "../src/features/context-inspector/step-recorder.ts";
 import {
 	aggregateSessionTelemetry,
 	buildSessionUsageMarkdownTable,
@@ -12,6 +15,10 @@ import {
 	normalizeLegacyPiStamp,
 	type ResponseMetricsData,
 } from "../src/features/context-inspector/telemetry.ts";
+import {
+	buildContextWindowSnapshot,
+	measureContextWindowUsage,
+} from "../src/shared/context-window.ts";
 
 describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (pure seam)", () => {
 	it("computes TTFT, decode duration, stream tok/s, and effective tok/s accurately with safety bounds", () => {
@@ -407,5 +414,235 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 				stopReason: "toolUse",
 			}),
 		).toBe(true);
+	});
+
+	it("records multi-step streaming timings deterministically with an injected clock", () => {
+		let now = 10_000;
+		const recorder = createResponseMetricsRecorder(() => now);
+
+		recorder.onAgentStart();
+		recorder.onMessageStart({ role: "user", timestamp: 10_000 });
+
+		/* Шаг 1 (toolUse): стриминг мысли + toolcall_delta с паузой replay >= 50ms + выполнение тула */
+		now = 10_100;
+		recorder.onTurnStart("high");
+		const step1Msg = {
+			role: "assistant",
+			timestamp: 10_100,
+			model: "alpha-pro",
+			stopReason: "toolUse",
+			usage: { input: 800, cacheRead: 200, output: 140, reasoning: 60 },
+		};
+		recorder.onMessageStart(step1Msg);
+
+		now = 10_500;
+		recorder.onMessageUpdate(step1Msg, { type: "thinking_delta", delta: " Plan step " });
+		now = 10_900;
+		recorder.onMessageUpdate(step1Msg, { type: "toolcall_delta", delta: "{\"path\":\"a.ts\"}" });
+		now = 11_020;
+		recorder.onMessageUpdate(step1Msg, { type: "toolcall_end", toolCall: { id: "tc1" } });
+		now = 11_050;
+		recorder.onToolExecutionStart();
+		now = 11_350;
+		recorder.onToolExecutionEnd();
+		now = 11_600;
+		recorder.onMessageEnd(step1Msg, [{ type: "message", message: { role: "user", timestamp: 10_000 } }]);
+
+		const step1Recorded = recorder.onTurnEnd(step1Msg);
+		expect(step1Recorded).toEqual({
+			version: 1,
+			timestamp: 10_100,
+			firstContentAt: 10_500,
+			lastContentAt: 10_900,
+			completedAt: 11_600,
+			toolExecutionMs: 300 + 120,
+			streamedThinkingChars: 11,
+			streamDeltaCount: 2,
+			inputTokens: 800,
+			cacheReadTokens: 200,
+			outputTokens: 140,
+			reasoningTokens: 60,
+			model: "alpha-pro",
+			thinkingLevel: "high",
+			stopReason: "toolUse",
+		});
+
+		/* Шаг 2 (финальный stop): незакрытый toolExecutionStartedAt закрывается по completedAt, timeSinceUserMs сохраняется */
+		now = 12_000;
+		recorder.onTurnStart("medium");
+		const step2Msg = {
+			role: "assistant",
+			timestamp: 12_000,
+			model: "alpha-pro",
+			stopReason: "stop",
+			usage: { output: 90 },
+		};
+		recorder.onMessageStart(step2Msg);
+		now = 12_400;
+		recorder.onMessageUpdate(step2Msg, { type: "text_delta", delta: "Done." });
+		now = 12_500;
+		recorder.onToolExecutionStart();
+		now = 13_000;
+		recorder.onMessageEnd(step2Msg, []);
+
+		const step2Recorded = recorder.onTurnEnd(step2Msg);
+		expect(step2Recorded).toMatchObject({
+			version: 1,
+			timestamp: 12_000,
+			firstContentAt: 12_400,
+			firstTextAt: 12_400,
+			lastContentAt: 12_400,
+			completedAt: 13_000,
+			toolExecutionMs: 500,
+			timeSinceUserMs: 3_000,
+			outputTokens: 90,
+			model: "alpha-pro",
+			thinkingLevel: "medium",
+			stopReason: "stop",
+		});
+
+		recorder.reset();
+		expect(recorder.onTurnEnd(step2Msg)).toBeUndefined();
+	});
+
+	it("classifies intermediate Response Metrics nodes across live entries and historical pi-stamp payloads", () => {
+		expect(
+			classifyIntermediateMetricsNode({
+				entry: {
+					type: "custom",
+					customType: METRICS_ENTRY_TYPE,
+					data: {
+						version: 1,
+						timestamp: 1_000,
+						firstContentAt: 1_400,
+						completedAt: 2_400,
+						streamDeltaCount: 20,
+						outputTokens: 120,
+						stopReason: "toolUse",
+					},
+				},
+			}),
+		).toBe("displayable");
+
+		/* Короткая вспышка (< 250ms decodeMs) подавляется даже при streamDeltaCount > 2 */
+		expect(
+			classifyIntermediateMetricsNode({
+				entry: {
+					type: "custom",
+					customType: METRICS_ENTRY_TYPE,
+					data: {
+						version: 1,
+						timestamp: 1_000,
+						firstContentAt: 1_900,
+						completedAt: 2_000,
+						streamDeltaCount: 5,
+						outputTokens: 80,
+						stopReason: "toolUse",
+					},
+				},
+			}),
+		).toBe("suppressed");
+
+		/* Исторический pi-stamp хранит stopReason во вложенном metadata */
+		expect(
+			classifyIntermediateMetricsNode({
+				entry: {
+					type: "custom",
+					customType: LEGACY_STAMP_ENTRY_TYPE,
+					data: {
+						role: "assistant",
+						timestamp: 5_000,
+						firstContentAt: 5_500,
+						completedAt: 7_500,
+						outputTokens: 150,
+						metadata: { stopReason: "toolUse" },
+					},
+				},
+			}),
+		).toBe("displayable");
+
+		expect(
+			classifyIntermediateMetricsNode({
+				entry: {
+					type: "custom",
+					customType: METRICS_ENTRY_TYPE,
+					data: {
+						version: 1,
+						timestamp: 1_000,
+						firstContentAt: 1_200,
+						completedAt: 2_200,
+						outputTokens: 90,
+						stopReason: "stop",
+					},
+				},
+			}),
+		).toBeUndefined();
+	});
+
+	it("keeps header context-window usage and Context Inspector snapshot totals identical across zero, missing, and reported usage", () => {
+		const branch = [
+			{ type: "message", message: { role: "user", content: "Explain context accounting" } },
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [
+						{ type: "thinking", thinking: "Inspecting system prompt and branch" },
+						{ type: "text", text: "Here is the breakdown." },
+					],
+				},
+			},
+		];
+		const fakePi = { getAllTools: () => [{ name: "read" }, { name: "edit" }] } as Pick<
+			ExtensionAPI,
+			"getAllTools"
+		> as ExtensionAPI;
+
+		const makeCtx = (tokens: number | undefined): ExtensionContext =>
+			({
+				cwd: "/tmp/workspace",
+				model: { id: "blue-model", name: "Blue Model", contextWindow: 100_000 },
+				getSystemPrompt: () => "System instructions with <skill name=\"a\"> and <skill name=\"b\">",
+				getContextUsage: () =>
+					tokens === undefined
+						? undefined
+						: { tokens, contextWindow: 100_000, percent: (tokens / 100_000) * 100 },
+				sessionManager: {
+					getBranch: () => branch,
+					getEntries: () => branch,
+					getSessionId: () => "sess-42",
+					getSessionName: () => "Review Session",
+				},
+			}) as Pick<
+				ExtensionContext,
+				"cwd" | "model" | "getSystemPrompt" | "getContextUsage" | "sessionManager"
+			> as ExtensionContext;
+
+		/* До первого хода хост может вернуть usage.tokens === 0: шапка и инспектор оба считают системный промпт + ветку */
+		const zeroCtx = makeCtx(0);
+		const zeroHeader = measureContextWindowUsage(zeroCtx);
+		const zeroSnap = buildContextWindowSnapshot(fakePi, zeroCtx, branch);
+		expect(zeroHeader.usedTokens).toBeGreaterThan(0);
+		expect(zeroHeader.usedTokens).toBe(zeroSnap.totalTokens);
+		expect(zeroHeader.percent).toBeCloseTo(zeroSnap.percent, 6);
+		expect(zeroSnap.skillCount).toBe(2);
+		expect(zeroSnap.toolCount).toBe(2);
+
+		/* При отсутствии usage и при точном usage.tokens > 0 оба представления также полностью совпадают */
+		const missingCtx = makeCtx(undefined);
+		expect(measureContextWindowUsage(missingCtx).usedTokens).toBe(
+			buildContextWindowSnapshot(fakePi, missingCtx, branch).totalTokens,
+		);
+
+		const reportedCtx = makeCtx(12_345);
+		const reportedHeader = measureContextWindowUsage(reportedCtx);
+		const reportedSnap = buildContextWindowSnapshot(fakePi, reportedCtx, branch);
+		expect(reportedHeader.usedTokens).toBe(12_345);
+		expect(reportedSnap.totalTokens).toBe(12_345);
+		expect(
+			reportedSnap.systemTokens +
+				reportedSnap.messageTokens +
+				reportedSnap.reasoningAndOverheadTokens,
+		).toBe(12_345);
 	});
 });

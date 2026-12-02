@@ -46,24 +46,9 @@
 		"complexity": 24,
 		"maxLinesPerFunction": 612
 	},
-	"src/features/context-inspector/index.ts": {
-		"maxLines": 1001,
-		"complexity": 45,
-		"maxDepth": 5,
-		"maxLinesPerFunction": 336,
-		"maxDoubleCasts": 1
-	},
-	"src/features/context-inspector/metrics-row.ts": {
-		"complexity": 44,
-		"maxLinesPerFunction": 126
-	},
 	"src/features/context-inspector/supersede-legacy.ts": {
 		"complexity": 21,
 		"maxDoubleCasts": 2
-	},
-	"src/features/context-inspector/telemetry.ts": {
-		"complexity": 50,
-		"maxLinesPerFunction": 137
 	},
 	"src/features/outline-rail/index.ts": {
 		"complexity": 24

@@ -1,4 +1,9 @@
-import { InteractiveMode, type Theme } from "@earendil-works/pi-coding-agent";
+import {
+	InteractiveMode,
+	type EntryRenderer,
+	type ExtensionAPI,
+	type Theme,
+} from "@earendil-works/pi-coding-agent";
 import {
 	truncateToWidth,
 	visibleWidth,
@@ -6,7 +11,13 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { fgRgb, getActiveGlobalTheme, getThemeSurfacePalette, isLightTheme, themeFgRgb } from "../../shared/ansi.ts";
+import {
+	fgRgb,
+	getActiveGlobalTheme,
+	getThemeSurfacePalette,
+	isLightTheme,
+	themeFgRgb,
+} from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { markSelfMarginedComponent } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
@@ -15,6 +26,7 @@ import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-con
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
+import { markOwnedEntryRenderer } from "./supersede-legacy.ts";
 import {
 	computeStepMetrics,
 	formatCompletionTimestamp,
@@ -24,17 +36,99 @@ import {
 	isValidMs,
 	LEGACY_STAMP_ENTRY_TYPE,
 	METRICS_ENTRY_TYPE,
+	normalizeLegacyPiStamp,
+	normalizeResponseMetricsEntry,
+	resolveTurnTtft,
+	type ComputedStepMetrics,
 	type ResponseMetricsData,
 } from "./telemetry.ts";
 
 const EMPTY_LINES: string[] = [];
 
+export type IntermediateMetricsNodeKind = "displayable" | "suppressed";
+
+interface MetricsRowRenderCache {
+	readonly width: number;
+	readonly theme: Theme;
+	readonly light: boolean;
+	readonly hovered: boolean;
+	readonly isFullscreen: boolean;
+	readonly configVersion: number;
+	readonly lines: string[];
+	readonly leftHitStart: number;
+	readonly leftHitEnd: number;
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function hasRawToolUseStopReason(raw: unknown): boolean {
+	if (!isObjectRecord(raw)) return false;
+	if (raw.stopReason === "toolUse") return true;
+	return isObjectRecord(raw.metadata) && raw.metadata.stopReason === "toolUse";
+}
+
+function extractNormalizedMetricsData(entry: Record<string, unknown>): ResponseMetricsData | undefined {
+	if (entry.customType === METRICS_ENTRY_TYPE) {
+		return normalizeResponseMetricsEntry(entry.data);
+	}
+	if (entry.customType === LEGACY_STAMP_ENTRY_TYPE) {
+		const normalized = normalizeLegacyPiStamp(entry.data);
+		return normalized && !("userTimestamp" in normalized) ? normalized : undefined;
+	}
+	return undefined;
+}
+
+/**
+ * Классифицирует узел ленты сообщений как промежуточную (`toolUse`) строку `Response Metrics`:
+ * `"displayable"` — имеет реальное окно стриминга и может подниматься под свёрнутую группу тулов;
+ * `"suppressed"` — буферизованный или пустой промежуточный шаг, не разрывающий группу;
+ * `undefined` — финальный ответ `Turn` или узел другого типа.
+ */
+export function classifyIntermediateMetricsNode(
+	node: unknown,
+): IntermediateMetricsNodeKind | undefined {
+	if (!isObjectRecord(node) || !isObjectRecord(node.entry)) return undefined;
+	const entry = node.entry;
+	if (entry.type !== "custom") return undefined;
+	if (entry.customType !== METRICS_ENTRY_TYPE && entry.customType !== LEGACY_STAMP_ENTRY_TYPE) {
+		return undefined;
+	}
+	const normalized = extractNormalizedMetricsData(entry);
+	if (!normalized) {
+		return hasRawToolUseStopReason(entry.data) ? "suppressed" : undefined;
+	}
+	if (normalized.stopReason !== "toolUse") {
+		return undefined;
+	}
+	return isDisplayableToolStepMetrics(normalized) ? "displayable" : "suppressed";
+}
+
+function hookCustomEntryPrototypeCollapse(proto: object): void {
+	hookMethod(
+		proto,
+		"render",
+		"contextInspector.collapseEmptyMetricsRow",
+		(comp, renderArgs, origRender) => {
+			const inner = (comp as { readonly customComponent?: unknown }).customComponent;
+			if (inner instanceof ResponseMetricsRowComponent) {
+				const width = typeof renderArgs[0] === "number" ? renderArgs[0] : 0;
+				if (inner.render(width).length === 0) {
+					return EMPTY_LINES;
+				}
+			}
+			return origRender.apply(comp, renderArgs);
+		},
+	);
+}
+
 /**
  * Скрывает ведущий `Spacer(1)` у `CustomEntryComponent`, когда вложенная строка
  * `ResponseMetricsRowComponent` возвращает пустой массив (например при `responseMetrics: false`),
- * сохраняя узел в `chatContainer` для мгновенного восстановления через `/metrics on`.
+ * сохраняя узел в `chatContainer` для мгновенного реактивного восстановления по версии конфига.
  */
-export function installEmptyMetricsCustomEntryCollapse(): void {
+function installEmptyMetricsCustomEntryCollapse(): void {
 	const modeProto = (InteractiveMode as { prototype?: object } | undefined)?.prototype;
 	if (!modeProto) return;
 
@@ -54,25 +148,10 @@ export function installEmptyMetricsCustomEntryCollapse(): void {
 			if (!Array.isArray(children)) return result;
 			for (let i = children.length - 1; i >= 0; i -= 1) {
 				const child = children[i];
-				if (!child || typeof child !== "object") continue;
-				if ((child as { readonly entry?: unknown }).entry !== entry) continue;
+				if (!isObjectRecord(child) || child.entry !== entry) continue;
 				const proto = Object.getPrototypeOf(child) as object | null;
 				if (proto) {
-					hookMethod(
-						proto,
-						"render",
-						"contextInspector.collapseEmptyMetricsRow",
-						(comp, renderArgs, origRender) => {
-							const inner = (comp as { readonly customComponent?: unknown }).customComponent;
-							if (inner instanceof ResponseMetricsRowComponent) {
-								const width = typeof renderArgs[0] === "number" ? renderArgs[0] : 0;
-								if (inner.render(width).length === 0) {
-									return EMPTY_LINES;
-								}
-							}
-							return origRender.apply(comp, renderArgs);
-						},
-					);
+					hookCustomEntryPrototypeCollapse(proto);
 				}
 				break;
 			}
@@ -81,30 +160,76 @@ export function installEmptyMetricsCustomEntryCollapse(): void {
 	);
 }
 
-export class ResponseMetricsRowComponent implements Component {
+function styleMetricsLeftSegment(opts: {
+	clippedLeft: string;
+	leadPlain: string;
+	availableLeftWidth: number;
+	hovered: boolean;
+	light: boolean;
+}): string {
+	if (!opts.hovered) {
+		return opts.light
+			? fgRgb(120, 134, 156, opts.clippedLeft)
+			: fgRgb(104, 118, 142, opts.clippedLeft);
+	}
+	const leadClipped = truncateToWidth(opts.leadPlain, opts.availableLeftWidth, "…");
+	const leadW = visibleWidth(leadClipped);
+	const hoverAccent = opts.light
+		? fgRgb(37, 99, 235, leadClipped)
+		: fgRgb(192, 202, 245, leadClipped);
+	if (opts.clippedLeft.length > leadClipped.length && opts.availableLeftWidth > leadW) {
+		const suffixPlain = opts.clippedLeft.slice(leadClipped.length);
+		const suffixStyled = opts.light
+			? fgRgb(100, 116, 139, suffixPlain)
+			: fgRgb(126, 142, 168, suffixPlain);
+		return `${hoverAccent}${suffixStyled}`;
+	}
+	return hoverAccent;
+}
+
+function buildMetricsLeftParts(
+	data: ResponseMetricsData,
+	computed: ComputedStepMetrics,
+	isToolStep: boolean,
+	fallbackTurnTtft: () => number | undefined,
+): { parts: string[]; primaryText: string } {
+	const parts: string[] = [];
+	let primaryText = "";
+
+	if (!isToolStep) {
+		const elapsedMs = isValidMs(data.timeSinceUserMs) ? data.timeSinceUserMs : computed.totalMs;
+		primaryText = t("metrics.workedFor", { duration: formatMetricsDuration(elapsedMs) });
+		parts.push(primaryText);
+	}
+
+	const stepTtft = computed.ttftMs ?? (!isToolStep ? fallbackTurnTtft() : undefined);
+	if (stepTtft !== undefined) {
+		parts.push(t("metrics.ttftPart", { duration: formatMetricsDuration(stepTtft) }));
+	}
+
+	const rate = computed.streamTps ?? computed.effectiveTps;
+	if (rate !== undefined) {
+		parts.push(t("metrics.ratePart", { rate: formatMetricsRate(rate) }));
+	}
+
+	return { parts, primaryText };
+}
+
+class ResponseMetricsRowComponent implements Component {
 	private hovered = false;
 	private leftHitStart = -1;
 	private leftHitEnd = -1;
 	private themeRef: Theme;
 	private turnTtftResolved = false;
 	private cachedTurnTtft: number | undefined;
-	private renderCache?: {
-		width: number;
-		theme: Theme;
-		light: boolean;
-		hovered: boolean;
-		isFullscreen: boolean;
-		configVersion: number;
-		lines: string[];
-		leftHitStart: number;
-		leftHitEnd: number;
-	};
+	private renderCache?: MetricsRowRenderCache;
 
 	constructor(
+		private readonly entryId: string,
 		private readonly data: ResponseMetricsData,
 		themeRef: Theme,
 		private readonly onOpenSessionUsage: () => void,
-		private readonly getTurnTtft: () => number | undefined,
+		private readonly getActiveBranch: () => readonly unknown[] | undefined,
 	) {
 		this.themeRef = themeRef;
 		markSelfMarginedComponent(this);
@@ -119,14 +244,40 @@ export class ResponseMetricsRowComponent implements Component {
 
 	invalidate(): void {
 		this.renderCache = undefined;
+		this.turnTtftResolved = false;
+		this.cachedTurnTtft = undefined;
 	}
 
-	private resolveCachedTurnTtft(): number | undefined {
+	private resolveCachedTurnTtft = (): number | undefined => {
 		if (!this.turnTtftResolved) {
-			this.cachedTurnTtft = this.getTurnTtft();
+			const branch = this.getActiveBranch();
+			if (!branch) return undefined;
+			this.cachedTurnTtft = resolveTurnTtft(branch, this.entryId);
 			this.turnTtftResolved = true;
 		}
 		return this.cachedTurnTtft;
+	};
+
+	private matchesRenderCache(
+		width: number,
+		theme: Theme,
+		light: boolean,
+		isFullscreen: boolean,
+		configVersion: number,
+	): MetricsRowRenderCache | undefined {
+		const prev = this.renderCache;
+		if (
+			prev &&
+			prev.width === width &&
+			prev.theme === theme &&
+			prev.light === light &&
+			prev.hovered === this.hovered &&
+			prev.isFullscreen === isFullscreen &&
+			prev.configVersion === configVersion
+		) {
+			return prev;
+		}
+		return undefined;
 	}
 
 	render(width: number): string[] {
@@ -135,19 +286,11 @@ export class ResponseMetricsRowComponent implements Component {
 		const isFullscreen = Boolean(getActiveHostRuntime()?.isFullscreen);
 		const configVersion = getPiUiConfigVersion();
 
-		const prev = this.renderCache;
-		if (
-			prev &&
-			prev.width === width &&
-			prev.theme === activeTheme &&
-			prev.light === light &&
-			prev.hovered === this.hovered &&
-			prev.isFullscreen === isFullscreen &&
-			prev.configVersion === configVersion
-		) {
-			this.leftHitStart = prev.leftHitStart;
-			this.leftHitEnd = prev.leftHitEnd;
-			return prev.lines;
+		const hit = this.matchesRenderCache(width, activeTheme, light, isFullscreen, configVersion);
+		if (hit) {
+			this.leftHitStart = hit.leftHitStart;
+			this.leftHitEnd = hit.leftHitEnd;
+			return hit.lines;
 		}
 
 		this.leftHitStart = -1;
@@ -168,42 +311,49 @@ export class ResponseMetricsRowComponent implements Component {
 			return lines;
 		};
 
-		if (width < 12) {
-			return commitLines(EMPTY_LINES);
-		}
+		if (width < 12) return commitLines(EMPTY_LINES);
 
 		const config = loadPiUiUserConfig();
 		const isToolStep = this.data.stopReason === "toolUse";
-		if (isToolStep) {
-			if (!config.responseMetrics || !isDisplayableToolStepMetrics(this.data)) {
-				return commitLines(EMPTY_LINES);
-			}
+		if (isToolStep && (!config.responseMetrics || !isDisplayableToolStepMetrics(this.data))) {
+			return commitLines(EMPTY_LINES);
 		}
 
-		const showMetrics = config.responseMetrics;
 		const formattedTime = isToolStep
 			? ""
 			: formatCompletionTimestamp(this.data.completedAt, config.timestamps);
-
-		if (!showMetrics && !formattedTime) {
+		const computed = config.responseMetrics ? computeStepMetrics(this.data) : undefined;
+		if (!computed && !formattedTime) {
 			return commitLines(EMPTY_LINES);
 		}
 
-		const computed = computeStepMetrics(this.data);
-		if (showMetrics && !computed && !formattedTime) {
-			return commitLines(EMPTY_LINES);
-		}
+		return commitLines(
+			this.formatRowLines({
+				width,
+				activeTheme,
+				light,
+				isFullscreen,
+				computed,
+				timeText: formattedTime,
+			}),
+		);
+	}
 
+	private formatRowLines(opts: {
+		width: number;
+		activeTheme: Theme;
+		light: boolean;
+		isFullscreen: boolean;
+		computed: ComputedStepMetrics | undefined;
+		timeText: string;
+	}): string[] {
+		const { width, activeTheme, light, isFullscreen, computed, timeText } = opts;
 		const outerPad = computeOuterCanvasMargin(width);
-		const innerInset = outerPad > 0 ? 2 : 0;
-		const leftStart = outerPad + innerInset;
-		const rightPad = outerPad + innerInset;
+		const leftStart = outerPad + (outerPad > 0 ? 2 : 0);
+		const rightPad = leftStart;
 		const palette = getThemeSurfacePalette(activeTheme);
-
-		const timeText = formattedTime;
 		const timeWidth = visibleWidth(timeText);
 		const timeStyled = timeText ? themeFgRgb(activeTheme, palette.codeMetaFg, timeText) : "";
-
 		const availableLeftWidth = Math.max(
 			0,
 			width - leftStart - rightPad - (timeWidth > 0 ? timeWidth + 2 : 0),
@@ -212,82 +362,45 @@ export class ResponseMetricsRowComponent implements Component {
 		let leftStyled = "";
 		let leftRenderedWidth = 0;
 
-		if (showMetrics && computed && availableLeftWidth > 0) {
-			const parts: string[] = [];
-			let primaryText = "";
-
-			if (!isToolStep) {
-				const elapsedMs = isValidMs(this.data.timeSinceUserMs)
-					? this.data.timeSinceUserMs
-					: computed.totalMs;
-				primaryText = t("metrics.workedFor", { duration: formatMetricsDuration(elapsedMs) });
-				parts.push(primaryText);
+		if (computed && availableLeftWidth > 0) {
+			const isToolStep = this.data.stopReason === "toolUse";
+			const { parts, primaryText } = buildMetricsLeftParts(
+				this.data,
+				computed,
+				isToolStep,
+				this.resolveCachedTurnTtft,
+			);
+			if (parts.length === 0 && !timeText) {
+				return EMPTY_LINES;
 			}
-
-			const stepTtft = computed.ttftMs ?? (!isToolStep ? this.resolveCachedTurnTtft() : undefined);
-			if (stepTtft !== undefined) {
-				parts.push(t("metrics.ttftPart", { duration: formatMetricsDuration(stepTtft) }));
-			}
-
-			const rate = computed.streamTps ?? computed.effectiveTps;
-			if (rate !== undefined) {
-				parts.push(t("metrics.ratePart", { rate: formatMetricsRate(rate) }));
-			}
-
-			if (parts.length === 0 && !formattedTime) {
-				return commitLines(EMPTY_LINES);
-			}
-
-			const fullLeftPlain = parts.join(" · ");
-			const clippedLeft = truncateToWidth(fullLeftPlain, availableLeftWidth, "…");
+			const clippedLeft = truncateToWidth(parts.join(" · "), availableLeftWidth, "…");
 			leftRenderedWidth = visibleWidth(clippedLeft);
-
 			if (leftRenderedWidth > 0) {
-				if (this.hovered) {
-					const leadPlain = primaryText || parts[0] || clippedLeft;
-					const leadClipped = truncateToWidth(leadPlain, availableLeftWidth, "…");
-					const leadW = visibleWidth(leadClipped);
-					const hoverAccent = light
-						? fgRgb(37, 99, 235, leadClipped)
-						: fgRgb(192, 202, 245, leadClipped);
-					if (clippedLeft.length > leadClipped.length && availableLeftWidth > leadW) {
-						const suffixPlain = clippedLeft.slice(leadClipped.length);
-						const suffixStyled = light
-							? fgRgb(100, 116, 139, suffixPlain)
-							: fgRgb(126, 142, 168, suffixPlain);
-						leftStyled = `${hoverAccent}${suffixStyled}`;
-					} else {
-						leftStyled = hoverAccent;
-					}
-				} else {
-					leftStyled = light
-						? fgRgb(120, 134, 156, clippedLeft)
-						: fgRgb(104, 118, 142, clippedLeft);
-				}
-
+				leftStyled = styleMetricsLeftSegment({
+					clippedLeft,
+					leadPlain: primaryText || parts[0] || clippedLeft,
+					availableLeftWidth,
+					hovered: this.hovered,
+					light,
+				});
 				this.leftHitStart = leftStart;
-				this.leftHitEnd = leftStart + Math.max(0, leftRenderedWidth - 1);
+				this.leftHitEnd = leftStart + leftRenderedWidth - 1;
 			}
 		}
 
 		const gapWidth = Math.max(0, width - leftStart - leftRenderedWidth - timeWidth - rightPad);
 		const row = `${" ".repeat(leftStart)}${leftStyled}${" ".repeat(gapWidth)}${timeStyled}${" ".repeat(rightPad)}`;
-		const finalPad = Math.max(0, width - visibleWidth(row));
-		const padded = `${row}${" ".repeat(finalPad)}`;
-		return commitLines([isFullscreen ? markSelectionChrome(padded) : padded]);
+		const padded = `${row}${" ".repeat(Math.max(0, width - visibleWidth(row)))}`;
+		return [isFullscreen ? markSelectionChrome(padded) : padded];
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		if (!loadPiUiUserConfig().responseMetrics) {
-			return undefined;
-		}
+		if (!loadPiUiUserConfig().responseMetrics) return undefined;
 		if (this.data.stopReason === "toolUse" && !isDisplayableToolStepMetrics(this.data)) {
 			return undefined;
 		}
-
-		const onRow = event.y === 0;
 		const inHitRange =
-			onRow &&
+			event.y === 0 &&
 			this.leftHitStart >= 0 &&
 			event.x >= this.leftHitStart &&
 			event.x <= this.leftHitEnd;
@@ -309,15 +422,67 @@ export class ResponseMetricsRowComponent implements Component {
 		}
 
 		if (event.button === "left" && inHitRange) {
-			if (event.type === "press") {
-				return { handled: true, render: false };
-			}
+			if (event.type === "press") return { handled: true, render: false };
 			if (event.type === "click") {
 				this.onOpenSessionUsage();
 				return { handled: true, render: true };
 			}
 		}
-
 		return undefined;
 	}
+}
+
+export function registerResponseMetricsRenderers(
+	pi: ExtensionAPI,
+	options: {
+		readonly onOpenSessionUsage: () => void;
+		readonly getActiveBranch: () => readonly unknown[] | undefined;
+	},
+): void {
+	installEmptyMetricsCustomEntryCollapse();
+	const metricsRowCache = new WeakMap<object, ResponseMetricsRowComponent>();
+
+	const mountOrReuseRow = (
+		entry: { readonly id: string },
+		data: ResponseMetricsData,
+		theme: Theme,
+	): ResponseMetricsRowComponent | undefined => {
+		if (data.stopReason === "toolUse" && !isDisplayableToolStepMetrics(data)) {
+			return undefined;
+		}
+		const existing = metricsRowCache.get(entry);
+		if (existing) {
+			existing.setTheme(theme);
+			return existing;
+		}
+		const created = new ResponseMetricsRowComponent(
+			entry.id,
+			data,
+			theme,
+			options.onOpenSessionUsage,
+			options.getActiveBranch,
+		);
+		metricsRowCache.set(entry, created);
+		return created;
+	};
+
+	const metricsRenderer: EntryRenderer<ResponseMetricsData> = markOwnedEntryRenderer(
+		(entry, _options, theme) => {
+			const data = normalizeResponseMetricsEntry(entry.data);
+			return data ? mountOrReuseRow(entry, data, theme) : undefined;
+		},
+	);
+
+	const legacyStampRenderer: EntryRenderer<unknown> = markOwnedEntryRenderer(
+		(entry, _options, theme) => {
+			const normalized = normalizeLegacyPiStamp(entry.data);
+			if (!normalized || "userTimestamp" in normalized) {
+				return undefined;
+			}
+			return mountOrReuseRow(entry, normalized, theme);
+		},
+	);
+
+	pi.registerEntryRenderer(METRICS_ENTRY_TYPE, metricsRenderer);
+	pi.registerEntryRenderer(LEGACY_STAMP_ENTRY_TYPE, legacyStampRenderer);
 }

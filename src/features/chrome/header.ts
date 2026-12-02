@@ -1,5 +1,4 @@
 import { execFile, execFileSync } from "node:child_process";
-import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	truncateToWidth,
@@ -16,6 +15,10 @@ import {
 	type HitBox,
 	type RgbTuple,
 } from "../../shared/ansi.ts";
+import {
+	formatTildeWorkspacePath,
+	measureContextWindowUsage,
+} from "../../shared/context-window.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
@@ -129,50 +132,7 @@ function readCachedGitBranch(cwd: string): string | null {
 	return existing.branch;
 }
 
-export function formatTildeWorkspacePath(cwd: string): string {
-	const home = homedir();
-	if (home && (cwd === home || cwd.startsWith(`${home}/`) || cwd.startsWith(`${home}\\`))) {
-		const rest = cwd.slice(home.length);
-		return rest ? `~${rest}` : "~";
-	}
-	return cwd;
-}
-
-function computeHeaderContextUsage(ctx: ExtensionContext): {
-	readonly usedTokens: number;
-	readonly contextWindow: number;
-	readonly percent: number;
-} {
-	const usage = ctx.getContextUsage?.();
-	const contextWindow = Math.max(1, usage?.contextWindow ?? ctx.model?.contextWindow ?? 200_000);
-	if (typeof usage?.tokens === "number" && Number.isFinite(usage.tokens)) {
-		const usedTokens = Math.max(0, Math.round(usage.tokens));
-		const percent =
-			typeof usage.percent === "number" && Number.isFinite(usage.percent)
-				? Math.max(0, Math.min(100, usage.percent))
-				: Math.min(100, (usedTokens / contextWindow) * 100);
-		return { usedTokens, contextWindow, percent };
-	}
-
-	let chars = (ctx.getSystemPrompt?.() ?? "").length;
-	const entries = ctx.sessionManager?.getBranch?.() ?? ctx.sessionManager?.getEntries?.() ?? [];
-	for (const entry of entries as Array<{ type?: string; message?: { content?: unknown } }>) {
-		if (entry?.type !== "message" || !entry.message) continue;
-		const content = entry.message.content;
-		if (typeof content === "string") {
-			chars += content.length;
-		} else if (Array.isArray(content)) {
-			for (const part of content as Array<{ type?: string; text?: string; thinking?: string }>) {
-				if (part?.type === "text") chars += (part.text ?? "").length;
-				else if (part?.type === "thinking") chars += (part.thinking ?? "").length;
-				else chars += JSON.stringify(part ?? "").length;
-			}
-		}
-	}
-	const usedTokens = Math.round(chars / 3.8);
-	const percent = Math.min(100, (usedTokens / contextWindow) * 100);
-	return { usedTokens, contextWindow, percent };
-}
+export { formatTildeWorkspacePath };
 
 export function renderHeaderContextHoverBar(
 	percent: number,
@@ -254,11 +214,11 @@ class SessionHeaderView implements Component {
 			if (this.usageCache && this.usageCache.key === usageKey) {
 				return { usageKey, ...this.usageCache.value };
 			}
-			const computed = computeHeaderContextUsage(this.ctx);
+			const computed = measureContextWindowUsage(this.ctx);
 			this.usageCache = { key: usageKey, value: computed };
 			return { usageKey, ...computed };
 		}
-		const computed = computeHeaderContextUsage(this.ctx);
+		const computed = measureContextWindowUsage(this.ctx);
 		return {
 			usageKey: `${computed.usedTokens}:${computed.contextWindow}`,
 			...computed,
