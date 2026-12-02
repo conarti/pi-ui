@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -832,5 +833,142 @@ describe("Subagent background execution integration — run_in_background, live 
 			4_000,
 		);
 		expect(existsSync(sigFiles[5]!)).toBe(true);
+	});
+
+	it("launches single tasks detached by default when Agent Profile declares background: true, and overrides to synchronous when run_in_background: false is explicit", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-profile-default-"));
+		tempDirs.push(dir);
+		const agentsDir = join(dir, ".pi", "agents");
+		mkdirSync(agentsDir, { recursive: true });
+		writeFileSync(
+			join(agentsDir, "deep-reviewer.md"),
+			[
+				"---",
+				"name: deep-reviewer",
+				"description: Deep code reviewer that defaults to background.",
+				"model: neon",
+				"thinking: high",
+				"background: true",
+				"---",
+				"Review changes thoroughly.",
+			].join("\n"),
+			"utf8",
+		);
+
+		const scriptPath = createBackgroundChildScript(dir);
+		const finishGate1 = join(dir, "finish-1.flag");
+		const startedFile1 = join(dir, "started-1.json");
+		const finishGate2 = join(dir, "finish-2.flag");
+		let spawnCount = 0;
+
+		setSubagentProcessLauncher({
+			spawn(request: SubagentSpawnRequest) {
+				spawnCount += 1;
+				if (spawnCount === 1) {
+					return spawn(process.execPath, [scriptPath, ...request.args], {
+						cwd: request.cwd,
+						env: {
+							...request.env,
+							BG_CHILD_MODE: "gated",
+							BG_CHILD_SLOT: "1",
+							BG_FINISH_GATE_FILE: finishGate1,
+							BG_STARTED_FILE: startedFile1,
+						},
+						stdio: ["ignore", "pipe", "pipe"],
+					});
+				}
+				writeFileSync(finishGate2, "done", "utf8");
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						BG_CHILD_MODE: "gated",
+						BG_CHILD_SLOT: "2",
+						BG_FINISH_GATE_FILE: finishGate2,
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: dir,
+			projectTrusted: true,
+			models: TEST_MODELS,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Review architecture changes",
+						agent: "deep-reviewer",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Detached review started; ending Turn cleanly.")]),
+				fauxAssistantMessage([fauxText("Received detached review findings.")]),
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Quick targeted check",
+						agent: "deep-reviewer",
+						run_in_background: false,
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Completed synchronous override check.")]),
+			],
+		});
+		disposables.push(harness);
+
+		const turn1Promise = harness.prompt("review the branch");
+		await waitForCondition(() => existsSync(startedFile1), 4_000);
+		try {
+			await waitForCondition(() => !harness.session.isStreaming, 800);
+		} finally {
+			if (harness.session.isStreaming) {
+				writeFileSync(finishGate1, "abort-red", "utf8");
+			}
+		}
+		await turn1Promise;
+
+		const firstResult = harness.session.messages.find((m) => m.role === "toolResult");
+		const firstDetails = firstResult?.details as
+			| { runId?: string; status?: string; background?: boolean; outputPath?: string }
+			| undefined;
+		expect(firstDetails?.status).toBe("running");
+		expect(firstDetails?.background).toBe(true);
+		expect(typeof firstDetails?.runId).toBe("string");
+		expect(typeof firstDetails?.outputPath).toBe("string");
+
+		await waitForCondition(() => {
+			harness.flushFrame(true);
+			const txt = harness.screen().text();
+			return txt.includes("[Background]") && txt.includes("[Stop]");
+		}, 4_000);
+
+		const callsBeforeWakeup = harness.calls.length;
+		writeFileSync(finishGate1, "done", "utf8");
+		await waitForCondition(
+			() =>
+				harness.calls.length === callsBeforeWakeup + 1 &&
+				!harness.session.isStreaming &&
+				harness.session.messages.some(
+					(m) =>
+						m.role === "assistant" &&
+						contentText(m.content).includes("Received detached review findings."),
+				),
+			5_000,
+		);
+
+		const callsBeforeSync = harness.calls.length;
+		await harness.prompt("run quick check synchronously");
+		expect(harness.calls.length).toBe(callsBeforeSync + 2);
+
+		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
+		const syncResult = toolResults.at(-1);
+		const syncDetails = syncResult?.details as
+			| { runId?: string; status?: string; background?: boolean; outputPath?: string }
+			| undefined;
+		expect(syncDetails?.status).toBe("completed");
+		expect(syncDetails?.background).toBeUndefined();
+		expect(syncDetails?.runId).toBeUndefined();
+		expect(syncDetails?.outputPath).toBeUndefined();
+		expect(contentText(syncResult!.content)).toContain("Background finding for slot 2");
 	});
 });

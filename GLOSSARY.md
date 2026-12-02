@@ -105,10 +105,10 @@ _Avoid_: Plugin blocklist, extension conflict hack, last-writer-wins
 ### Delegation
 
 **Subagent**:
-An isolated child agent run delegated by the main session with a clean context window, an optional `Agent Profile`, and its own resolved model, thinking level, and permitted tool set, returning a condensed result synchronously to the calling `Turn` or asynchronously to the parent session when launched in the background.
+An isolated child agent run delegated by the main session with a clean context window, an optional `Agent Profile`, and its own resolved model, thinking level, and permitted tool set, returning a condensed result synchronously to the calling `Turn` or asynchronously to the parent session when launched in the background or automatically detached after exceeding the configured foreground wait threshold.
 _Avoid_: Worker thread, side chat, swarm member, background daemon
 
 **Agent Profile**:
-A named role definition specifying a `Subagent`'s purpose, behavioral instructions, default model and thinking preferences, and allowed tools.
+A named role definition specifying a `Subagent`'s purpose, behavioral instructions, default launch posture (synchronous foreground or detached background), default model and thinking preferences, and allowed tools.
 _Avoid_: Persona, custom mode, prompt template, agent plugin
 

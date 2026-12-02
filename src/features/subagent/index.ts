@@ -6,33 +6,17 @@ import {
 	normalizeSubagentToolInput,
 	type NormalizedSubagentToolInput,
 	type SubagentDetails,
-	type SubagentTaskInput,
 } from "./batch.ts";
 import {
 	cancelBackgroundRunByModel,
-	createInitialBatchBackgroundDetails,
-	failBackgroundRunUnexpectedly,
-	formatBackgroundLaunchText,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
-	launchBackgroundRunInRegistry,
 	resetBackgroundRunsForSessionBoundary,
-	settleBackgroundRunNaturally,
 	SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
 	syncBackgroundRegistrySession,
-	updateBackgroundRunProgress,
 	type SubagentWakeupSender,
 } from "./background.ts";
-import {
-	createInitialTaskRunDetails,
-	createPendingBatchItem,
-	runSubagentBatch,
-	type BatchTaskEntry,
-} from "./batch-runner.ts";
-import {
-	getCapturedCapabilityExtensionSpecs,
-	installSubagentCapabilityCapture,
-} from "./capability-capture.ts";
+import { installSubagentCapabilityCapture } from "./capability-capture.ts";
 import {
 	createSubagentCallComponent,
 	createSubagentNotificationComponent,
@@ -42,16 +26,11 @@ import {
 import {
 	formatAvailableSubagentsSectionBody,
 	isSubagentChildProcess,
-	resolveSubagentModelAndThinking,
-	resolveSubagentProfile,
 	type SubagentModelCandidate,
-	type SubagentProfile,
 } from "./core.ts";
+import { executeLaunchSubagent, type SubagentPrepareEnv } from "./launch.ts";
 import {
-	createSubagentOutputSink,
 	discoverSubagentProfiles,
-	resolveSubagentWorkingDir,
-	runSingleSubagent,
 	setSubagentDiscoveryRoots,
 	setSubagentProcessLauncher,
 	type SubagentSpawnRequest,
@@ -109,7 +88,7 @@ const subagentParameters = Type.Object({
 	run_in_background: Type.Optional(
 		Type.Boolean({
 			description:
-				'Set true to launch the Subagent (or tasks[] batch) detached in the background (max 4 concurrent background runs) and return immediately with { runId, status: "running", outputPath }. Completion wakes the session automatically—never poll status in a loop.',
+				'Set true to launch the Subagent (or tasks[] batch) detached in the background (max 4 concurrent background runs) and return immediately with { runId, status: "running", outputPath }; end the current Turn when no foreground work remains to await the automatic followUp wakeup (recommended for carbon/opus high..xhigh reasoning and multi-agent review batches). Profiles marked [background] (and tasks[] batches containing one) default to detached execution; set false to force synchronous execution. Never poll status in a loop.',
 		}),
 	),
 	action: Type.Optional(
@@ -134,82 +113,6 @@ const subagentParameters = Type.Object({
 	),
 });
 
-interface SubagentPrepareEnv {
-	readonly sessionCwd: string;
-	readonly profiles: readonly SubagentProfile[];
-	readonly availableModels: readonly SubagentModelCandidate[];
-	readonly parentModel: SubagentModelCandidate | undefined;
-	readonly parentThinking: string | undefined;
-	readonly sessionPlanMode: boolean;
-}
-
-function tryPrepareSubagentTask(
-	spec: SubagentTaskInput,
-	env: SubagentPrepareEnv,
-): BatchTaskEntry {
-	const profileRes = resolveSubagentProfile(spec.agent, env.profiles);
-	if (!profileRes.ok) {
-		return {
-			ok: false,
-			spec,
-			sessionCwd: env.sessionCwd,
-			planMode: env.sessionPlanMode,
-			error: profileRes.error,
-		};
-	}
-
-	const cwdRes = resolveSubagentWorkingDir(env.sessionCwd, spec.cwd);
-	if (!cwdRes.ok) {
-		return {
-			ok: false,
-			spec,
-			sessionCwd: env.sessionCwd,
-			planMode: env.sessionPlanMode,
-			error: cwdRes.error,
-		};
-	}
-
-	const modelRes = resolveSubagentModelAndThinking({
-		callModel: spec.model,
-		callThinking: spec.thinking,
-		profileModel: profileRes.profile?.model,
-		profileThinking: profileRes.profile?.thinking,
-		parentModel: env.parentModel,
-		parentThinking: env.parentThinking,
-		availableModels: env.availableModels,
-	});
-	if (!modelRes.ok) {
-		return {
-			ok: false,
-			spec,
-			sessionCwd: env.sessionCwd,
-			planMode: env.sessionPlanMode,
-			error: modelRes.error,
-		};
-	}
-
-	const planMode = env.sessionPlanMode || profileRes.profile?.permissionMode === "plan";
-	const capabilityExtensions = getCapturedCapabilityExtensionSpecs({
-		disableMcp: profileRes.profile?.disableMcp,
-	});
-
-	return {
-		ok: true,
-		task: {
-			task: spec.task,
-			agent: profileRes.profile?.name,
-			roleLabel: profileRes.roleLabel,
-			profile: profileRes.profile,
-			cwd: cwdRes.cwd,
-			capabilityExtensions,
-			modelSpec: modelRes.modelSpec,
-			modelDisplay: modelRes.modelDisplay,
-			thinking: modelRes.thinking,
-			planMode,
-		},
-	};
-}
-
 function toModelCandidate(model: {
 	readonly provider: string;
 	readonly id: string;
@@ -222,89 +125,6 @@ function toModelCandidate(model: {
 		name: model.name,
 		reasoning: model.reasoning,
 	};
-}
-
-function spawnRegisteredBackgroundRun(
-	initialDetails: SubagentDetails,
-	sendWakeup: SubagentWakeupSender,
-	startExecution: (
-		signal: AbortSignal,
-		onUpdate: (live: SubagentDetails) => void,
-	) => Promise<{ readonly text: string; readonly details: SubagentDetails }>,
-): { readonly text: string; readonly details: SubagentDetails } {
-	let resolveCompletion!: () => void;
-	const completionPromise = new Promise<void>((res) => {
-		resolveCompletion = res;
-	});
-	const controller = new AbortController();
-	const launched = launchBackgroundRunInRegistry({
-		initialDetails,
-		controller,
-		completionPromise,
-		createSink: createSubagentOutputSink,
-		sendWakeup,
-	});
-	if (!launched.ok) {
-		throw new Error(launched.error);
-	}
-	void startExecution(controller.signal, (live) =>
-		updateBackgroundRunProgress(launched.runId, live),
-	)
-		.then(async (res) => {
-			await Promise.resolve();
-			settleBackgroundRunNaturally(launched.runId, res.details, res.text);
-		})
-		.catch((error) => {
-			failBackgroundRunUnexpectedly(launched.runId, error);
-		})
-		.finally(() => {
-			resolveCompletion();
-		});
-	return { text: formatBackgroundLaunchText(launched.details), details: launched.details };
-}
-
-function launchDetachedSubagent(
-	normalized: Extract<NormalizedSubagentToolInput, { readonly ok: true; readonly mode: "single" | "batch" }>,
-	prepareEnv: SubagentPrepareEnv,
-	sendWakeup: SubagentWakeupSender,
-): { readonly text: string; readonly details: SubagentDetails } {
-	if (normalized.mode === "single") {
-		const prepared = tryPrepareSubagentTask(normalized.task, prepareEnv);
-		if (!prepared.ok) {
-			throw new Error(prepared.error);
-		}
-		return spawnRegisteredBackgroundRun(
-			createInitialTaskRunDetails(prepared.task),
-			sendWakeup,
-			(signal, onUpdate) =>
-				runSingleSubagent({
-					...prepared.task,
-					signal,
-					skipOutputSpill: true,
-					onUpdate,
-				}),
-		);
-	}
-
-	const entries = normalized.tasks.map((spec) => tryPrepareSubagentTask(spec, prepareEnv));
-	const preparedTasks = entries.map((entry) => {
-		if (!entry.ok) {
-			throw new Error(entry.error);
-		}
-		return entry.task;
-	});
-	const pendingItems = preparedTasks.map((task, idx) => createPendingBatchItem(task, idx));
-	return spawnRegisteredBackgroundRun(
-		createInitialBatchBackgroundDetails(pendingItems),
-		sendWakeup,
-		(signal, onUpdate) =>
-			runSubagentBatch({
-				tasks: entries,
-				signal,
-				skipOutputSpill: true,
-				onUpdate,
-			}),
-	);
 }
 
 async function executeControlAction(
@@ -335,15 +155,15 @@ function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>
 		name: "subagent",
 		label: t("subagent.label"),
 		description:
-			"Delegate a self-contained task (or a parallel batch of 1..8 independent tasks, max concurrency 4) to isolated Subagents with clean context windows, optional Agent Profiles (e.g. read-only explorer), optional per-call model/thinking overrides, and optional detached run_in_background execution with non-blocking status/cancel/list actions.",
+			"Delegate a self-contained task (or a parallel batch of 1..8 independent tasks, max concurrency 4) to isolated Subagents with clean context windows, optional Agent Profiles (including [background] profiles that default to detached execution unless run_in_background: false), optional per-call model/thinking overrides, and detached run_in_background execution (end the current Turn to await automatic followUp wakeup without holding RPC calls open) with non-blocking status/cancel/list actions.",
 		promptSnippet:
-			"Delegate a self-contained task or parallel tasks[] batch (1..8, max concurrency 4) to isolated Subagents (optional agent profile, model, thinking, cwd, run_in_background, or action: status|cancel|list)",
+			"Delegate a self-contained task or parallel tasks[] batch (1..8, max concurrency 4) to isolated Subagents (optional agent profile, model, thinking, cwd, run_in_background [default true for [background] profiles; end Turn to await followUp wakeup], or action: status|cancel|list)",
 		promptGuidelines: [
 			'Use agent: "explorer" for fast read-only codebase reconnaissance; omit agent for general-purpose execution.',
 			'Override model and thinking per call (for example model: "hydrogen", model: "neon:high", or model: "provider/id") when a subtask benefits from a different model.',
-			"Use tasks[] (1..8 independent tasks, max concurrency 4) to run parallel research or isolated checks in a single call.",
-			'Pass run_in_background: true for long-running Subagents or batches when the parent Turn can continue independent work or avoid holding tool RPC calls open (returns { runId, status: "running", outputPath }, max 4 concurrent background runs).',
-			'Never poll action: "status" or sleep in a loop waiting for a background Subagent—completion wakes the session automatically; use action: "status" | "cancel" | "list" (or read outputPath) only for on-demand inspection or cancellation.',
+			"Use tasks[] (1..8 independent tasks, max concurrency 4) to run parallel research or multi-agent reviews in a single call.",
+			'Prefer run_in_background: true for deep-reasoning Subagents (carbon/opus, high..xhigh thinking) and multi-agent review batches so tool RPC calls never stall (returns { runId, status: "running", outputPath }, max 4 concurrent background runs). Profiles marked [background] (and tasks[] batches containing one) launch detached by default unless run_in_background: false is explicitly passed.',
+			'When waiting on a background Subagent with no parallel foreground work left, launch with run_in_background: true and end the current Turn to await the automatic followUp completion wakeup—never poll action: "status" or sleep in a loop; use action: "status" | "cancel" | "list" (or read outputPath) only for on-demand inspection or cancellation.',
 		],
 		parameters: subagentParameters,
 		exposure: "model-only",
@@ -375,56 +195,13 @@ function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>
 				sessionPlanMode: getSessionWorkflow().mode === "plan",
 			};
 
-			if (normalized.runInBackground) {
-				const launched = launchDetachedSubagent(normalized, prepareEnv, sendWakeup);
-				return {
-					content: [{ type: "text", text: launched.text }],
-					details: launched.details,
-				};
-			}
-
-			const controller = new AbortController();
-			activeRuns.add(controller);
-			const effectiveSignal = signal
-				? AbortSignal.any([signal, controller.signal])
-				: controller.signal;
-
-			const emitProgress = (details: SubagentDetails, previewText?: string) => {
-				onUpdate?.({
-					content: [{ type: "text", text: previewText || t("subagent.running") }],
-					details,
-				});
-			};
-
-			try {
-				const result =
-					normalized.mode === "single"
-						? await (async () => {
-								const prepared = tryPrepareSubagentTask(normalized.task, prepareEnv);
-								if (!prepared.ok) {
-									throw new Error(prepared.error);
-								}
-								return await runSingleSubagent({
-									...prepared.task,
-									signal: effectiveSignal,
-									onUpdate: (details) => emitProgress(details, details.finalOutput),
-								});
-							})()
-						: await runSubagentBatch({
-								tasks: normalized.tasks.map((spec) => tryPrepareSubagentTask(spec, prepareEnv)),
-								signal: effectiveSignal,
-								onUpdate: (details) => emitProgress(details),
-							});
-
-				return {
-					content: [{ type: "text", text: result.text }],
-					details: result.details,
-					usage: result.usage,
-					...(result.isError ? { isError: true } : {}),
-				};
-			} finally {
-				activeRuns.delete(controller);
-			}
+			return await executeLaunchSubagent(normalized, {
+				prepareEnv,
+				activeRuns,
+				signal,
+				onUpdate,
+				sendWakeup,
+			});
 		},
 		renderCall(args, theme, ctx) {
 			return createSubagentCallComponent(args, theme, ctx.state as SubagentCardState);

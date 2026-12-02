@@ -15,6 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { SubagentOutputSink } from "./background.ts";
 import {
+	applyOutputSpill,
 	buildRawSubagentReport,
 	buildSubagentCliArgs,
 	createInitialStreamState,
@@ -46,6 +47,7 @@ export interface SubagentProcessLauncher {
 	readonly killEscalationMs?: number;
 	readonly settleExitGraceMs?: number;
 	readonly pipeCloseGraceMs?: number;
+	readonly autoDetachMs?: number;
 }
 
 export interface SubagentDiscoveryRootsOverride {
@@ -314,12 +316,36 @@ function getActiveLauncher(): SubagentProcessLauncher {
 	);
 }
 
-function writePrivateTempFile(prefix: string, fileName: string, content: string): { dir: string; filePath: string } {
+/**
+ * Returns the optional `autoDetachMs` test override from the active `SubagentProcessLauncher`.
+ */
+export function getSubagentAutoDetachMsOverride(): number | undefined {
+	const override = getActiveLauncher().autoDetachMs;
+	return typeof override === "number" && Number.isFinite(override) && override > 0
+		? override
+		: undefined;
+}
+
+function writePrivateTempFile(
+	prefix: string,
+	fileName: string,
+	content: string,
+): { dir: string; filePath: string } {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	const filePath = join(dir, fileName);
 	writeFileSync(filePath, content, { encoding: "utf8", mode: 0o600 });
 	chmodSync(filePath, 0o600);
 	return { dir, filePath };
+}
+
+/**
+ * Spills a settled foreground `Subagent` report exceeding `MAX_INLINE_OUTPUT_CHARS` to a private temp file.
+ */
+export function spillSubagentReportToTempFile(rawText: string): FormattedSubagentReport {
+	return applyOutputSpill(
+		rawText,
+		(full) => writePrivateTempFile("pi-ui-subagent-out-", "output.md", full).filePath,
+	);
 }
 
 /**
@@ -384,7 +410,7 @@ export interface RunSingleSubagentInput {
 	readonly thinking?: SubagentThinkingLevel;
 	readonly planMode: boolean;
 	readonly signal?: AbortSignal;
-	readonly skipOutputSpill?: boolean;
+	readonly skipOutputSpill?: boolean | (() => boolean);
 	readonly onUpdate?: (details: SubagentRunDetails) => void;
 }
 
@@ -756,16 +782,14 @@ export async function runSingleSubagent(
 			errorMessage,
 			stderr: outcome.stderr,
 		} as const;
-		const report: FormattedSubagentReport = input.skipOutputSpill
-			? (() => {
-					const rawText = buildRawSubagentReport(reportInput);
-					return { text: rawText, totalOutputChars: rawText.length };
-				})()
-			: formatSubagentFinalReport({
-					...reportInput,
-					persistOutput: (full) =>
-						writePrivateTempFile("pi-ui-subagent-out-", "output.md", full).filePath,
-				});
+		const shouldSkipSpill =
+			typeof input.skipOutputSpill === "function"
+				? input.skipOutputSpill()
+				: Boolean(input.skipOutputSpill);
+		const rawText = buildRawSubagentReport(reportInput);
+		const report: FormattedSubagentReport = shouldSkipSpill
+			? { text: rawText, totalOutputChars: rawText.length }
+			: spillSubagentReportToTempFile(rawText);
 
 		const details = buildRunDetails(input, outcome.streamState, {
 			status,

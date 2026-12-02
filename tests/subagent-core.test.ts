@@ -9,6 +9,7 @@ import {
 import {
 	cancelBackgroundRunByModel,
 	failBackgroundRunUnexpectedly,
+	formatBackgroundAutoDetachText,
 	getActiveBackgroundRunIds,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
@@ -28,6 +29,7 @@ import {
 	createInitialStreamState,
 	DEFAULT_MAX_TURNS,
 	formatAvailableSubagentsCatalog,
+	formatAvailableSubagentsSectionBody,
 	formatSubagentFinalReport,
 	isSubagentChildProcess,
 	MAX_INLINE_OUTPUT_CHARS,
@@ -976,6 +978,85 @@ describe("Subagent pure core — Markdown Agent Profile parsing and normalizatio
 		});
 		expect(nonObjectFrontmatter).toBeUndefined();
 	});
+
+	it("parses strict YAML boolean background: true while ignoring false, non-boolean scalars, and untrusted project overrides", () => {
+		const trueProfile = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.pi/agent/agents/deep-reviewer.md",
+			source: "user-pi",
+			content: [
+				"---",
+				"name: deep-reviewer",
+				"description: Deep reasoning code reviewer",
+				"model: carbon",
+				"thinking: high",
+				"background: true",
+				"---",
+				"Review thoroughly.",
+			].join("\n"),
+		});
+		expect(trueProfile).toMatchObject({
+			name: "deep-reviewer",
+			background: true,
+		});
+
+		for (const rawLine of [
+			"background: false",
+			'background: "true"',
+			"background: 'true'",
+			"background: 1",
+			"background: yes_please",
+			"",
+		]) {
+			const parsed = parseSubagentProfileMarkdown({
+				filePath: "/home/dev/.claude/agents/sync-helper.md",
+				source: "user-claude",
+				content: [
+					"---",
+					"name: sync-helper",
+					"description: Synchronous helper",
+					...(rawLine ? [rawLine] : []),
+					"---",
+					"Run synchronously.",
+				].join("\n"),
+			});
+			expect(parsed).toBeDefined();
+			expect(parsed).not.toHaveProperty("background");
+		}
+
+		const precedenceDocs: readonly RawSubagentProfileDocument[] = [
+			{
+				filePath: "/home/dev/.claude/agents/auditor.md",
+				source: "user-claude",
+				content: "---\nname: auditor\ndescription: User claude auditor\nbackground: true\n---\nA",
+			},
+			{
+				filePath: "/home/dev/.pi/agent/agents/auditor.md",
+				source: "user-pi",
+				content: "---\nname: auditor\ndescription: User pi sync override\nbackground: false\n---\nB",
+			},
+			{
+				filePath: "/repo/.claude/agents/auditor.md",
+				source: "project-claude",
+				content: "---\nname: auditor\ndescription: Project claude bg\nbackground: true\n---\nC",
+			},
+		];
+
+		const untrusted = mergeSubagentProfiles(precedenceDocs, { projectTrusted: false });
+		const untrustedAuditor = resolveSubagentProfile("auditor", untrusted);
+		expect(untrustedAuditor.ok).toBe(true);
+		if (untrustedAuditor.ok) {
+			expect(untrustedAuditor.profile?.source).toBe("user-pi");
+			expect(untrustedAuditor.profile?.background).toBeUndefined();
+		}
+
+		const trusted = mergeSubagentProfiles(precedenceDocs, { projectTrusted: true });
+		const trustedAuditor = resolveSubagentProfile("auditor", trusted);
+		expect(trustedAuditor.ok).toBe(true);
+		if (trustedAuditor.ok) {
+			expect(trustedAuditor.profile?.source).toBe("project-claude");
+			expect(trustedAuditor.profile?.background).toBe(true);
+		}
+	});
 });
 
 describe("Subagent pure core — profile precedence, trust gating, resolution, and catalog", () => {
@@ -1133,6 +1214,45 @@ describe("Subagent pure core — profile precedence, trust gating, resolution, a
 		expect(catalog).toContain("general-purpose");
 		expect(catalog).toContain("model");
 		expect(catalog).toContain("thinking");
+	});
+
+	it("renders [background] alongside [plan] in <available_subagents> and documents detached-wait followUp guidance", () => {
+		const profiles = mergeSubagentProfiles(
+			[
+				makeDoc(
+					"user-pi",
+					"deep-reviewer",
+					"Deep code reviewer.",
+					["model: carbon", "thinking: xhigh", "background: true"].join("\n"),
+				),
+				makeDoc(
+					"user-pi",
+					"plan-auditor",
+					"Plan-mode background auditor.",
+					["model: opus", "thinking: high", "permissionMode: plan", "background: true"].join("\n"),
+				),
+				makeDoc(
+					"user-pi",
+					"plan-only",
+					"Synchronous planner.",
+					"permissionMode: plan",
+				),
+			],
+			{ projectTrusted: false },
+		);
+
+		const body = formatAvailableSubagentsSectionBody(profiles);
+		expect(body).toContain("- `deep-reviewer` [background] (model: carbon, thinking: xhigh;");
+		expect(body).toContain("- `plan-auditor` [plan] [background] (model: opus, thinking: high;");
+		expect(body).toContain("- `plan-only` [plan] (model: inherit;");
+		expect(body).toContain("- `explorer` (model: inherit;");
+		expect(body).toContain("followUp");
+		expect(body).toContain("end the current Turn");
+		expect(body).toContain("no parallel foreground work");
+		expect(body).toContain("carbon");
+		expect(body).toContain("opus");
+		expect(body).toContain("xhigh");
+		expect(body).toContain("run_in_background: false");
 	});
 });
 
@@ -1486,7 +1606,25 @@ describe("Subagent pure core — parallel batch validation, aggregation, and mul
 });
 
 describe("Subagent pure core — background input normalization and prompt guidance (#55)", () => {
-	it("normalizes run_in_background and non-blocking status/cancel/list actions while rejecting invalid combinations", () => {
+	it("normalizes three-state run_in_background (true, false, undefined) and non-blocking status/cancel/list actions while rejecting invalid combinations", () => {
+		const omittedSingle = normalizeSubagentToolInput({
+			task: "Audit module boundaries",
+		});
+		expect(omittedSingle).toEqual({
+			ok: true,
+			mode: "single",
+			task: {
+				task: "Audit module boundaries",
+				agent: undefined,
+				model: undefined,
+				thinking: undefined,
+				cwd: undefined,
+			},
+		});
+		if (omittedSingle.ok && omittedSingle.mode === "single") {
+			expect(omittedSingle.runInBackground).toBeUndefined();
+		}
+
 		expect(
 			normalizeSubagentToolInput({
 				task: "Audit module boundaries",
@@ -1495,6 +1633,7 @@ describe("Subagent pure core — background input normalization and prompt guida
 		).toEqual({
 			ok: true,
 			mode: "single",
+			runInBackground: false,
 			task: {
 				task: "Audit module boundaries",
 				agent: undefined,
@@ -1521,6 +1660,30 @@ describe("Subagent pure core — background input normalization and prompt guida
 				thinking: undefined,
 				cwd: undefined,
 			},
+		});
+
+		const omittedBatch = normalizeSubagentToolInput({
+			tasks: [{ task: "Check A" }],
+		});
+		expect(omittedBatch.ok).toBe(true);
+		if (omittedBatch.ok && omittedBatch.mode === "batch") {
+			expect(omittedBatch.runInBackground).toBeUndefined();
+		}
+
+		expect(
+			normalizeSubagentToolInput({
+				action: "run",
+				tasks: [{ task: "Check A" }, { task: "Check B" }],
+				run_in_background: false,
+			}),
+		).toEqual({
+			ok: true,
+			mode: "batch",
+			runInBackground: false,
+			tasks: [
+				{ task: "Check A", agent: undefined, model: undefined, thinking: undefined, cwd: undefined },
+				{ task: "Check B", agent: undefined, model: undefined, thinking: undefined, cwd: undefined },
+			],
 		});
 
 		expect(
@@ -1571,8 +1734,10 @@ describe("Subagent pure core — background input normalization and prompt guida
 			{ action: "status" as const, runId: "bg-1", task: "extra" },
 			{ action: "cancel" as const, runId: "bg-1", tasks: [{ task: "extra" }] },
 			{ action: "list" as const, run_in_background: true },
+			{ action: "list" as const, run_in_background: false },
 			{ action: "status" as const, runId: "bg-1", agent: "explorer" },
 			{ task: "Foreground with runId", runId: "bg-1" },
+			{ task: "Bad boolean", run_in_background: "true" as never },
 		]) {
 			const res = normalizeSubagentToolInput(invalid);
 			expect(res.ok).toBe(false);
@@ -1911,6 +2076,326 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(notifExpandedPlain).toContain("Scan src/features/subagent");
 		expect(notifExpandedPlain).toContain("grep registerTool");
 		expect(notifExpandedPlain).toContain("Ctrl+O or click to collapse");
+
+		resetBackgroundRunsForSessionBoundary();
+	});
+
+	it("admits auto-detached runs via allowOverCap: true past the 4-run cap while enforcing 4/4 on explicit launches and preserving startedAt", () => {
+		resetBackgroundRunsForSessionBoundary();
+		const files = new Map<string, string>();
+		const makeDetails = (task: string): SubagentRunDetails => ({
+			roleLabel: "explorer",
+			task,
+			cwd: "/repo",
+			status: "running",
+			resolvedModel: "gemini-4-hydrogen",
+			planMode: false,
+			steps: [{ id: "s1", toolName: "read", summary: "read README.md", status: "done" }],
+			turns: 1,
+			maxTurns: 200,
+			toolCalls: 1,
+			elapsedMs: 120_000,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "Partial foreground notes",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 24,
+		});
+
+		const register = (
+			task: string,
+			opts?: { readonly allowOverCap?: boolean; readonly startedAt?: number },
+		) =>
+			launchBackgroundRunInRegistry({
+				initialDetails: makeDetails(task),
+				controller: new AbortController(),
+				completionPromise: Promise.resolve(),
+				allowOverCap: opts?.allowOverCap,
+				startedAt: opts?.startedAt,
+				createSink(runId, initialContent) {
+					const outputPath = `/tmp/${runId}.md`;
+					files.set(outputPath, initialContent);
+					return {
+						outputPath,
+						write(content: string) {
+							files.set(outputPath, content);
+						},
+					};
+				},
+				sendWakeup() {},
+			});
+
+		const r1 = register("Explicit 1");
+		const r2 = register("Explicit 2");
+		const r3 = register("Explicit 3");
+		const r4 = register("Explicit 4");
+		expect(r1.ok && r2.ok && r3.ok && r4.ok).toBe(true);
+
+		const explicit5 = register("Explicit 5");
+		expect(explicit5.ok).toBe(false);
+
+		const promotedStartedAt = 1_000_000;
+		const promoted = register("Auto-detached 5", {
+			allowOverCap: true,
+			startedAt: promotedStartedAt,
+		});
+		expect(promoted.ok).toBe(true);
+		if (!promoted.ok) return;
+		expect(getActiveBackgroundRunIds()).toHaveLength(5);
+		expect(files.get(promoted.outputPath)).toContain("read README.md");
+		expect(files.get(promoted.outputPath)).toContain("Partial foreground notes");
+
+		expect(register("Explicit 6").ok).toBe(false);
+
+		const statusAt150s = getBackgroundStatusResult(promoted.runId, promotedStartedAt + 150_000);
+		expect(statusAt150s.ok).toBe(true);
+		if (statusAt150s.ok) {
+			expect(statusAt150s.details.elapsedMs).toBe(150_000);
+			expect(statusAt150s.text).toContain("2m 30s");
+		}
+		const listAt150s = getBackgroundListResult(promotedStartedAt + 150_000).text;
+		expect(listAt150s).toContain("2m 30s");
+
+		resetBackgroundRunsForSessionBoundary();
+	});
+
+	it("formats auto-detach tool_result text for single and batch runs with deadline seconds, handle fields, and anti-polling followUp guidance", () => {
+		const singleText = formatBackgroundAutoDetachText(
+			{
+				roleLabel: "explorer",
+				task: "Audit repo",
+				cwd: "/repo",
+				status: "running",
+				runId: "bg-7",
+				background: true,
+				outputPath: "/tmp/bg-7.md",
+				planMode: false,
+				steps: [],
+				turns: 1,
+				maxTurns: 200,
+				toolCalls: 2,
+				elapsedMs: 120_000,
+				usage: createEmptySubagentUsage(),
+				finalOutput: "",
+				stoppedAtMaxTurns: false,
+				totalOutputChars: 0,
+			},
+			120,
+		);
+		expect(singleText).toContain("explorer Subagent");
+		expect(singleText).toContain("120s");
+		expect(singleText).toContain("runId: bg-7");
+		expect(singleText).toContain("status: running");
+		expect(singleText).toContain("outputPath: /tmp/bg-7.md");
+		expect(singleText).toContain("followUp");
+		expect(singleText.toLowerCase()).toContain('never poll `action: "status"`');
+
+		const batchItem: SubagentBatchItemDetails = {
+			index: 0,
+			roleLabel: "reviewer",
+			task: "Review standards",
+			cwd: "/repo",
+			status: "running",
+			planMode: false,
+			steps: [],
+			turns: 1,
+			maxTurns: 200,
+			toolCalls: 1,
+			elapsedMs: 60_000,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+		const batchDetails: SubagentBatchDetails = {
+			mode: "batch",
+			status: "running",
+			runId: "bg-8",
+			background: true,
+			outputPath: "/tmp/bg-8.md",
+			planMode: false,
+			elapsedMs: 60_000,
+			usage: createEmptySubagentUsage(),
+			tasks: [batchItem, { ...batchItem, index: 1, task: "Review spec" }],
+		};
+		const batchText = formatBackgroundAutoDetachText(batchDetails, 60);
+		expect(batchText).toContain("parallel batch (2 tasks)");
+		expect(batchText).toContain("60s");
+		expect(batchText).toContain("runId: bg-8");
+		expect(batchText).toContain("status: running");
+		expect(batchText).toContain("outputPath: /tmp/bg-8.md");
+	});
+
+	it("promotes foreground single and batch cards in place on auto-detach (including run_in_background: false) and preserves ADR-0008 caching across failure/completion", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const { dark } = await loadPackageThemes();
+
+		const fgSingle: SubagentRunDetails = {
+			roleLabel: "explorer",
+			task: "Deep repository trace",
+			cwd: "/repo",
+			status: "running",
+			resolvedModel: "gemini-4-carbon",
+			resolvedThinking: "high",
+			planMode: false,
+			activeTool: { id: "s1", toolName: "read", summary: "read src/index.ts", status: "running" },
+			steps: [{ id: "s1", toolName: "read", summary: "read src/index.ts", status: "running" }],
+			turns: 1,
+			maxTurns: 200,
+			toolCalls: 1,
+			elapsedMs: 120_000,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+
+		const singleState: SubagentCardState = {};
+		const singleCall = createSubagentCallComponent(
+			{ task: fgSingle.task, agent: "explorer", run_in_background: false },
+			dark,
+			singleState,
+		);
+		const singleFgRes = createSubagentResultComponent(
+			fgSingle,
+			{ expanded: false, isPartial: true },
+			dark,
+			singleState,
+		);
+		const fgPlain = [...singleCall.render(100), ...singleFgRes.render(100)]
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(fgPlain).not.toContain("[Background]");
+		expect(fgPlain).not.toContain("[Stop]");
+		expect(fgPlain).toContain("read src/index.ts");
+
+		const promotedSingle = launchBackgroundRunInRegistry({
+			initialDetails: fgSingle,
+			controller: new AbortController(),
+			completionPromise: Promise.resolve(),
+			allowOverCap: true,
+			createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			sendWakeup() {},
+		});
+		expect(promotedSingle.ok).toBe(true);
+		if (!promotedSingle.ok) return;
+
+		let singleInvalidations = 0;
+		const singleBgRes = createSubagentResultComponent(
+			promotedSingle.details,
+			{ expanded: false, isPartial: false },
+			dark,
+			singleState,
+			{
+				invalidate() {
+					singleInvalidations += 1;
+					singleCall.invalidate();
+					singleBgRes.invalidate();
+				},
+			},
+		);
+		const promotedPlain = [...singleCall.render(100), ...singleBgRes.render(100)]
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(promotedPlain).toContain("[Background]");
+		expect(promotedPlain).toContain("[Stop]");
+
+		updateBackgroundRunProgress(promotedSingle.runId, {
+			...fgSingle,
+			turns: 2,
+			toolCalls: 2,
+			activeTool: { id: "s2", toolName: "grep", summary: "grep autoDetach", status: "running" },
+			steps: [
+				{ id: "s1", toolName: "read", summary: "read src/index.ts", status: "done" },
+				{ id: "s2", toolName: "grep", summary: "grep autoDetach", status: "running" },
+			],
+		});
+		expect(singleInvalidations).toBe(1);
+		expect(
+			singleBgRes
+				.render(100)
+				.map((l) => stripTerminalSequences(l))
+				.join("\n"),
+		).toContain("grep autoDetach");
+
+		failBackgroundRunUnexpectedly(promotedSingle.runId, new Error("child crashed"));
+		expect(singleInvalidations).toBe(2);
+		const callFailFrameA = singleCall.render(100);
+		const resFailFrameA = singleBgRes.render(100);
+		const callFailFrameB = singleCall.render(100);
+		const resFailFrameB = singleBgRes.render(100);
+		expect(callFailFrameA).toBe(callFailFrameB);
+		expect(resFailFrameA).toBe(resFailFrameB);
+		const failPlain = [...callFailFrameA, ...resFailFrameA]
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(failPlain).not.toContain("[Stop]");
+		expect(failPlain).toContain("child crashed");
+
+		const batchTask: SubagentBatchItemDetails = {
+			index: 0,
+			roleLabel: "explorer",
+			task: "Check A",
+			cwd: "/repo",
+			status: "running",
+			planMode: false,
+			steps: [],
+			turns: 1,
+			maxTurns: 200,
+			toolCalls: 0,
+			elapsedMs: 120_000,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+		const fgBatch: SubagentBatchDetails = {
+			mode: "batch",
+			status: "running",
+			planMode: false,
+			elapsedMs: 120_000,
+			usage: createEmptySubagentUsage(),
+			tasks: [batchTask],
+		};
+		const batchState: SubagentCardState = {};
+		const batchCall = createSubagentCallComponent(
+			{ tasks: [{ task: "Check A", agent: "explorer" }], run_in_background: false },
+			dark,
+			batchState,
+		);
+		const batchFgRes = createSubagentResultComponent(
+			fgBatch,
+			{ expanded: false, isPartial: true },
+			dark,
+			batchState,
+		);
+		const batchFgPlain = [...batchCall.render(100), ...batchFgRes.render(100)]
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(batchFgPlain).not.toContain("[Background]");
+		expect(batchFgPlain).not.toContain("[Stop]");
+
+		const promotedBatch = launchBackgroundRunInRegistry({
+			initialDetails: fgBatch,
+			controller: new AbortController(),
+			completionPromise: Promise.resolve(),
+			allowOverCap: true,
+			createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			sendWakeup() {},
+		});
+		expect(promotedBatch.ok).toBe(true);
+		if (!promotedBatch.ok) return;
+
+		const batchBgRes = createSubagentResultComponent(
+			promotedBatch.details,
+			{ expanded: false, isPartial: false },
+			dark,
+			batchState,
+		);
+		const batchPromotedPlain = [...batchCall.render(100), ...batchBgRes.render(100)]
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(batchPromotedPlain).toContain("[Background]");
+		expect(batchPromotedPlain).toContain("[Stop]");
 
 		resetBackgroundRunsForSessionBoundary();
 	});

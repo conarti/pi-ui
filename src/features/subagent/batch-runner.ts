@@ -9,7 +9,11 @@ import {
 	type SubagentTaskInput,
 } from "./batch.ts";
 import { DEFAULT_MAX_TURNS, type SubagentExecutionOutcome, type SubagentRunDetails } from "./core.ts";
-import { runSingleSubagent, type RunSingleSubagentInput } from "./runner.ts";
+import {
+	runSingleSubagent,
+	spillSubagentReportToTempFile,
+	type RunSingleSubagentInput,
+} from "./runner.ts";
 import { createEmptySubagentUsage } from "./stream-reducer.ts";
 
 export type PreparedSubagentTask = Omit<
@@ -30,7 +34,7 @@ export type BatchTaskEntry =
 export interface RunSubagentBatchInput {
 	readonly tasks: readonly BatchTaskEntry[];
 	readonly signal?: AbortSignal;
-	readonly skipOutputSpill?: boolean;
+	readonly skipOutputSpill?: boolean | (() => boolean);
 	readonly onUpdate?: (details: SubagentBatchDetails) => void;
 }
 
@@ -98,6 +102,31 @@ function createFailedBatchItem(
 		stoppedAtMaxTurns: false,
 		totalOutputChars: 0,
 	};
+}
+
+function applyBatchForegroundOutputSpill(
+	items: SubagentBatchItemDetails[],
+	reportTexts: string[],
+	skipOutputSpill: RunSubagentBatchInput["skipOutputSpill"],
+): void {
+	const shouldSkipSpill =
+		typeof skipOutputSpill === "function" ? skipOutputSpill() : Boolean(skipOutputSpill);
+	if (shouldSkipSpill) {
+		return;
+	}
+	for (let i = 0; i < items.length; i += 1) {
+		const raw = reportTexts[i];
+		if (!raw) continue;
+		const spilled = spillSubagentReportToTempFile(raw);
+		reportTexts[i] = spilled.text;
+		if (spilled.persistedOutputPath && items[i]) {
+			items[i] = {
+				...items[i]!,
+				persistedOutputPath: spilled.persistedOutputPath,
+				totalOutputChars: spilled.totalOutputChars,
+			};
+		}
+	}
 }
 
 /**
@@ -180,7 +209,7 @@ export async function runSubagentBatch(
 			const res = await runSingleSubagent({
 				...entry.task,
 				signal: input.signal,
-				skipOutputSpill: input.skipOutputSpill,
+				skipOutputSpill: true,
 				onUpdate: (singleDetails) => {
 					items[idx] = { ...singleDetails, index: idx };
 					emitUpdate();
@@ -198,6 +227,7 @@ export async function runSubagentBatch(
 		input.signal?.removeEventListener("abort", onAbort);
 	}
 
+	applyBatchForegroundOutputSpill(items, reportTexts, input.skipOutputSpill);
 	const details = buildBatchDetails();
 	const text = formatSubagentBatchReport(
 		items.map((item, idx) => ({ item, reportText: reportTexts[idx] ?? "" })),

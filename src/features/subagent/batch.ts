@@ -34,13 +34,13 @@ export type NormalizedSubagentToolInput =
 			readonly ok: true;
 			readonly mode: "single";
 			readonly task: SubagentTaskInput;
-			readonly runInBackground?: true;
+			readonly runInBackground?: boolean;
 	  }
 	| {
 			readonly ok: true;
 			readonly mode: "batch";
 			readonly tasks: readonly SubagentTaskInput[];
-			readonly runInBackground?: true;
+			readonly runInBackground?: boolean;
 	  }
 	| { readonly ok: true; readonly mode: "status"; readonly runId: string }
 	| { readonly ok: true; readonly mode: "cancel"; readonly runId: string }
@@ -135,7 +135,7 @@ function normalizeControlAction(
 function normalizeBatchLaunch(
 	tasksRaw: readonly SubagentTaskInput[],
 	input: SubagentToolInput,
-	runInBackground: boolean,
+	runInBackground: boolean | undefined,
 ): NormalizedSubagentToolInput {
 	if (hasSingleModeFields(input)) {
 		return {
@@ -167,9 +167,12 @@ function normalizeBatchLaunch(
 		}
 		normalized.push(clean);
 	}
-	return runInBackground
-		? { ok: true, mode: "batch", tasks: normalized, runInBackground: true }
-		: { ok: true, mode: "batch", tasks: normalized };
+	return {
+		ok: true,
+		mode: "batch",
+		tasks: normalized,
+		...(runInBackground !== undefined ? { runInBackground } : {}),
+	};
 }
 
 /**
@@ -201,7 +204,7 @@ export function normalizeSubagentToolInput(
 			error: "Parameter `run_in_background` must be a boolean.",
 		};
 	}
-	const runInBackground = input.run_in_background === true;
+	const runInBackground = input.run_in_background;
 	if (input.tasks !== undefined) {
 		return normalizeBatchLaunch(input.tasks, input, runInBackground);
 	}
@@ -219,9 +222,12 @@ export function normalizeSubagentToolInput(
 			error: "Provide either a non-empty `task`, a `tasks` array (1..8 tasks), or a control `action` (`status`, `cancel`, `list`).",
 		};
 	}
-	return runInBackground
-		? { ok: true, mode: "single", task: single, runInBackground: true }
-		: { ok: true, mode: "single", task: single };
+	return {
+		ok: true,
+		mode: "single",
+		task: single,
+		...(runInBackground !== undefined ? { runInBackground } : {}),
+	};
 }
 
 function hasStatusAndUsage(rec: Record<string, unknown>): boolean {

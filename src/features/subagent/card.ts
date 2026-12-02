@@ -437,13 +437,16 @@ export function createSubagentCallComponent(
 ): Component {
 	return createCachedCardComponent(
 		fallbackTheme,
-		() => ({
-			details: resolveEffectiveDetails(state.details),
-			expanded: state.expanded === true,
-			isPartial: state.isPartial === true,
-			isError: state.isError === true,
-			stoppable: false,
-		}),
+		() => {
+			const effective = resolveEffectiveDetails(state.details);
+			return {
+				details: effective,
+				expanded: state.expanded === true,
+				isPartial: state.isPartial === true,
+				isError: state.isError === true || effective?.status === "failed",
+				stoppable: false,
+			};
+		},
 		(width, pal) => ({ lines: buildHeaderLines(args, state, width, pal) }),
 	);
 }
@@ -468,9 +471,11 @@ export function createSubagentResultComponent(
 	const persisted = parsePersistedDetails(rawDetails);
 	const isError = meta?.isError === true;
 	const fallbackText = meta?.fallbackText;
-	state.details = persisted;
+	const initialEffective = resolveEffectiveDetails(persisted);
+	state.details = initialEffective;
 	state.expanded = options.expanded;
 	state.isPartial = options.isPartial;
+	state.isError = isError || initialEffective?.status === "failed";
 
 	syncCardSubscription(state, persisted, meta?.invalidate);
 

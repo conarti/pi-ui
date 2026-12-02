@@ -45,6 +45,7 @@ export interface PiUiUserConfig {
 	readonly midTurnEnter: MidTurnEnterBehavior;
 	readonly promptSuggestions: boolean;
 	readonly aiWorkingStatus: boolean;
+	readonly subagentAutoDetachSec: number;
 	readonly slotOwners: Readonly<Record<string, string>>;
 }
 
@@ -58,6 +59,7 @@ export const DEFAULT_PI_UI_USER_CONFIG: PiUiUserConfig = {
 	midTurnEnter: "queue",
 	promptSuggestions: false,
 	aiWorkingStatus: false,
+	subagentAutoDetachSec: 120,
 	slotOwners: {},
 };
 
@@ -77,6 +79,22 @@ function parseLegacyToolDensityPreset(value: unknown): ToolDensityPreset | undef
 	if (normalized === "diff_focus" || normalized === "difffocus") return "diff-focus";
 	if (normalized === "claude" || normalized === "codex") return "grouped";
 	return parseChoice(normalized, TOOL_DENSITY_PRESETS);
+}
+
+function parseBooleanOrDefault(value: unknown, fallback: boolean): boolean {
+	return typeof value === "boolean" ? value : fallback;
+}
+
+function assignDefined(out: Record<string, unknown>, key: string, value: unknown): void {
+	if (value !== undefined) out[key] = value;
+}
+
+function assignBooleanPatch(out: Record<string, unknown>, key: string, value: unknown): void {
+	if (value !== undefined) out[key] = Boolean(value);
+}
+
+function parseSubagentAutoDetachSec(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
 function parseSlotOwners(value: unknown): Record<string, string> {
@@ -110,40 +128,19 @@ export function parsePiUiUserConfig(raw: unknown): PiUiUserConfig {
 	if (!isJsonObject(raw)) {
 		return { ...DEFAULT_PI_UI_USER_CONFIG, slotOwners: {} };
 	}
+	const d = DEFAULT_PI_UI_USER_CONFIG;
 	return {
-		toolDensity:
-			parseChoice(raw.toolDensity, TOOL_DENSITY_PRESETS) ??
-			DEFAULT_PI_UI_USER_CONFIG.toolDensity,
-		responseMetrics:
-			typeof raw.responseMetrics === "boolean"
-				? raw.responseMetrics
-				: DEFAULT_PI_UI_USER_CONFIG.responseMetrics,
-		timestamps:
-			parseChoice(raw.timestamps, TIMESTAMP_DISPLAY_MODES) ??
-			DEFAULT_PI_UI_USER_CONFIG.timestamps,
-		outlineTimestamps:
-			typeof raw.outlineTimestamps === "boolean"
-				? raw.outlineTimestamps
-				: DEFAULT_PI_UI_USER_CONFIG.outlineTimestamps,
-		copyOnSelect:
-			typeof raw.copyOnSelect === "boolean"
-				? raw.copyOnSelect
-				: DEFAULT_PI_UI_USER_CONFIG.copyOnSelect,
-		showShortcutsBar:
-			typeof raw.showShortcutsBar === "boolean"
-				? raw.showShortcutsBar
-				: DEFAULT_PI_UI_USER_CONFIG.showShortcutsBar,
-		midTurnEnter:
-			parseChoice(raw.midTurnEnter, MID_TURN_ENTER_BEHAVIORS) ??
-			DEFAULT_PI_UI_USER_CONFIG.midTurnEnter,
-		promptSuggestions:
-			typeof raw.promptSuggestions === "boolean"
-				? raw.promptSuggestions
-				: DEFAULT_PI_UI_USER_CONFIG.promptSuggestions,
-		aiWorkingStatus:
-			typeof raw.aiWorkingStatus === "boolean"
-				? raw.aiWorkingStatus
-				: DEFAULT_PI_UI_USER_CONFIG.aiWorkingStatus,
+		toolDensity: parseChoice(raw.toolDensity, TOOL_DENSITY_PRESETS) ?? d.toolDensity,
+		responseMetrics: parseBooleanOrDefault(raw.responseMetrics, d.responseMetrics),
+		timestamps: parseChoice(raw.timestamps, TIMESTAMP_DISPLAY_MODES) ?? d.timestamps,
+		outlineTimestamps: parseBooleanOrDefault(raw.outlineTimestamps, d.outlineTimestamps),
+		copyOnSelect: parseBooleanOrDefault(raw.copyOnSelect, d.copyOnSelect),
+		showShortcutsBar: parseBooleanOrDefault(raw.showShortcutsBar, d.showShortcutsBar),
+		midTurnEnter: parseChoice(raw.midTurnEnter, MID_TURN_ENTER_BEHAVIORS) ?? d.midTurnEnter,
+		promptSuggestions: parseBooleanOrDefault(raw.promptSuggestions, d.promptSuggestions),
+		aiWorkingStatus: parseBooleanOrDefault(raw.aiWorkingStatus, d.aiWorkingStatus),
+		subagentAutoDetachSec:
+			parseSubagentAutoDetachSec(raw.subagentAutoDetachSec) ?? d.subagentAutoDetachSec,
 		slotOwners: parseSlotOwners(raw.slotOwners),
 	};
 }
@@ -224,6 +221,7 @@ function arePiUiConfigsEqual(a: PiUiUserConfig | undefined, b: PiUiUserConfig): 
 		a.midTurnEnter === b.midTurnEnter &&
 		a.promptSuggestions === b.promptSuggestions &&
 		a.aiWorkingStatus === b.aiWorkingStatus &&
+		a.subagentAutoDetachSec === b.subagentAutoDetachSec &&
 		areSlotOwnersEqual(a.slotOwners, b.slotOwners)
 	);
 }
@@ -412,36 +410,24 @@ export function updatePiUiUserConfig(patch: Partial<PiUiUserConfig>): PiUiUserCo
 	}
 
 	const nextPatch: Record<string, unknown> = {};
-	if (patch.toolDensity !== undefined) {
-		const valid = parseChoice(patch.toolDensity, TOOL_DENSITY_PRESETS);
-		if (valid) nextPatch.toolDensity = valid;
-	}
-	if (patch.responseMetrics !== undefined) {
-		nextPatch.responseMetrics = Boolean(patch.responseMetrics);
-	}
-	if (patch.timestamps !== undefined) {
-		const valid = parseChoice(patch.timestamps, TIMESTAMP_DISPLAY_MODES);
-		if (valid) nextPatch.timestamps = valid;
-	}
-	if (patch.outlineTimestamps !== undefined) {
-		nextPatch.outlineTimestamps = Boolean(patch.outlineTimestamps);
-	}
-	if (patch.copyOnSelect !== undefined) {
-		nextPatch.copyOnSelect = Boolean(patch.copyOnSelect);
-	}
-	if (patch.showShortcutsBar !== undefined) {
-		nextPatch.showShortcutsBar = Boolean(patch.showShortcutsBar);
-	}
-	if (patch.midTurnEnter !== undefined) {
-		const valid = parseChoice(patch.midTurnEnter, MID_TURN_ENTER_BEHAVIORS);
-		if (valid) nextPatch.midTurnEnter = valid;
-	}
-	if (patch.promptSuggestions !== undefined) {
-		nextPatch.promptSuggestions = Boolean(patch.promptSuggestions);
-	}
-	if (patch.aiWorkingStatus !== undefined) {
-		nextPatch.aiWorkingStatus = Boolean(patch.aiWorkingStatus);
-	}
+	assignDefined(nextPatch, "toolDensity", parseChoice(patch.toolDensity, TOOL_DENSITY_PRESETS));
+	assignBooleanPatch(nextPatch, "responseMetrics", patch.responseMetrics);
+	assignDefined(nextPatch, "timestamps", parseChoice(patch.timestamps, TIMESTAMP_DISPLAY_MODES));
+	assignBooleanPatch(nextPatch, "outlineTimestamps", patch.outlineTimestamps);
+	assignBooleanPatch(nextPatch, "copyOnSelect", patch.copyOnSelect);
+	assignBooleanPatch(nextPatch, "showShortcutsBar", patch.showShortcutsBar);
+	assignDefined(
+		nextPatch,
+		"midTurnEnter",
+		parseChoice(patch.midTurnEnter, MID_TURN_ENTER_BEHAVIORS),
+	);
+	assignBooleanPatch(nextPatch, "promptSuggestions", patch.promptSuggestions);
+	assignBooleanPatch(nextPatch, "aiWorkingStatus", patch.aiWorkingStatus);
+	assignDefined(
+		nextPatch,
+		"subagentAutoDetachSec",
+		parseSubagentAutoDetachSec(patch.subagentAutoDetachSec),
+	);
 	if (patch.slotOwners !== undefined) {
 		nextPatch.slotOwners = parseSlotOwners(patch.slotOwners);
 	}
