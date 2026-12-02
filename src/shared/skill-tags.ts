@@ -336,7 +336,7 @@ class SkillPreviewPopup implements Component {
 				theme,
 				`${b("╭─")}${themeFgRgb(theme, palette.accentBright, titleText)}${b("─".repeat(dashCount))}${closeStyled}${b("╮")}`,
 				safeWidth,
-				palette.popupHeaderBg,
+				palette.popupSurfaceBg,
 			),
 		];
 

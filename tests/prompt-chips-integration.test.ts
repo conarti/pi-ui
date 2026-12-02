@@ -1321,4 +1321,73 @@ describe("Prompt Chips end-to-end (real InteractiveMode)", () => {
 		expect(quotePopScreen.rowText(quoteHit.row - 1)).toContain("╰─");
 		expect(quotePopScreen.rowText(quoteHit.row)).toContain("[❝ Quote #1 · 2 lines]");
 	});
+
+	it("paints the Skill Chip Hover Popup top border row with the same popupSurfaceBg as its body across dark and light themes", async () => {
+		const tmpCwd = mkdtempSync(join(tmpdir(), "pi-ui-skill-popup-bg-"));
+		try {
+			const skillDir = join(tmpCwd, ".agents", "skills", "bg-check");
+			mkdirSync(skillDir, { recursive: true });
+			writeFileSync(
+				join(skillDir, "SKILL.md"),
+				[
+					"---",
+					"name: bg-check",
+					"description: Verify uniform popup background",
+					"---",
+					"# Background Check",
+					"",
+					"Top border must share popupSurfaceBg with the popup body.",
+				].join("\n"),
+				"utf8",
+			);
+
+			for (const theme of ["one-blue-pro", "one-blue-light"] as const) {
+				harness = await createInteractiveHarness({
+					theme,
+					cwd: tmpCwd,
+					additionalSkillPaths: [skillDir],
+					width: 100,
+					height: 24,
+					responses: [fauxAssistantMessage("Checked.")],
+				});
+
+				await harness.typeText("/skill:bg-check verify");
+				await harness.submitDraft();
+
+				const skillPill = harness.screen().findText("/bg-check");
+				expect(skillPill, `theme=${theme}`).toBeDefined();
+				await harness.mouseClick(skillPill!.col + 2, skillPill!.row);
+
+				const screen = harness.screen();
+				const titleHit = screen.findText("✦ /bg-check");
+				expect(titleHit, `theme=${theme}`).toBeDefined();
+
+				const popupTop = titleHit!.row;
+				const topLine = screen.rowText(popupTop);
+				const popupLeft = topLine.indexOf("╭");
+				const popupRight = topLine.lastIndexOf("╮");
+				expect(popupLeft).toBeGreaterThanOrEqual(0);
+				expect(popupRight).toBeGreaterThan(popupLeft + 10);
+
+				let popupBottom = popupTop;
+				while (popupBottom < screen.height - 1 && screen.cellAt(popupBottom, popupLeft)?.char !== "╰") {
+					popupBottom += 1;
+				}
+				expect(popupBottom).toBeGreaterThan(popupTop + 1);
+
+				const bodyBg = screen.cellAt(popupTop + 1, popupLeft)?.bg;
+				expect(bodyBg?.kind, `theme=${theme}`).toBe("rgb");
+				expect(screen.cellAt(popupBottom, popupLeft)?.bg, `theme=${theme} bottom`).toEqual(bodyBg);
+
+				const mismatchedCols = Array.from({ length: popupRight - popupLeft + 1 }, (_, i) => popupLeft + i)
+					.filter((c) => JSON.stringify(screen.cellAt(popupTop, c)?.bg) !== JSON.stringify(bodyBg));
+				expect(mismatchedCols, `theme=${theme} bodyBg=${JSON.stringify(bodyBg)}`).toEqual([]);
+
+				await harness.dispose();
+				harness = undefined;
+			}
+		} finally {
+			rmSync(tmpCwd, { recursive: true, force: true });
+		}
+	});
 });

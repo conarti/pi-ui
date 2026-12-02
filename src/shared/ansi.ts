@@ -372,7 +372,6 @@ export interface ThemeSurfacePalette {
 	readonly isLight: boolean;
 	readonly surfaceBg: RgbTuple;
 	readonly popupSurfaceBg: RgbTuple;
-	readonly popupHeaderBg: RgbTuple;
 	readonly userCardBg: RgbTuple;
 	readonly userCardHoverBg: RgbTuple;
 	readonly selectedRowBg: RgbTuple;
@@ -410,7 +409,6 @@ const DARK_SURFACE_PALETTE: ThemeSurfacePalette = {
 	isLight: false,
 	surfaceBg: [27, 35, 50],
 	popupSurfaceBg: [31, 41, 58],
-	popupHeaderBg: [35, 46, 65],
 	userCardBg: [27, 35, 50],
 	userCardHoverBg: [33, 43, 60],
 	selectedRowBg: [39, 52, 74],
@@ -448,7 +446,6 @@ const LIGHT_SURFACE_PALETTE: ThemeSurfacePalette = {
 	isLight: true,
 	surfaceBg: [237, 243, 252],
 	popupSurfaceBg: [243, 247, 253],
-	popupHeaderBg: [234, 241, 251],
 	userCardBg: [237, 243, 252],
 	userCardHoverBg: [228, 238, 252],
 	selectedRowBg: [214, 230, 252],
