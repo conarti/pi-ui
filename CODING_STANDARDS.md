@@ -20,7 +20,7 @@ Review-stage conventions for `@conarti/pi-ui`. Mechanical invariants (AST comple
 ## Module Boundaries & Theme Discipline
 
 - Expose explicit public methods on custom TUI components (such as coordinate or hit-test helpers on `PiUiComposerEditor`) rather than reading inherited private `Editor` fields from feature modules.
-- When an edit pushes a module over `eslint/max-lines`, split along a cohesive responsibility boundary instead of collapsing line breaks or formatting to barely fit at the line cap.
+- When an edit pushes a module over `eslint/max-lines`, split along a cohesive responsibility boundary.
 - Derive surface, border, pill, and animation colors from adaptive light/dark blue-slate theme tokens and RGB helpers, supporting both `truecolor` and `256color` terminals without purple or magenta accents.
 
 ## Real-Host Integration Testing (`ADR-0006`)

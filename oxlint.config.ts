@@ -1,5 +1,6 @@
 import { defineConfig, type OxlintConfig } from "oxlint";
 import ratchetBaseline from "./baselines/complexity-ratchet.json" with { type: "json" };
+import oxlintAllowlists from "./baselines/oxlint-allowlists.json" with { type: "json" };
 
 interface FileRatchetEntry {
 	readonly complexity?: number;
@@ -10,6 +11,7 @@ interface FileRatchetEntry {
 	readonly maxDoubleCasts?: number;
 	readonly maxLineComments?: number;
 	readonly maxCyrillicComments?: number;
+	readonly maxLongLines?: number;
 	readonly allowLegacyExplicitAny?: boolean;
 }
 
@@ -20,60 +22,12 @@ const BANNED_FAKE_HOST_PATTERNS = [
 	},
 ];
 
-/* Only listed edge modules may import node:fs and node:child_process (ADR-0008) */
-const ALLOWED_FS_ONLY_SRC_FILES = [
-	"src/features/prompt-chips/clipboard.ts",
-	"src/features/slot-arbitration/superseded-extensions.ts",
-	"src/features/tool-calls/config.ts",
-	"src/features/tool-calls/runtime.ts",
-	"src/features/transcript/skill-document-loader.ts",
-	"src/shared/link-targets.ts",
-	"src/shared/pi-ui-config.ts",
-];
-
-const ALLOWED_CHILD_PROCESS_ONLY_SRC_FILES = [
-	"src/features/chrome/header.ts",
-	"src/shared/host-os-adapters.ts",
-];
-
-const ALLOWED_FS_AND_CHILD_PROCESS_SRC_FILES = [
-	"src/features/subagent/runner.ts",
-];
-
+/* Only listed non-UI edge modules may import node:fs or node:child_process (ADR-0008) */
+const ALLOWED_FS_ONLY_SRC_FILES: string[] = [...oxlintAllowlists.fsOnly];
+const ALLOWED_CHILD_PROCESS_ONLY_SRC_FILES: string[] = [...oxlintAllowlists.childProcessOnly];
+const ALLOWED_FS_AND_CHILD_PROCESS_SRC_FILES: string[] = [...oxlintAllowlists.fsAndChildProcess];
 /* Frozen allowlist for direct globalThis access; new process-wide slots must use getGlobalSlot() */
-const ALLOWED_GLOBAL_THIS_SRC_FILES = [
-	"src/shared/global-slot.ts",
-	"src/features/plan-approval/approval-overlay.ts",
-	"src/features/prompt-suggestion/index.ts",
-	"src/features/silent-mode/activity.ts",
-	"src/features/silent-mode/silent-controller.ts",
-	"src/features/sticky-prompt/index.ts",
-	"src/features/subagent/capability-capture.ts",
-	"src/features/subagent/runner.ts",
-	"src/features/tool-calls/config.ts",
-	"src/features/tool-calls/custom.ts",
-	"src/features/tool-calls/nested.ts",
-	"src/features/tool-calls/runtime.ts",
-	"src/features/transcript/thinking-core.ts",
-	"src/features/transcript/user-prompt.ts",
-	"src/shared/animation-scheduler.ts",
-	"src/shared/ansi.ts",
-	"src/shared/i18n.ts",
-	"src/shared/keyboard-layout.ts",
-];
-
-const PURE_UNIT_TEST_FILES = [
-	"tests/animation-scheduler.test.ts",
-	"tests/check-standards.test.ts",
-	"tests/composer-draft-core.test.ts",
-	"tests/host-peers.test.ts",
-	"tests/keyboard-layout.test.ts",
-	"tests/prompt-chips.test.ts",
-	"tests/quotes.test.ts",
-	"tests/shell-analysis.test.ts",
-	"tests/tool-group-core.test.ts",
-	"tests/viewport-chrome-geometry.test.ts",
-];
+const ALLOWED_GLOBAL_THIS_SRC_FILES: string[] = [...oxlintAllowlists.globalThis];
 
 const NODE_FS_PATHS = ["fs", "node:fs", "fs/promises", "node:fs/promises"].map((name) => ({
 	name,
@@ -122,6 +76,12 @@ const ratchetOverrides: NonNullable<OxlintConfig["overrides"]> = Object.entries(
 				maxLineComments: entry.maxLineComments ?? 0,
 				maxCyrillicComments: entry.maxCyrillicComments ?? 0,
 			},
+		];
+	}
+	if (entry.maxLongLines !== undefined) {
+		rules["pi-ui/max-code-line-length"] = [
+			"error",
+			{ max: 140, tabWidth: 2, maxViolations: entry.maxLongLines },
 		];
 	}
 	if (entry.allowLegacyExplicitAny) {
@@ -274,6 +234,7 @@ export default defineConfig({
 				"pi-ui/standardized-close-glyph": "error",
 				"pi-ui/self-rendered-tool-exposure": "error",
 				"pi-ui/core-ui-boundary": "error",
+				"pi-ui/max-code-line-length": ["error", { max: 140, tabWidth: 2, maxViolations: 0 }],
 			},
 		},
 		{
@@ -348,12 +309,6 @@ export default defineConfig({
 					},
 				],
 				"pi-ui/no-host-backdoors": ["error", { mode: "test", allowHandleMouse: false }],
-			},
-		},
-		{
-			files: PURE_UNIT_TEST_FILES,
-			rules: {
-				"pi-ui/no-host-backdoors": ["error", { mode: "test", allowHandleMouse: true }],
 			},
 		},
 		...ratchetOverrides,

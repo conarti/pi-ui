@@ -1,0 +1,38 @@
+{
+	"fsOnly": [
+		"src/features/prompt-chips/clipboard.ts",
+		"src/features/slot-arbitration/superseded-extensions.ts",
+		"src/features/tool-calls/config.ts",
+		"src/features/tool-calls/runtime.ts",
+		"src/features/transcript/skill-document-loader.ts",
+		"src/shared/link-targets.ts",
+		"src/shared/pi-ui-config.ts"
+	],
+	"childProcessOnly": [
+		"src/features/chrome/header.ts",
+		"src/shared/host-os-adapters.ts"
+	],
+	"fsAndChildProcess": [
+		"src/features/subagent/runner.ts"
+	],
+	"globalThis": [
+		"src/shared/global-slot.ts",
+		"src/features/plan-approval/approval-overlay.ts",
+		"src/features/prompt-suggestion/index.ts",
+		"src/features/silent-mode/activity.ts",
+		"src/features/silent-mode/silent-controller.ts",
+		"src/features/sticky-prompt/index.ts",
+		"src/features/subagent/capability-capture.ts",
+		"src/features/subagent/runner.ts",
+		"src/features/tool-calls/config.ts",
+		"src/features/tool-calls/custom.ts",
+		"src/features/tool-calls/nested.ts",
+		"src/features/tool-calls/runtime.ts",
+		"src/features/transcript/thinking-core.ts",
+		"src/features/transcript/user-prompt.ts",
+		"src/shared/animation-scheduler.ts",
+		"src/shared/ansi.ts",
+		"src/shared/i18n.ts",
+		"src/shared/keyboard-layout.ts"
+	]
+}

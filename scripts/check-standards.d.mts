@@ -29,4 +29,5 @@ export function checkBugfixPrTestLock(
 		allowHarnessEdits?: boolean;
 	},
 ): string[];
+export function checkBaselineAndAllowlistInvariants(rootDir?: string): string[];
 export function checkRepositoryStandards(rootDir?: string): string[];

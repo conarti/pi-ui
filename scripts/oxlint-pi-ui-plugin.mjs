@@ -413,5 +413,65 @@ export default {
 				};
 			},
 		},
+
+		"max-code-line-length": {
+			meta: {
+				type: "suggestion",
+				schema: [
+					{
+						type: "object",
+						properties: {
+							max: { type: "integer", minimum: 60 },
+							tabWidth: { type: "integer", minimum: 1 },
+							maxViolations: { type: "integer", minimum: 0 },
+						},
+						additionalProperties: false,
+					},
+				],
+			},
+			create(context) {
+				const max = context.options[0]?.max ?? 140;
+				const tabWidth = context.options[0]?.tabWidth ?? 2;
+				const maxViolations = context.options[0]?.maxViolations ?? 0;
+				const tabSpaces = " ".repeat(tabWidth);
+
+				return {
+					Program() {
+						const lines = context.sourceCode?.lines ?? [];
+						const violations = [];
+						for (let idx = 0; idx < lines.length; idx += 1) {
+							const line = lines[idx];
+							const trimmed = line.trim();
+							if (
+								!trimmed ||
+								trimmed.startsWith("/*") ||
+								trimmed.startsWith("*") ||
+								trimmed.startsWith("import ")
+							) {
+								continue;
+							}
+							if (/https?:\/\//u.test(trimmed)) continue;
+							if (/\/.+\/[dgimsuvy]*\s*[;,]?$/u.test(trimmed)) continue;
+							if (/["'`][^"'`]{40,}["'`]/u.test(trimmed)) continue;
+							const width = line.replaceAll("\t", tabSpaces).length;
+							if (width > max) {
+								violations.push({ lineNumber: idx + 1, rawLength: line.length, width });
+							}
+						}
+						if (violations.length > maxViolations) {
+							for (const v of violations.slice(maxViolations)) {
+								context.report({
+									loc: {
+										start: { line: v.lineNumber, column: 0 },
+										end: { line: v.lineNumber, column: v.rawLength },
+									},
+									message: `code line length ${v.width} exceeds ${max} (${violations.length} > ${maxViolations}); split expressions instead of packing lines to fit eslint/max-lines`,
+								});
+							}
+						}
+					},
+				};
+			},
+		},
 	},
 };

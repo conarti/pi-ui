@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { formatNewCloneDiagnostics } from "../scripts/check-duplication.mjs";
 import {
+	checkBaselineAndAllowlistInvariants,
 	checkBugfixPrTestLock,
 	checkBugfixTestLock,
 	checkRepositoryStandards,
@@ -119,8 +120,9 @@ describe("static analysis and repository guardrails", () => {
 					"void Promise.resolve().then(() => 1).catch(() => undefined);",
 					"export function runAlpha(x: unknown): number {",
 					"\tconst slot = (globalThis as Record<string, unknown>).slot;",
+					"\tconst packed = x ? (x === 1 ? 10 : x === 2 ? 20 : x === 3 ? 30 : x === 4 ? 40 : x === 5 ? 50 : x === 6 ? 60 : x === 7 ? 70 : x === 8 ? 80 : 90) : 0;",
 					"\tconst casted = (x as unknown) as { hasOverlayEntries?: boolean };",
-					"\ttry { inner(); void readFileSync; void execFileSync; void slot; } catch {}",
+					"\ttry { inner(); void readFileSync; void execFileSync; void slot; void packed; } catch {}",
 					"\treturn casted.hasOverlayEntries ? 1 : 0;",
 					"}",
 				].join("\n"),
@@ -168,6 +170,7 @@ describe("static analysis and repository guardrails", () => {
 			expect(codes.has("pi-ui(comment-discipline)")).toBe(true);
 			expect(codes.has("pi-ui(no-uncaught-void-promise)")).toBe(true);
 			expect(codes.has("pi-ui(core-ui-boundary)")).toBe(true);
+			expect(codes.has("pi-ui(max-code-line-length)")).toBe(true);
 			expect(codes.has("vitest(no-focused-tests)")).toBe(true);
 
 			expect(
@@ -599,6 +602,50 @@ describe("static analysis and repository guardrails", () => {
 			expect(onBranch.status).toBe(0);
 		} finally {
 			rmSync(tmpRepo, { recursive: true, force: true });
+		}
+	});
+
+	it("rejects stale ratchet/allowlist paths and UI component modules in process-edge allowlists", () => {
+		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-baseline-invariants-"));
+		try {
+			mkdirSync(join(tmpRoot, "baselines"), { recursive: true });
+			mkdirSync(join(tmpRoot, "src", "features", "demo"), { recursive: true });
+			mkdirSync(join(tmpRoot, "src", "shared"), { recursive: true });
+			writeFileSync(join(tmpRoot, "src", "features", "demo", "demo-popup.ts"), "export {};\n");
+			writeFileSync(join(tmpRoot, "src", "features", "demo", "demo-loader.ts"), "export {};\n");
+			writeFileSync(join(tmpRoot, "src", "shared", "demo-card.ts"), "export {};\n");
+
+			writeFileSync(
+				join(tmpRoot, "baselines", "complexity-ratchet.json"),
+				JSON.stringify({
+					"src/features/demo/demo-loader.ts": { complexity: 18 },
+					"src/shared/deleted-module.ts": { maxLines: 900 },
+				}),
+				"utf8",
+			);
+			writeFileSync(
+				join(tmpRoot, "baselines", "oxlint-allowlists.json"),
+				JSON.stringify({
+					fsOnly: ["src/features/demo/demo-loader.ts", "src/features/demo/demo-popup.ts"],
+					childProcessOnly: ["src/shared/demo-card.ts"],
+					fsAndChildProcess: ["src/shared/gone-runner.ts"],
+					globalThis: ["src/features/demo/demo-popup.ts"],
+				}),
+				"utf8",
+			);
+
+			const errors = checkBaselineAndAllowlistInvariants(tmpRoot);
+			expect(errors.some((e) => e.includes('stale entry "src/shared/deleted-module.ts"'))).toBe(
+				true,
+			);
+			expect(errors.some((e) => e.includes('stale entry "src/shared/gone-runner.ts"'))).toBe(true);
+			expect(
+				errors.some((e) => e.includes('UI module "src/features/demo/demo-popup.ts"')),
+			).toBe(true);
+			expect(errors.some((e) => e.includes('UI module "src/shared/demo-card.ts"'))).toBe(true);
+			expect(errors.some((e) => e.includes("demo-loader.ts"))).toBe(false);
+		} finally {
+			rmSync(tmpRoot, { recursive: true, force: true });
 		}
 	});
 });

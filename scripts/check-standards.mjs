@@ -17,6 +17,56 @@ const DELETED_FAKE_HARNESS_FILES = [
 	"tests/harness/extension-harness.ts",
 ];
 
+const UI_COMPONENT_FILENAME_RE = /(?:^|\/)[^/]*(?:popup|modal|card|overlay|view)\.ts$/u;
+const PROCESS_EDGE_ALLOWLIST_KEYS = ["fsOnly", "childProcessOnly", "fsAndChildProcess"];
+const ALL_ALLOWLIST_KEYS = [...PROCESS_EDGE_ALLOWLIST_KEYS, "globalThis"];
+
+/**
+ * Validates that every path referenced by `baselines/complexity-ratchet.json` and
+ * `baselines/oxlint-allowlists.json` exists on disk, and blocks UI component filenames
+ * from being added to filesystem or subprocess allowlists (ADR-0008).
+ */
+export function checkBaselineAndAllowlistInvariants(rootDir = ROOT_DIR) {
+	const errors = [];
+
+	const ratchetPath = join(rootDir, "baselines", "complexity-ratchet.json");
+	if (existsSync(ratchetPath)) {
+		const ratchet = JSON.parse(readFileSync(ratchetPath, "utf8"));
+		for (const relPath of Object.keys(ratchet)) {
+			if (!existsSync(join(rootDir, relPath))) {
+				errors.push(
+					`baselines/complexity-ratchet.json: stale entry "${relPath}" does not exist on disk`,
+				);
+			}
+		}
+	}
+
+	const allowlistsPath = join(rootDir, "baselines", "oxlint-allowlists.json");
+	if (existsSync(allowlistsPath)) {
+		const allowlists = JSON.parse(readFileSync(allowlistsPath, "utf8"));
+		for (const bucket of ALL_ALLOWLIST_KEYS) {
+			const paths = Array.isArray(allowlists[bucket]) ? allowlists[bucket] : [];
+			for (const relPath of paths) {
+				if (!existsSync(join(rootDir, relPath))) {
+					errors.push(
+						`baselines/oxlint-allowlists.json (${bucket}): stale entry "${relPath}" does not exist on disk`,
+					);
+				}
+				if (
+					PROCESS_EDGE_ALLOWLIST_KEYS.includes(bucket) &&
+					UI_COMPONENT_FILENAME_RE.test(relPath)
+				) {
+					errors.push(
+						`baselines/oxlint-allowlists.json (${bucket}): UI module "${relPath}" must not import node:fs or child_process; move I/O to a non-UI loader/edge module (ADR-0008)`,
+					);
+				}
+			}
+		}
+	}
+
+	return errors;
+}
+
 /**
  * Разбирает вывод `git diff --unified=0 -- tests` в режиме багфикса (ADR-0009):
  * разрешает только чистое добавление новых регрессионных тестов и блокирует изменение/удаление
@@ -325,6 +375,8 @@ export function checkRepositoryStandards(rootDir = ROOT_DIR) {
 			errors.push(`${bannedRel}: legacy fake-host harness file must remain deleted (ADR-0006)`);
 		}
 	}
+
+	errors.push(...checkBaselineAndAllowlistInvariants(rootDir));
 
 	return errors;
 }

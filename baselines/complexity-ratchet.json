@@ -1,6 +1,10 @@
 {
 	"src/features/ask-user/explain.ts": {
-		"maxLineComments": 1
+		"maxLineComments": 1,
+		"maxLongLines": 2
+	},
+	"src/features/ask-user/index.ts": {
+		"maxLongLines": 1
 	},
 	"src/features/ask-user/questionnaire.ts": {
 		"maxLines": 1129,
@@ -8,6 +12,9 @@
 		"complexity": 91,
 		"maxLinesPerFunction": 437,
 		"maxCyrillicComments": 5
+	},
+	"src/features/ask-user/state.ts": {
+		"maxLongLines": 2
 	},
 	"src/features/chrome/composer-atomic-nav.ts": {
 		"maxCyrillicComments": 5
@@ -17,6 +24,12 @@
 	},
 	"src/features/chrome/composer-popovers.ts": {
 		"maxCyrillicComments": 1
+	},
+	"src/features/chrome/composer.ts": {
+		"maxLongLines": 1
+	},
+	"src/features/chrome/header.ts": {
+		"maxLongLines": 1
 	},
 	"src/features/chrome/mid-turn-queue.ts": {
 		"maxCyrillicComments": 1
@@ -37,7 +50,8 @@
 		"maxCyrillicComments": 1
 	},
 	"src/features/context-inspector/inspector-modal.ts": {
-		"maxCyrillicComments": 1
+		"maxCyrillicComments": 1,
+		"maxLongLines": 4
 	},
 	"src/features/context-inspector/metrics-row.ts": {
 		"maxCyrillicComments": 2
@@ -131,7 +145,8 @@
 		"maxCyrillicComments": 1
 	},
 	"src/features/subagent/batch.ts": {
-		"maxCyrillicComments": 5
+		"maxCyrillicComments": 5,
+		"maxLongLines": 2
 	},
 	"src/features/subagent/capability-capture.ts": {
 		"maxCyrillicComments": 2
@@ -140,7 +155,8 @@
 		"maxCyrillicComments": 5
 	},
 	"src/features/subagent/index.ts": {
-		"maxCyrillicComments": 1
+		"maxCyrillicComments": 1,
+		"maxLongLines": 1
 	},
 	"src/features/subagent/profiles.ts": {
 		"maxCyrillicComments": 7
@@ -162,6 +178,9 @@
 	},
 	"src/features/tool-calls/group-core.ts": {
 		"maxCyrillicComments": 5
+	},
+	"src/features/tool-calls/group-headers.ts": {
+		"maxLongLines": 1
 	},
 	"src/features/tool-calls/index.ts": {
 		"maxCyrillicComments": 1
@@ -185,7 +204,11 @@
 		"maxCyrillicComments": 1
 	},
 	"src/features/tool-calls/shell-explore.ts": {
-		"maxCyrillicComments": 2
+		"maxCyrillicComments": 2,
+		"maxLongLines": 4
+	},
+	"src/features/tool-calls/tail-rows.ts": {
+		"maxLongLines": 1
 	},
 	"src/features/tool-calls/types.ts": {
 		"maxCyrillicComments": 1
@@ -297,7 +320,8 @@
 		"maxLinesPerFunction": 328,
 		"maxDepth": 6,
 		"maxParams": 6,
-		"maxLineComments": 23
+		"maxLineComments": 23,
+		"maxLongLines": 1
 	},
 	"src/shared/theme-contrast.ts": {
 		"maxCyrillicComments": 2
