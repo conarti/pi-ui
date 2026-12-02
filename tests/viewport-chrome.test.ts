@@ -9,7 +9,7 @@ import {
 import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
 import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
 import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
-import { registerPromptPillFormatter } from "../src/features/transcript/user-prompt.ts";
+import { registerPromptPillFormatter } from "../src/features/prompt-chips/index.ts";
 import { renderPill } from "../src/shared/ansi.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";

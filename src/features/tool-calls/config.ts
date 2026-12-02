@@ -1,8 +1,12 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
-import { resolveConfigWritePath, writeConfigJsonAtomically } from "../../shared/atomic-config-file.ts";
-import { loadExplicitToolDensity, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
+import {
+	loadExplicitToolDensity,
+	loadPiUiUserConfig,
+	resolveConfigWritePath,
+	writeConfigJsonAtomically,
+} from "../../shared/pi-ui-config.ts";
 import {
 	DISPLAY_MODES,
 	DISPLAY_STYLES,

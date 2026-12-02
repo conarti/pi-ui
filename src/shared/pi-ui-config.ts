@@ -1,7 +1,18 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	readlinkSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { resolveConfigWritePath, writeConfigJsonAtomically } from "./atomic-config-file.ts";
 
 const PI_UI_CONFIG_FILE = "pi-ui.json";
 const LEGACY_TOOL_DISPLAY_FILE = "tool-display.json";
@@ -466,5 +477,96 @@ export function readHostHideThinkingBlock(): boolean {
 	} catch {
 		return false;
 	}
+}
+
+export function resolveConfigWritePath(filePath: string): string {
+	const seen = new Set<string>();
+	let path = resolve(filePath);
+	while (!seen.has(path)) {
+		seen.add(path);
+		try {
+			const target = readlinkSync(path);
+			path = resolve(realpathSync(dirname(path)), target);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "EINVAL" || code === "ENOENT") return path;
+			throw error;
+		}
+	}
+	throw new Error(`Symlink cycle in configuration path: ${path}`);
+}
+
+export function writeConfigJsonAtomically(
+	targetPath: string,
+	data: Record<string, unknown>,
+	mode: number,
+): void {
+	const parent = dirname(targetPath);
+	mkdirSync(parent, { recursive: true });
+	const temporary = join(parent, `.${basename(targetPath)}-${randomUUID()}.tmp`);
+	try {
+		writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+		chmodSync(temporary, mode);
+		renameSync(temporary, targetPath);
+	} finally {
+		rmSync(temporary, { force: true });
+	}
+}
+
+function isShiftTabBinding(value: unknown): boolean {
+	if (typeof value === "string") {
+		return value.trim().toLowerCase() === "shift+tab";
+	}
+	if (Array.isArray(value) && value.length === 1 && typeof value[0] === "string") {
+		return value[0].trim().toLowerCase() === "shift+tab";
+	}
+	return false;
+}
+
+/**
+ * Синхронизирует `"app.thinking.cycle": "alt+t"` в `keybindings.json` хоста Pi,
+ * если биндинг ещё не задан пользователем или всё ещё указывает на `"shift+tab"`,
+ * чтобы `Shift+Tab` переключал только `Session Mode` без двойного срабатывания thinking.
+ */
+export function syncThinkingCycleKeybinding(agentDir = getAgentDir()): boolean {
+	const targetPath = resolveConfigWritePath(join(agentDir, "keybindings.json"));
+
+	let existing: Record<string, unknown> = {};
+	let mode = 0o600;
+	if (existsSync(targetPath)) {
+		try {
+			const rawText = readFileSync(targetPath, "utf8");
+			mode = statSync(targetPath).mode & 0o777;
+			const parsed: unknown = JSON.parse(rawText);
+			if (isJsonObject(parsed)) {
+				existing = parsed;
+			} else {
+				return false;
+			}
+		} catch {
+			/* Не перезаписываем повреждённый пользовательский keybindings.json */
+			return false;
+		}
+	}
+
+	const hasCanonical = Object.hasOwn(existing, "app.thinking.cycle");
+	const hasLegacy = Object.hasOwn(existing, "cycleThinkingLevel");
+	const shouldSync =
+		(!hasCanonical && !hasLegacy) ||
+		(hasCanonical && isShiftTabBinding(existing["app.thinking.cycle"])) ||
+		(!hasCanonical && hasLegacy && isShiftTabBinding(existing.cycleThinkingLevel));
+
+	if (!shouldSync) {
+		return false;
+	}
+
+	const payload: Record<string, unknown> = { ...existing };
+	if (!hasCanonical && hasLegacy) {
+		delete payload.cycleThinkingLevel;
+	}
+	payload["app.thinking.cycle"] = "alt+t";
+
+	writeConfigJsonAtomically(targetPath, payload, mode);
+	return true;
 }
 

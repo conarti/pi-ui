@@ -1,7 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { resolveConfigWritePath, writeConfigJsonAtomically } from "./atomic-config-file.ts";
+import { getGlobalSlot } from "./global-slot.ts";
 import { t } from "./i18n.ts";
 import type { CanonicalSessionMode } from "./pi-ui-config.ts";
 import { classifyShellEffect, type ShellDialect } from "./shell-analysis.ts";
@@ -145,63 +142,6 @@ export const MODE_META: Record<SessionMode, SessionModeMeta> = {
 		},
 	},
 };
-
-function isShiftTabBinding(value: unknown): boolean {
-	if (typeof value === "string") {
-		return value.trim().toLowerCase() === "shift+tab";
-	}
-	if (Array.isArray(value) && value.length === 1 && typeof value[0] === "string") {
-		return value[0].trim().toLowerCase() === "shift+tab";
-	}
-	return false;
-}
-
-/**
- * Синхронизирует `"app.thinking.cycle": "alt+t"` в `keybindings.json` хоста Pi,
- * если биндинг ещё не задан пользователем или всё ещё указывает на `"shift+tab"`,
- * чтобы `Shift+Tab` переключал только `Session Mode` без двойного срабатывания thinking.
- */
-export function syncThinkingCycleKeybinding(agentDir = getAgentDir()): boolean {
-	const targetPath = resolveConfigWritePath(join(agentDir, "keybindings.json"));
-
-	let existing: Record<string, unknown> = {};
-	let mode = 0o600;
-	if (existsSync(targetPath)) {
-		try {
-			const rawText = readFileSync(targetPath, "utf8");
-			mode = statSync(targetPath).mode & 0o777;
-			const parsed: unknown = JSON.parse(rawText);
-			if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-				existing = parsed as Record<string, unknown>;
-			} else {
-				return false;
-			}
-		} catch {
-			/* Не перезаписываем повреждённый пользовательский keybindings.json */
-			return false;
-		}
-	}
-
-	const hasCanonical = Object.hasOwn(existing, "app.thinking.cycle");
-	const hasLegacy = Object.hasOwn(existing, "cycleThinkingLevel");
-	const shouldSync =
-		(!hasCanonical && !hasLegacy) ||
-		(hasCanonical && isShiftTabBinding(existing["app.thinking.cycle"])) ||
-		(!hasCanonical && hasLegacy && isShiftTabBinding(existing.cycleThinkingLevel));
-
-	if (!shouldSync) {
-		return false;
-	}
-
-	const payload: Record<string, unknown> = { ...existing };
-	if (!hasCanonical && hasLegacy) {
-		delete payload.cycleThinkingLevel;
-	}
-	payload["app.thinking.cycle"] = "alt+t";
-
-	writeConfigJsonAtomically(targetPath, payload, mode);
-	return true;
-}
 
 export function extractPlanSteps(markdown: string): PlanStep[] {
 	const steps: PlanStep[] = [];
@@ -593,16 +533,19 @@ export class SessionWorkflow {
 		port.appendEntry(SESSION_ENTRY_TYPE, this.snapshot());
 	}
 
-	restore(entries: readonly any[], defaultPlanFlag: boolean): { restored: boolean } {
+	restore(entries: readonly unknown[], defaultPlanFlag: boolean): { restored: boolean } {
 		this.reset(defaultPlanFlag);
 
 		const saved = [...entries]
 			.reverse()
-			.find(
-				(e) =>
-					e?.type === "custom" &&
-					(e?.customType === SESSION_ENTRY_TYPE || e?.customType === LEGACY_SESSION_ENTRY_TYPE),
-			);
+			.find((entry): entry is Record<string, unknown> => {
+				if (!entry || typeof entry !== "object") return false;
+				const rec = entry as Record<string, unknown>;
+				return (
+					rec.type === "custom" &&
+					(rec.customType === SESSION_ENTRY_TYPE || rec.customType === LEGACY_SESSION_ENTRY_TYPE)
+				);
+			});
 
 		if (saved?.data && typeof saved.data === "object") {
 			const d = saved.data as Record<string, unknown>;
@@ -626,9 +569,5 @@ export class SessionWorkflow {
 const WORKFLOW_KEY = Symbol.for("conarti.pi-ui.workflow.v1");
 
 export function getSessionWorkflow(): SessionWorkflow {
-	const g = globalThis as Record<symbol, SessionWorkflow | undefined>;
-	if (!g[WORKFLOW_KEY]) {
-		g[WORKFLOW_KEY] = new SessionWorkflow();
-	}
-	return g[WORKFLOW_KEY]!;
+	return getGlobalSlot(WORKFLOW_KEY, () => new SessionWorkflow());
 }

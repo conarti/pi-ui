@@ -1,4 +1,4 @@
-import { formatTranscriptTimestamp } from "../../shared/transcript-timestamp.ts";
+import { formatTranscriptTimestamp } from "../../shared/turn-index.ts";
 
 export { formatTranscriptTimestamp as formatCompletionTimestamp };
 

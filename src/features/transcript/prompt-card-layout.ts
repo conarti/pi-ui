@@ -10,15 +10,12 @@ import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import {
-	getPromptPillFormatter,
-	type PromptPillDescriptor,
-} from "../../shared/prompt-pill-registry.ts";
-import {
 	extractSkillInvocations,
 	renderStyledSkillChip,
-	toggleSkillPreviewPopup,
-} from "../../shared/skill-tags.ts";
-import { sanitizeTurnText } from "../../shared/turn-index.ts";
+	sanitizeTurnText,
+} from "../../shared/turn-index.ts";
+import { getPromptPillFormatter, type PromptPillDescriptor } from "../prompt-chips/index.ts";
+import { toggleSkillPreviewPopup } from "./skill-popup.ts";
 
 const PILL_OSC8_OPEN_PREFIX = "\x1b]8;;conarti-pill:";
 const PILL_OSC8_CLOSE = "\x1b]8;;\x07";

@@ -2,10 +2,14 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { stopAllAnimations } from "../../shared/animation-scheduler.ts";
 import { clearHoverExcept } from "../../shared/runtime-hooks.ts";
-import { hideSkillPreviewPopup, isSkillPreviewPopupVisible } from "../../shared/skill-tags.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import { hideLinkTargetPopup, isLinkTargetPopupVisible } from "./link-target-popup.ts";
 import { clearMarkdownCopyTimers, installMarkdownCardsAndHeadings } from "./markdown-cards.ts";
+import {
+	hideSkillPreviewPopup,
+	isSkillPreviewPopupVisible,
+	toggleSkillPreviewPopup,
+} from "./skill-popup.ts";
 import {
 	clearRecordedThinkingTimings,
 	getMeasuredThinkingDurations,
@@ -27,7 +31,12 @@ import {
 	type PromptPillHitTarget,
 } from "./user-prompt.ts";
 
-export { isThinkingBlock, renderUserPromptCardLines, type PromptPillHitTarget };
+export {
+	isThinkingBlock,
+	renderUserPromptCardLines,
+	toggleSkillPreviewPopup,
+	type PromptPillHitTarget,
+};
 
 function isUserRoleMessage(message: unknown): message is { role: "user"; timestamp?: number | string } {
 	return (

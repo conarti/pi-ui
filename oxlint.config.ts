@@ -25,11 +25,9 @@ const ALLOWED_FS_ONLY_SRC_FILES = [
 	"src/features/prompt-suggestion/supersede-external.ts",
 	"src/features/tool-calls/config.ts",
 	"src/features/tool-calls/runtime.ts",
-	"src/shared/atomic-config-file.ts",
+	"src/features/transcript/skill-popup.ts",
 	"src/shared/link-targets.ts",
 	"src/shared/pi-ui-config.ts",
-	"src/shared/session-workflow.ts",
-	"src/shared/skill-tags.ts",
 ];
 
 const ALLOWED_CHILD_PROCESS_ONLY_SRC_FILES = [
@@ -69,10 +67,7 @@ const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 	"src/shared/i18n.ts",
 	"src/shared/keyboard-layout.ts",
 	"src/shared/modal-card.ts",
-	"src/shared/prompt-pill-registry.ts",
 	"src/shared/runtime-hooks.ts",
-	"src/shared/session-workflow.ts",
-	"src/shared/skill-tags.ts",
 	"src/shared/slot-arbitration.ts",
 	"src/shared/viewport-anchor.ts",
 ];

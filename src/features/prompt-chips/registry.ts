@@ -1,7 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { registerTurnPromptReconstructor } from "../../shared/prompt-pill-registry.ts";
-import { extractSkillInvocations } from "../../shared/skill-tags.ts";
+import { extractSkillInvocations } from "../../shared/turn-index.ts";
 import {
 	canonicalizePromptLookupText,
 	expandPromptChipSpans,
@@ -750,5 +749,3 @@ export function reconstructTurnPromptText(
 		options?.messageId,
 	).displayText;
 }
-
-registerTurnPromptReconstructor(reconstructTurnPromptText);

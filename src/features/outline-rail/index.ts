@@ -9,10 +9,7 @@ import {
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { t } from "../../shared/i18n.ts";
 import { loadPiUiUserConfig, updatePiUiUserConfig } from "../../shared/pi-ui-config.ts";
-import { extractSkillInvocations } from "../../shared/skill-tags.ts";
-import { formatTranscriptTimestamp } from "../../shared/transcript-timestamp.ts";
 import type { IndexedTurn, TranscriptTurnIndex } from "../../shared/turn-index.ts";
-import { getActivePromptChipRegistry, reconstructTurnPromptText } from "../prompt-chips/index.ts";
 import {
 	OutlinePreviewPopup,
 	OutlineRailComponent,
@@ -89,23 +86,10 @@ export function createOutlineRailSlot(
 			Math.min(40, maxCardW - 4, Math.floor((termCols - RAIL_WIDTH - 2) * 0.55)),
 		);
 
-		const registry = getActivePromptChipRegistry();
-		const entries = registry.hasHydratedEntries()
-			? undefined
-			: (ctx.sessionManager?.getEntries?.() ?? ctx.sessionManager?.getBranch?.());
-		const reconstructed = reconstructTurnPromptText(turn.prompt, {
-			timestamp: turn.timestamp,
-			messageId: turn.id,
-			entries,
-		});
-		const rawPreview = reconstructed || turn.prompt;
-		const previewSource = extractSkillInvocations(rawPreview, { cwd: ctx.cwd }).previewText;
+		const previewSource = turn.previewText || turn.prompt;
 		const bodyLines = wrapPreviewLines(previewSource, maxText);
 		const cfg = loadPiUiUserConfig();
-		const formattedTime =
-			cfg.outlineTimestamps && cfg.timestamps !== "off"
-				? formatTranscriptTimestamp(turn.timestamp, cfg.timestamps)
-				: "";
+		const formattedTime = cfg.outlineTimestamps ? turn.formattedTime : "";
 		const minTimeW = formattedTime ? visibleWidth(formattedTime) + 4 : 0;
 		const contentW = Math.max(
 			Math.min(10, maxText),

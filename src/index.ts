@@ -35,7 +35,11 @@ import {
 } from "./features/sticky-prompt/index.ts";
 import { registerSubagentFeature } from "./features/subagent/index.ts";
 import { registerToolCallsFeature } from "./features/tool-calls/index.ts";
-import { registerPromptChipsFeature } from "./features/prompt-chips/index.ts";
+import {
+	getActivePromptChipRegistry,
+	reconstructTurnPromptText,
+	registerPromptChipsFeature,
+} from "./features/prompt-chips/index.ts";
 import { registerPromptSuggestionFeature } from "./features/prompt-suggestion/index.ts";
 import { registerQuotesFeature } from "./features/quotes/index.ts";
 import { registerSlotArbitrationFeature } from "./features/slot-arbitration/index.ts";
@@ -46,11 +50,12 @@ import { t } from "./shared/i18n.ts";
 import { installKeyboardLayoutSupport, matchesLayoutChord } from "./shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "./shared/modal-card.ts";
 import { dispatchLocalShortcut } from "./shared/slot-arbitration.ts";
-import { loadPiUiUserConfig, updatePiUiUserConfig } from "./shared/pi-ui-config.ts";
 import {
-	getSessionWorkflow,
+	loadPiUiUserConfig,
 	syncThinkingCycleKeybinding,
-} from "./shared/session-workflow.ts";
+	updatePiUiUserConfig,
+} from "./shared/pi-ui-config.ts";
+import { getSessionWorkflow } from "./shared/session-workflow.ts";
 import { requestRender, resetUiActionBridge } from "./shared/ui-action-bridge.ts";
 import { TranscriptTurnIndex } from "./shared/turn-index.ts";
 
@@ -90,6 +95,52 @@ function registerUnifiedConfigCommands(pi: ExtensionAPI): void {
 				}),
 				"info",
 			);
+		},
+	});
+}
+
+function registerCoreFlagsAndShortcuts(
+	pi: ExtensionAPI,
+	getActiveStickyBar: () => StickyPromptBar | undefined,
+): void {
+	pi.registerFlag("plan", {
+		description: t("sessionMode.flag.plan"),
+		type: "boolean",
+		default: false,
+	});
+
+	pi.registerShortcut("shift+tab", {
+		description: t("sessionMode.shortcut.cycle"),
+		handler: async (ctx) => cycleSessionMode(pi, ctx),
+	});
+
+	pi.registerShortcut("ctrl+l", {
+		description: t("composer.popover.modelTitle"),
+		handler: async (ctx) => openComposerPopover(pi, ctx, "model"),
+	});
+	pi.registerShortcut("alt+t", {
+		description: t("composer.popover.thinkingTitle"),
+		handler: async (ctx) => openComposerPopover(pi, ctx, "thinking"),
+	});
+	pi.registerShortcut("alt+m", {
+		description: t("sessionMode.shortcut.cycle"),
+		handler: async (ctx) => openComposerPopover(pi, ctx, "mode"),
+	});
+
+	pi.registerShortcut("ctrl+alt+p", {
+		description: t("sessionMode.shortcut.planApproval"),
+		handler: async (ctx) => {
+			const wf = getSessionWorkflow();
+			if (wf.hasPlan()) await showPlanApproval(pi, ctx);
+			else setSessionMode(pi, ctx, wf.mode === "plan" ? "always-approve" : "plan");
+		},
+	});
+
+	pi.registerShortcut("alt+s", {
+		description: t("sticky.shortcut.expand"),
+		handler: async () => {
+			const stickyBar = getActiveStickyBar();
+			if (stickyBar?.config.enabled && stickyBar.getActivePrompt()) stickyBar.toggleExpanded();
 		},
 	});
 }
@@ -142,50 +193,12 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 	registerUnifiedConfigCommands(pi);
 	registerPromptSuggestionFeature(pi);
 
-	pi.registerFlag("plan", {
-		description: t("sessionMode.flag.plan"),
-		type: "boolean",
-		default: false,
-	});
-
-	pi.registerShortcut("shift+tab", {
-		description: t("sessionMode.shortcut.cycle"),
-		handler: async (ctx) => cycleSessionMode(pi, ctx),
-	});
-
-	pi.registerShortcut("ctrl+l", {
-		description: t("composer.popover.modelTitle"),
-		handler: async (ctx) => openComposerPopover(pi, ctx, "model"),
-	});
-	pi.registerShortcut("alt+t", {
-		description: t("composer.popover.thinkingTitle"),
-		handler: async (ctx) => openComposerPopover(pi, ctx, "thinking"),
-	});
-	pi.registerShortcut("alt+m", {
-		description: t("sessionMode.shortcut.cycle"),
-		handler: async (ctx) => openComposerPopover(pi, ctx, "mode"),
-	});
-
-	pi.registerShortcut("ctrl+alt+p", {
-		description: t("sessionMode.shortcut.planApproval"),
-		handler: async (ctx) => {
-			const wf = getSessionWorkflow();
-			if (wf.hasPlan()) await showPlanApproval(pi, ctx);
-			else setSessionMode(pi, ctx, wf.mode === "plan" ? "always-approve" : "plan");
-		},
-	});
-
 	/* 6. Оболочка fullscreen viewport: StickyPromptBar (сверху) и OutlineRail (справа) */
 	let activeStickyBar: StickyPromptBar | undefined;
 	let disposeShell: (() => void) | undefined;
 	let unsubscribeStickyKey: (() => void) | undefined;
 
-	pi.registerShortcut("alt+s", {
-		description: t("sticky.shortcut.expand"),
-		handler: async () => {
-			if (activeStickyBar?.config.enabled && activeStickyBar.getActivePrompt()) activeStickyBar.toggleExpanded();
-		},
-	});
+	registerCoreFlagsAndShortcuts(pi, () => activeStickyBar);
 	registerStickyPromptCommands(pi, () => activeStickyBar);
 	registerOutlineCommands(pi, () => requestRender());
 
@@ -231,6 +244,9 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 			const turnIndex = new TranscriptTurnIndex({
 				shell,
 				getBranch: () => ctx.sessionManager.getBranch(),
+				reconstructPrompt: reconstructTurnPromptText,
+				getReconstructVersion: () => getActivePromptChipRegistry().version,
+				cwd: ctx.cwd,
 			});
 
 			const stickyBar = new StickyPromptBar(shell, turnIndex, getStickyConfig());

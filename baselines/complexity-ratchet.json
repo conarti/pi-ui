@@ -18,7 +18,7 @@
 		"maxDoubleCasts": 2
 	},
 	"src/features/outline-rail/index.ts": {
-		"complexity": 24
+		"complexity": 17
 	},
 	"src/features/outline-rail/rail-view.ts": {
 		"maxParams": 7,
@@ -45,9 +45,6 @@
 	},
 	"src/features/sticky-prompt/index.ts": {
 		"complexity": 19
-	},
-	"src/index.ts": {
-		"maxLinesPerFunction": 143
 	},
 	"src/shared/ansi.ts": {
 		"complexity": 18
@@ -101,9 +98,6 @@
 		"maxLinesPerFunction": 151,
 		"maxDepth": 8
 	},
-	"src/shared/session-workflow.ts": {
-		"allowLegacyExplicitAny": true
-	},
 	"src/shared/shell-analysis.ts": {
 		"maxLines": 829,
 		"complexity": 104,
@@ -112,19 +106,10 @@
 		"maxParams": 6,
 		"maxLineComments": 23
 	},
-	"src/shared/skill-tags.ts": {
-		"complexity": 19
-	},
 	"src/shared/slot-arbitration.ts": {
 		"maxLines": 1321,
 		"complexity": 31,
 		"allowLegacyExplicitAny": true,
 		"maxDoubleCasts": 10
-	},
-	"src/shared/turn-index.ts": {
-		"allowLegacyExplicitAny": true,
-		"complexity": 26,
-		"maxLinesPerFunction": 126,
-		"maxDoubleCasts": 5
 	}
 }

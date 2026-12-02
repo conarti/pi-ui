@@ -11,16 +11,14 @@ import {
 } from "../../shared/composer-port.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { installClickedHoverPopupDismissHooks } from "../../shared/host-runtime.ts";
-import {
-	getPromptPillFormatter,
-	registerPromptPillFormatter,
-} from "../../shared/prompt-pill-registry.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	renderSingleLineSubmittedPrompt,
 	restoreSubmittedPromptToDraft,
 	sanitizePromptDraftOrHistoryText,
 	styleInlinePromptChip,
+	type PromptPillDescriptor,
+	type PromptPillFormatter,
 } from "./formatting.ts";
 import {
 	findPromptChipSpans,
@@ -48,9 +46,32 @@ export {
 	sanitizePromptDraftOrHistoryText,
 	styleInlinePromptChip,
 	type PromptChipRegistry,
+	type PromptPillDescriptor,
+	type PromptPillFormatter,
 	type QuotePromptChipData,
 	type RegisteredPromptChip,
 };
+
+const PROMPT_PILL_FORMATTER_KEY = Symbol.for("conarti.pi-ui.prompt-pill-formatter.v2");
+
+function getPromptPillFormatterSlot(): { formatter?: PromptPillFormatter } {
+	return getGlobalSlot(PROMPT_PILL_FORMATTER_KEY, () => ({}));
+}
+
+export function registerPromptPillFormatter(formatter: PromptPillFormatter | undefined): () => void {
+	const slot = getPromptPillFormatterSlot();
+	const previous = slot.formatter;
+	slot.formatter = formatter;
+	return () => {
+		if (slot.formatter === formatter) {
+			slot.formatter = previous;
+		}
+	};
+}
+
+export function getPromptPillFormatter(): PromptPillFormatter | undefined {
+	return getPromptPillFormatterSlot().formatter;
+}
 
 type QuoteChipEditHandler = (ctx: ExtensionContext, quoteNumber: number) => void;
 const QUOTE_CHIP_EDIT_HANDLER_KEY = Symbol.for("conarti.pi-ui.quote-chip-edit-handler.v2");
