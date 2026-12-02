@@ -8,39 +8,6 @@
 		"complexity": 91,
 		"maxLinesPerFunction": 437
 	},
-	"src/features/chrome/composer-draft-core.ts": {
-		"complexity": 23
-	},
-	"src/features/chrome/composer-frame.ts": {
-		"complexity": 41,
-		"maxLinesPerFunction": 179
-	},
-	"src/features/chrome/composer-popovers.ts": {
-		"maxLinesPerFunction": 451,
-		"complexity": 37,
-		"maxDoubleCasts": 2
-	},
-	"src/features/chrome/composer.ts": {
-		"maxLines": 1296,
-		"maxLinesPerFunction": 185,
-		"complexity": 84,
-		"maxDoubleCasts": 5
-	},
-	"src/features/chrome/header.ts": {
-		"complexity": 33
-	},
-	"src/features/chrome/mid-turn-queue.ts": {
-		"maxLines": 771,
-		"complexity": 28,
-		"maxLinesPerFunction": 168,
-		"maxDoubleCasts": 2
-	},
-	"src/features/chrome/shortcuts-bar.ts": {
-		"maxLinesPerFunction": 160
-	},
-	"src/features/chrome/working-indicator.ts": {
-		"complexity": 32
-	},
 	"src/features/command-palette/index.ts": {
 		"maxLines": 782,
 		"complexity": 24,
@@ -64,24 +31,6 @@
 	},
 	"src/features/plan-approval/index.ts": {
 		"maxLinesPerFunction": 155
-	},
-	"src/features/prompt-chips/clipboard.ts": {
-		"complexity": 20
-	},
-	"src/features/prompt-chips/index.ts": {
-		"maxLines": 899,
-		"allowLegacyExplicitAny": true,
-		"complexity": 25,
-		"maxLinesPerFunction": 573
-	},
-	"src/features/prompt-chips/preview-popup.ts": {
-		"complexity": 35,
-		"maxParams": 6
-	},
-	"src/features/prompt-chips/registry.ts": {
-		"maxLines": 1203,
-		"complexity": 32,
-		"maxLinesPerFunction": 171
 	},
 	"src/features/prompt-suggestion/index.ts": {
 		"maxLinesPerFunction": 194

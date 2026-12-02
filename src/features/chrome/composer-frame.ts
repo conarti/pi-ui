@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
 	CURSOR_MARKER,
 	renderFakeCursor,
@@ -6,27 +6,8 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import {
-	fgRgb,
-	isLightTheme,
-	renderPill,
-	type HitBox,
-	type RgbTuple,
-} from "../../shared/ansi.ts";
+import type { HitBox, RgbTuple } from "../../shared/ansi.ts";
 import { COMPOSER_PLACEHOLDER } from "../../shared/composer-port.ts";
-import { t } from "../../shared/i18n.ts";
-import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
-import { getSessionWorkflow, MODE_META } from "../../shared/session-workflow.ts";
-import { setSessionMode, showPlanApproval } from "../plan-approval/index.ts";
-import type { ComposerTransientHint } from "./composer-draft-core.ts";
-import {
-	getActiveComposerPopoverKind,
-	openComposerPopover,
-} from "./composer-popovers.ts";
-import {
-	isComposerWorkingSuppressed,
-	renderInlineWorkingStatusBorder,
-} from "./working-indicator.ts";
 
 export interface ComposerLayoutLine {
 	readonly text: string;
@@ -41,6 +22,51 @@ export interface ComposerWorkingIndicatorProbe {
 		readonly renderInBorder?: (maxWidth: number) => string;
 		readonly renderSpinnerInBorder?: (maxWidth: number) => string;
 	};
+}
+
+export interface ComposerTopBorderPill {
+	readonly id: string;
+	readonly str: string;
+	readonly onClick: () => void;
+}
+
+export interface ComposerTopBorderLeftStatus {
+	readonly text: string;
+	readonly stopOffset?: number;
+	readonly stopWidth?: number;
+	readonly onStopClick?: () => void;
+}
+
+export interface ComposerTopBorderViewModel {
+	readonly boxWidth: number;
+	readonly outerPad: number;
+	readonly theme: Theme;
+	readonly paintBorder: (s: string) => string;
+	readonly hoveredBadge: string | null;
+	readonly pills: readonly ComposerTopBorderPill[];
+	readonly resolveLeftStatus?: (maxWidth: number, pillsWidth: number) => ComposerTopBorderLeftStatus | undefined;
+	readonly scrollOffset: number;
+	readonly visibleRows: number;
+	readonly onScrollUp: (step: number) => void;
+}
+
+export interface ComposerBottomBorderZone {
+	readonly id: string;
+	readonly text: string;
+	readonly onClick: () => void;
+}
+
+export interface ComposerBottomBorderViewModel {
+	readonly boxWidth: number;
+	readonly outerPad: number;
+	readonly hiddenBelow: number;
+	readonly bottomRowY: number;
+	readonly visibleRows: number;
+	readonly theme: Theme;
+	readonly paintBorder: (s: string) => string;
+	readonly hoveredBadge: string | null;
+	readonly zones: readonly ComposerBottomBorderZone[];
+	readonly onScrollDown: (step: number) => void;
 }
 
 const frameGraphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -60,157 +86,148 @@ export function fitExactComposerWidth(text: string, targetWidth: number): string
 	return slicedW < targetWidth ? sliced + " ".repeat(targetWidth - slicedW) : sliced;
 }
 
-export function resolveComposerFrameBorderRgb(theme: Theme): RgbTuple {
-	const st = getSessionWorkflow();
-	const light = isLightTheme(theme);
-	if (st.mode === "plan") return light ? [180, 83, 9] : [196, 160, 92];
-	if (st.mode === "auto") return light ? [2, 132, 199] : [100, 178, 240];
-	if (st.isStreaming) return light ? [37, 99, 235] : [97, 175, 239];
+export function resolvePureComposerBorderRgb(
+	mode: string,
+	isStreaming: boolean,
+	light: boolean,
+): RgbTuple {
+	if (mode === "plan") return light ? [180, 83, 9] : [196, 160, 92];
+	if (mode === "auto") return light ? [2, 132, 199] : [100, 178, 240];
+	if (isStreaming) return light ? [37, 99, 235] : [97, 175, 239];
 	return light ? [148, 163, 184] : [76, 91, 115];
 }
 
-export function renderComposerTopBorder(params: {
-	readonly boxWidth: number;
+function selectFittingPills(
+	pills: readonly ComposerTopBorderPill[],
+	spanWidth: number,
+): { readonly fitting: readonly ComposerTopBorderPill[]; readonly pillsWidth: number } {
+	let fitting = [...pills];
+	const computeWidth = (list: readonly ComposerTopBorderPill[]): number =>
+		list.reduce((sum, p) => sum + visibleWidth(p.str) + 1, 0);
+	while (fitting.length > 0 && computeWidth(fitting) + 2 > spanWidth) {
+		fitting = fitting.slice(0, -1);
+	}
+	return { fitting, pillsWidth: computeWidth(fitting) };
+}
+
+function resolveTopLeftStatusPart(params: {
+	readonly spanWidth: number;
+	readonly pillsWidth: number;
 	readonly outerPad: number;
-	readonly pi: ExtensionAPI;
-	readonly ctx: ExtensionContext;
-	readonly theme: Theme;
 	readonly paintBorder: (s: string) => string;
-	readonly hoveredBadge: string | null;
-	readonly transientHint: ComposerTransientHint | undefined;
-	readonly statusProbe: ComposerWorkingIndicatorProbe;
-	readonly scrollOffset: number;
-	readonly visibleRows: number;
-	readonly onAbortActiveTurn: () => void;
-	readonly onScrollUp: (step: number) => void;
-}): { readonly line: string; readonly hits: HitBox[] } {
+	readonly resolveLeftStatus?: (
+		maxWidth: number,
+		pillsWidth: number,
+	) => ComposerTopBorderLeftStatus | undefined;
+	readonly hits: HitBox[];
+}): string {
+	const { spanWidth, pillsWidth, outerPad, paintBorder, resolveLeftStatus, hits } = params;
+	const maxStatusW = Math.max(1, spanWidth - pillsWidth - 4);
+	const statusInfo = resolveLeftStatus?.(maxStatusW, pillsWidth);
+	if (!statusInfo) return paintBorder("─");
+
+	const segW = visibleWidth(statusInfo.text);
+	if (segW <= 0 || segW + pillsWidth + 3 > spanWidth) {
+		return paintBorder("─");
+	}
+	if (
+		statusInfo.stopOffset !== undefined &&
+		statusInfo.stopWidth !== undefined &&
+		statusInfo.onStopClick
+	) {
+		const stopXStart = outerPad + 3 + statusInfo.stopOffset;
+		hits.push({
+			id: "working-stop",
+			xStart: stopXStart,
+			xEnd: stopXStart + statusInfo.stopWidth,
+			y: 0,
+			onClick: statusInfo.onStopClick,
+		});
+	}
+	return `${paintBorder("─")} ${statusInfo.text} `;
+}
+
+function renderScrollArrowSpan(params: {
+	readonly id: string;
+	readonly text: string;
+	readonly textWidth: number;
+	readonly leftDashes: number;
+	readonly rightDashes: number;
+	readonly xStart: number;
+	readonly y: number;
+	readonly paintBorder: (s: string) => string;
+	readonly onClick: () => void;
+	readonly hits: HitBox[];
+}): string {
+	params.hits.push({
+		id: params.id,
+		xStart: params.xStart,
+		xEnd: params.xStart + params.textWidth,
+		y: params.y,
+		onClick: params.onClick,
+	});
+	return `${params.paintBorder("─".repeat(params.leftDashes))}${params.text}${params.paintBorder("─".repeat(params.rightDashes))}`;
+}
+
+function formatScrollArrowText(
+	theme: Theme,
+	hoveredBadge: string | null,
+	id: string,
+	arrow: "↑" | "↓",
+	count: number,
+): string {
+	if (count <= 0) return "";
+	const label = ` ${arrow} ${count} `;
+	return hoveredBadge === id ? theme.fg("accent", label) : theme.fg("dim", label);
+}
+
+function createEmptyBorderResult(
+	outerPad: number,
+	paintBorder: (s: string) => string,
+	leftCorner: string,
+	rightCorner: string,
+): { readonly line: string; readonly hits: HitBox[] } {
+	const margin = " ".repeat(outerPad);
+	return {
+		line: `${margin}${paintBorder(leftCorner)}${paintBorder(rightCorner)}${margin}`,
+		hits: [],
+	};
+}
+
+export function renderPureComposerTopBorder(
+	vm: ComposerTopBorderViewModel,
+): { readonly line: string; readonly hits: HitBox[] } {
 	const {
 		boxWidth,
 		outerPad,
-		pi,
-		ctx,
 		theme,
 		paintBorder: bLine,
 		hoveredBadge,
-		transientHint,
-		statusProbe,
+		pills,
+		resolveLeftStatus,
 		scrollOffset,
 		visibleRows,
-		onAbortActiveTurn,
 		onScrollUp,
-	} = params;
+	} = vm;
 
-	const hits: HitBox[] = [];
 	const spanWidth = Math.max(0, boxWidth - 2);
-	const margin = " ".repeat(outerPad);
 	if (spanWidth === 0) {
-		return { line: `${margin}${bLine("╭")}${bLine("╮")}${margin}`, hits };
+		return createEmptyBorderResult(outerPad, bLine, "╭", "╮");
 	}
+	const hits: HitBox[] = [];
+	const margin = " ".repeat(outerPad);
 
-	const st = getSessionWorkflow();
-	const allPills: Array<{ id: string; str: string; onClick: () => void }> = [];
-	if (st.mode !== "always-approve") {
-		const meta = MODE_META[st.mode];
-		allPills.push({
-			id: "mode",
-			str: renderPill(meta.label, {
-				hovered: hoveredBadge === "mode",
-				active: true,
-				variant: st.mode === "plan" ? "warning" : "secondary",
-				theme,
-			}),
-			onClick: () => setSessionMode(pi, ctx, "always-approve"),
-		});
-	}
-	if (st.planLines.length > 0) {
-		const commentCount = Object.keys(st.planComments).length;
-		allPills.push({
-			id: "plan",
-			str: renderPill(
-				commentCount > 0
-					? t("composer.pill.planWithComments", { count: commentCount })
-					: t("composer.pill.plan"),
-				{
-					hovered: hoveredBadge === "plan",
-					active: true,
-					variant: "warning",
-					theme,
-				},
-			),
-			onClick: () => void showPlanApproval(pi, ctx),
-		});
-	}
-
-	let fittingPills = allPills;
-	const computePillsWidth = (list: typeof allPills) =>
-		list.reduce((sum, p) => sum + visibleWidth(p.str) + 1, 0);
-	while (fittingPills.length > 0 && computePillsWidth(fittingPills) + 2 > spanWidth) {
-		fittingPills = fittingPills.slice(0, -1);
-	}
-	const pillsWidth = computePillsWidth(fittingPills);
-
-	let leftStatus = "";
-	const activeTransientHint = !loadPiUiUserConfig().showShortcutsBar ? transientHint : undefined;
-	if (activeTransientHint) {
-		const hintRgb: RgbTuple = isLightTheme(theme) ? [180, 83, 9] : [229, 192, 123];
-		const maxHintW = Math.max(1, spanWidth - pillsWidth - 4);
-		const clippedHint = truncateToWidth(activeTransientHint.text, maxHintW, "…");
-		if (visibleWidth(clippedHint) > 0 && visibleWidth(clippedHint) + pillsWidth + 3 <= spanWidth) {
-			leftStatus = `${bLine("─")} ${fgRgb(hintRgb, clippedHint)} `;
-		}
-	} else if (
-		statusProbe.embedWorkingStatus &&
-		statusProbe.workingStatusIndicator?.kind === "working"
-	) {
-		const maxWorkingW = Math.max(1, spanWidth - pillsWidth - 4);
-		const customText = isComposerWorkingSuppressed()
-			? statusProbe.workingStatusIndicator.renderInBorder?.(maxWorkingW)
-			: undefined;
-		const workingSegment = renderInlineWorkingStatusBorder(maxWorkingW, {
-			theme,
-			stopHovered: hoveredBadge === "working-stop",
-			customText,
-		});
-		const segW = visibleWidth(workingSegment.text);
-		if (segW > 0 && segW + pillsWidth + 3 <= spanWidth) {
-			leftStatus = `${bLine("─")} ${workingSegment.text} `;
-			if (workingSegment.stopOffset !== undefined && workingSegment.stopWidth !== undefined) {
-				const stopXStart = outerPad + 3 + workingSegment.stopOffset;
-				hits.push({
-					id: "working-stop",
-					xStart: stopXStart,
-					xEnd: stopXStart + workingSegment.stopWidth,
-					y: 0,
-					onClick: onAbortActiveTurn,
-				});
-			}
-		}
-	} else if (
-		statusProbe.embedWorkingStatus &&
-		statusProbe.workingStatusIndicator &&
-		statusProbe.workingStatusIndicator.kind !== "working"
-	) {
-		const maxStatusW = Math.max(1, spanWidth - pillsWidth - 4);
-		let statusCandidate = statusProbe.workingStatusIndicator.renderInBorder?.(maxStatusW) ?? "";
-		if (visibleWidth(statusCandidate) + pillsWidth + 4 > spanWidth) {
-			statusCandidate = statusProbe.workingStatusIndicator.renderSpinnerInBorder?.(maxStatusW) ?? "";
-		}
-		if (
-			visibleWidth(statusCandidate) > 0 &&
-			visibleWidth(statusCandidate) + pillsWidth + 3 <= spanWidth
-		) {
-			leftStatus = `${bLine("─")} ${statusCandidate} `;
-		}
-	}
-
-	const leftPart = leftStatus || bLine("─");
+	const { fitting: fittingPills, pillsWidth } = selectFittingPills(pills, spanWidth);
+	const leftPart = resolveTopLeftStatusPart({
+		spanWidth,
+		pillsWidth,
+		outerPad,
+		paintBorder: bLine,
+		resolveLeftStatus,
+		hits,
+	});
 	const leftPartW = visibleWidth(leftPart);
-	const overflowLabel = scrollOffset > 0 ? ` ↑ ${scrollOffset} ` : "";
-	const overflowText = overflowLabel
-		? hoveredBadge === "scroll-up"
-			? theme.fg("accent", overflowLabel)
-			: theme.fg("dim", overflowLabel)
-		: "";
+	const overflowText = formatScrollArrowText(theme, hoveredBadge, "scroll-up", "↑", scrollOffset);
 	const overflowW = visibleWidth(overflowText);
 	const includeOverflow = overflowW > 0 && leftPartW + overflowW + pillsWidth + 1 <= spanWidth;
 
@@ -222,15 +239,18 @@ export function renderComposerTopBorder(params: {
 	if (includeOverflow) {
 		const leftDashes = Math.floor(fillCount / 2);
 		const rightDashes = fillCount - leftDashes;
-		const upXStart = outerPad + visibleWidth(row) + leftDashes;
-		hits.push({
+		row += renderScrollArrowSpan({
 			id: "scroll-up",
-			xStart: upXStart,
-			xEnd: upXStart + overflowW,
+			text: overflowText,
+			textWidth: overflowW,
+			leftDashes,
+			rightDashes,
+			xStart: outerPad + visibleWidth(row) + leftDashes,
 			y: 0,
+			paintBorder: bLine,
 			onClick: () => onScrollUp(-Math.max(1, visibleRows - 1)),
+			hits,
 		});
-		row += `${bLine("─".repeat(leftDashes))}${overflowText}${bLine("─".repeat(rightDashes))}`;
 	} else {
 		row += bLine("─".repeat(fillCount));
 	}
@@ -257,108 +277,31 @@ export function renderComposerTopBorder(params: {
 	return { line: fitExactComposerWidth(closed, boxWidth + outerPad * 2), hits };
 }
 
-export function renderComposerBottomBorder(params: {
-	readonly boxWidth: number;
-	readonly outerPad: number;
-	readonly hiddenBelow: number;
-	readonly bottomRowY: number;
-	readonly visibleRows: number;
-	readonly pi: ExtensionAPI;
-	readonly ctx: ExtensionContext;
-	readonly theme: Theme;
-	readonly paintBorder: (s: string) => string;
-	readonly hoveredBadge: string | null;
-	readonly onScrollDown: (step: number) => void;
-}): { readonly line: string; readonly hits: HitBox[] } {
+export function renderPureComposerBottomBorder(
+	vm: ComposerBottomBorderViewModel,
+): { readonly line: string; readonly hits: HitBox[] } {
 	const {
 		boxWidth,
 		outerPad,
 		hiddenBelow,
 		bottomRowY,
 		visibleRows,
-		pi,
-		ctx,
 		theme,
 		paintBorder: bLine,
 		hoveredBadge,
+		zones,
 		onScrollDown,
-	} = params;
+	} = vm;
 
-	const hits: HitBox[] = [];
 	const spanWidth = Math.max(0, boxWidth - 2);
-	const margin = " ".repeat(outerPad);
 	if (spanWidth === 0) {
-		return { line: `${margin}${bLine("╰")}${bLine("╯")}${margin}`, hits };
+		return createEmptyBorderResult(outerPad, bLine, "╰", "╯");
 	}
+	const hits: HitBox[] = [];
+	const margin = " ".repeat(outerPad);
 
-	const light = isLightTheme(theme);
-	const activePopover = getActiveComposerPopoverKind();
-
-	const downLabel = hiddenBelow > 0 ? ` ↓ ${hiddenBelow} ` : "";
-	const downText = downLabel
-		? hoveredBadge === "scroll-down"
-			? theme.fg("accent", downLabel)
-			: theme.fg("dim", downLabel)
-		: "";
+	const downText = formatScrollArrowText(theme, hoveredBadge, "scroll-down", "↓", hiddenBelow);
 	const downW = visibleWidth(downText);
-
-	let zones: Array<{ id: string; text: string; onClick: () => void }> = [];
-	if (spanWidth >= 32) {
-		const wf = getSessionWorkflow();
-		const modeMeta = MODE_META[wf.mode];
-		const thinkingLevel = pi.getThinkingLevel?.() ?? "off";
-		const rawModelLabel = ctx.model?.name || ctx.model?.id || t("composer.noModel");
-		const maxModelChars = Math.max(10, Math.min(28, spanWidth - 26));
-		const modelLabel = truncateToWidth(rawModelLabel, maxModelChars, "…");
-		const thinkingLabel = `(${thinkingLevel})`;
-		const modeLabel = modeMeta.label;
-
-		const paintZone = (
-			id: string,
-			popKind: "model" | "thinking" | "mode",
-			label: string,
-			modeRgb?: RgbTuple,
-		): string => {
-			const isHighlighted =
-				activePopover !== undefined ? activePopover === popKind : hoveredBadge === id;
-			if (isHighlighted) {
-				return fgRgb(light ? [29, 78, 216] : [125, 207, 255], label);
-			}
-			if (modeRgb) {
-				return fgRgb(modeRgb, label);
-			}
-			return theme.fg("muted", label);
-		};
-
-		const modeRgb: RgbTuple | undefined =
-			wf.mode === "plan"
-				? light
-					? [180, 83, 9]
-					: [229, 192, 123]
-				: wf.mode === "auto"
-					? light
-						? [2, 132, 199]
-						: [100, 178, 240]
-					: undefined;
-
-		zones = [
-			{
-				id: "popover-model",
-				text: paintZone("popover-model", "model", modelLabel),
-				onClick: () => openComposerPopover(pi, ctx, "model"),
-			},
-			{
-				id: "popover-thinking",
-				text: paintZone("popover-thinking", "thinking", thinkingLabel),
-				onClick: () => openComposerPopover(pi, ctx, "thinking"),
-			},
-			{
-				id: "popover-mode",
-				text: paintZone("popover-mode", "mode", modeLabel, modeRgb),
-				onClick: () => openComposerPopover(pi, ctx, "mode"),
-			},
-		];
-	}
 
 	const sep = theme.fg("dim", " · ");
 	const sepW = 3;
@@ -377,16 +320,18 @@ export function renderComposerBottomBorder(params: {
 	if (includeDown) {
 		const fillLeft = Math.max(0, availLeft - downW);
 		const leftDashes = Math.min(2, fillLeft);
-		const midDashes = fillLeft - leftDashes;
-		const downXStart = outerPad + 1 + leftDashes;
-		hits.push({
+		row += renderScrollArrowSpan({
 			id: "scroll-down",
-			xStart: downXStart,
-			xEnd: downXStart + downW,
+			text: downText,
+			textWidth: downW,
+			leftDashes,
+			rightDashes: fillLeft - leftDashes,
+			xStart: outerPad + 1 + leftDashes,
 			y: bottomRowY,
+			paintBorder: bLine,
 			onClick: () => onScrollDown(Math.max(1, visibleRows - 1)),
+			hits,
 		});
-		row += `${bLine("─".repeat(leftDashes))}${downText}${bLine("─".repeat(midDashes))}`;
 	} else {
 		row += bLine("─".repeat(availLeft));
 	}

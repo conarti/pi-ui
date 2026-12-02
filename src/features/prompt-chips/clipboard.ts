@@ -10,7 +10,7 @@ import {
 	SUPPORTED_DIRECT_IMAGE_MIMES,
 	type ClipboardImagePayload,
 } from "../../shared/host-runtime.ts";
-import { decodeBracketedPasteControlSequences, type RegisterImageChipInput } from "./registry.ts";
+import { decodeBracketedPasteControlSequences, type RegisterImageChipInput } from "./tokens.ts";
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
 
@@ -28,41 +28,48 @@ export function extensionForImageMime(mimeType: string): string {
 	}
 }
 
-export function normalizeCandidateImagePath(rawToken: string, cwd: string): string | undefined {
+function unwrapCandidateToken(rawToken: string): string | undefined {
 	let candidate = rawToken.trim();
 	if (!candidate || candidate.length > 4096 || /\p{Cc}/u.test(candidate)) {
 		return undefined;
 	}
-
 	if (candidate.startsWith("@") && candidate.length > 1) {
 		candidate = candidate.slice(1).trim();
 	}
-
-	if (
-		(candidate.startsWith("'") && candidate.endsWith("'") && candidate.length >= 2) ||
-		(candidate.startsWith('"') && candidate.endsWith('"') && candidate.length >= 2)
-	) {
-		candidate = candidate.slice(1, -1);
-	} else if (process.platform !== "win32" && candidate.includes("\\")) {
-		candidate = candidate.replace(/\\([ ()[\]{}'"&;!#$`~])/g, "$1");
+	const isSingleQuoted = candidate.startsWith("'") && candidate.endsWith("'");
+	const isDoubleQuoted = candidate.startsWith('"') && candidate.endsWith('"');
+	if ((isSingleQuoted || isDoubleQuoted) && candidate.length >= 2) {
+		return candidate.slice(1, -1);
 	}
+	if (process.platform !== "win32" && candidate.includes("\\")) {
+		return candidate.replace(/\\([ ()[\]{}'"&;!#$`~])/g, "$1");
+	}
+	return candidate;
+}
 
+function expandCandidateSchemeOrHome(candidate: string): string | undefined {
 	if (candidate.startsWith("file://")) {
 		try {
-			candidate = fileURLToPath(candidate);
+			return fileURLToPath(candidate);
 		} catch {
 			return undefined;
 		}
-	} else if (candidate === "~" || candidate.startsWith("~/")) {
-		candidate = join(homedir(), candidate.slice(1));
 	}
+	if (candidate === "~" || candidate.startsWith("~/")) {
+		return join(homedir(), candidate.slice(1));
+	}
+	return candidate;
+}
 
-	const ext = extname(candidate).toLowerCase();
-	if (!IMAGE_EXTENSIONS.has(ext)) {
+export function normalizeCandidateImagePath(rawToken: string, cwd: string): string | undefined {
+	const unwrapped = unwrapCandidateToken(rawToken);
+	if (!unwrapped) return undefined;
+	const expanded = expandCandidateSchemeOrHome(unwrapped);
+	if (!expanded) return undefined;
+	if (!IMAGE_EXTENSIONS.has(extname(expanded).toLowerCase())) {
 		return undefined;
 	}
-
-	return isAbsolute(candidate) ? candidate : resolve(cwd, candidate);
+	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 
 function readBmpDimensions(bytes: Uint8Array): { widthPx: number; heightPx: number } | null {
@@ -71,16 +78,37 @@ function readBmpDimensions(bytes: Uint8Array): { widthPx: number; heightPx: numb
 	}
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const dibHeaderSize = view.getUint32(14, true);
-	let widthPx = 0;
-	let heightPx = 0;
 	if (dibHeaderSize === 12) {
-		widthPx = view.getUint16(18, true);
-		heightPx = view.getUint16(20, true);
-	} else if (dibHeaderSize >= 16) {
-		widthPx = Math.abs(view.getInt32(18, true));
-		heightPx = Math.abs(view.getInt32(22, true));
+		const widthPx = view.getUint16(18, true);
+		const heightPx = view.getUint16(20, true);
+		return widthPx > 0 && heightPx > 0 ? { widthPx, heightPx } : null;
 	}
-	return widthPx > 0 && heightPx > 0 ? { widthPx, heightPx } : null;
+	if (dibHeaderSize >= 16) {
+		const widthPx = Math.abs(view.getInt32(18, true));
+		const heightPx = Math.abs(view.getInt32(22, true));
+		return widthPx > 0 && heightPx > 0 ? { widthPx, heightPx } : null;
+	}
+	return null;
+}
+
+function resolveImageDimensions(
+	bytes: Uint8Array,
+	base64Data: string,
+	mimeType: string,
+): { widthPx: number; heightPx: number } | null {
+	if (SUPPORTED_DIRECT_IMAGE_MIMES.has(mimeType)) {
+		return getImageDimensions(base64Data, mimeType);
+	}
+	return mimeType === "image/bmp" ? readBmpDimensions(bytes) : null;
+}
+
+export function readImageFileAsBase64Sync(filePath: string): string | undefined {
+	if (!filePath) return undefined;
+	try {
+		return readFileSync(filePath).toString("base64");
+	} catch {
+		return undefined;
+	}
 }
 
 export function tryReadImageFileSync(
@@ -97,11 +125,7 @@ export function tryReadImageFileSync(
 		const mimeType = sniffSupportedImageMimeType(bytes);
 		if (!mimeType) return undefined;
 		const base64Data = bytes.toString("base64");
-		const dims = SUPPORTED_DIRECT_IMAGE_MIMES.has(mimeType)
-			? getImageDimensions(base64Data, mimeType)
-			: mimeType === "image/bmp"
-				? readBmpDimensions(bytes)
-				: null;
+		const dims = resolveImageDimensions(bytes, base64Data, mimeType);
 		return {
 			filePath: resolvedPath,
 			fileName: basename(resolvedPath),
@@ -137,9 +161,7 @@ export function extractPastedImageFilesSync(
 	const found: RegisterImageChipInput[] = [];
 	for (const line of rawLines) {
 		const img = tryReadImageFileSync(line, cwd);
-		if (!img) {
-			return undefined;
-		}
+		if (!img) return undefined;
 		found.push(img);
 	}
 	return found.length > 0 ? found : undefined;
@@ -150,16 +172,19 @@ export async function materializeClipboardImagePayload(
 ): Promise<RegisterImageChipInput | null> {
 	if (!payload.bytes || payload.bytes.length === 0) return null;
 
-	const normalized = await normalizeClipboardImageBytes(payload.bytes, payload.mimeType, "image/png");
+	const normalized = await normalizeClipboardImageBytes(
+		payload.bytes,
+		payload.mimeType,
+		"image/png",
+	);
 	if (!normalized) return null;
 	const { bytes, mimeType } = normalized;
 
 	const ext = extensionForImageMime(mimeType);
-	const fileName = payload.fileName || (payload.filePath ? basename(payload.filePath) : `pi-clipboard-${randomUUID()}.${ext}`);
+	const fileName = payload.fileName || `pi-clipboard-${randomUUID()}.${ext}`;
 	const filePath = payload.filePath || join(tmpdir(), fileName);
-
 	if (!payload.filePath) {
-		writeFileSync(filePath, Buffer.from(bytes));
+		writeFileSync(filePath, bytes);
 	}
 
 	const base64Data = Buffer.from(bytes).toString("base64");

@@ -1,4 +1,5 @@
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
+import { getGlobalSlot } from "./global-slot.ts";
 import { t } from "./i18n.ts";
 
 export const COMPOSER_PLACEHOLDER = t("composer.placeholder");
@@ -92,55 +93,116 @@ export interface ComposerHooks<TEditor extends ComposerEditorPort = ComposerEdit
 	restoreUndoState?(snapshot: unknown, editor: TEditor): void;
 }
 
-const COMPOSER_HOOKS_KEY = Symbol.for("conarti.pi-ui.composer-hooks.v1");
-const COMPOSER_FEATURE_HOOKS_KEY = Symbol.for("conarti.pi-ui.composer-feature-hooks.v1");
+const PRIMARY_HOOK_KEY = "__primary__";
+const COMPOSER_HOOKS_REGISTRY_KEY = Symbol.for("conarti.pi-ui.composer-hooks-registry.v1");
 const ACTIVE_COMPOSER_KEY = Symbol.for("conarti.pi-ui.active-composer.v1");
 
-function getFeatureComposerHooksMap(): Map<string, ComposerHooks> {
-	const g = globalThis as Record<symbol, Map<string, ComposerHooks> | undefined>;
-	if (!g[COMPOSER_FEATURE_HOOKS_KEY]) {
-		g[COMPOSER_FEATURE_HOOKS_KEY] = new Map();
-	}
-	return g[COMPOSER_FEATURE_HOOKS_KEY]!;
+function getComposerHooksRegistry(): Map<string, ComposerHooks> {
+	return getGlobalSlot(COMPOSER_HOOKS_REGISTRY_KEY, () => new Map<string, ComposerHooks>());
 }
 
 export function getActiveComposerEditor<
 	TEditor extends ComposerEditorPort = ComposerEditorPort,
 >(): TEditor | undefined {
-	return (globalThis as Record<symbol, TEditor | undefined>)[ACTIVE_COMPOSER_KEY];
+	return Reflect.get(globalThis, ACTIVE_COMPOSER_KEY) as TEditor | undefined;
 }
 
 export function setActiveComposerEditor(editor: ComposerEditorPort | undefined): void {
-	(globalThis as Record<symbol, ComposerEditorPort | undefined>)[ACTIVE_COMPOSER_KEY] = editor;
+	Reflect.set(globalThis, ACTIVE_COMPOSER_KEY, editor);
 }
 
 export function registerComposerHooks<TEditor extends ComposerEditorPort = ComposerEditorPort>(
 	hooks: ComposerHooks<TEditor> | undefined,
 ): void {
-	(globalThis as Record<symbol, ComposerHooks | undefined>)[COMPOSER_HOOKS_KEY] = hooks as
-		| ComposerHooks
-		| undefined;
+	const registry = getComposerHooksRegistry();
+	if (hooks) {
+		registry.set(PRIMARY_HOOK_KEY, hooks as ComposerHooks);
+	} else {
+		registry.delete(PRIMARY_HOOK_KEY);
+	}
 }
 
 export function getComposerHooks<
 	TEditor extends ComposerEditorPort = ComposerEditorPort,
 >(): ComposerHooks<TEditor> | undefined {
-	return (globalThis as Record<symbol, ComposerHooks<TEditor> | undefined>)[COMPOSER_HOOKS_KEY];
+	return getComposerHooksRegistry().get(PRIMARY_HOOK_KEY) as ComposerHooks<TEditor> | undefined;
 }
 
 export function registerFeatureComposerHooks<
 	TEditor extends ComposerEditorPort = ComposerEditorPort,
 >(featureId: string, hooks: ComposerHooks<TEditor> | undefined): void {
-	const map = getFeatureComposerHooksMap();
+	const registry = getComposerHooksRegistry();
 	if (hooks) {
-		map.set(featureId, hooks as ComposerHooks);
+		registry.set(featureId, hooks as ComposerHooks);
 	} else {
-		map.delete(featureId);
+		registry.delete(featureId);
 	}
 }
 
 export function listAllComposerHooks(): ComposerHooks[] {
-	const primary = getComposerHooks();
-	const extras = [...getFeatureComposerHooksMap().values()];
-	return primary ? [primary, ...extras] : extras;
+	const registry = getComposerHooksRegistry();
+	const primary = registry.get(PRIMARY_HOOK_KEY);
+	const ordered: ComposerHooks[] = primary ? [primary] : [];
+	for (const [key, value] of registry.entries()) {
+		if (key !== PRIMARY_HOOK_KEY) {
+			ordered.push(value);
+		}
+	}
+	return ordered;
+}
+
+function someComposerHook(predicate: (hook: ComposerHooks) => boolean | undefined): boolean {
+	for (const hook of listAllComposerHooks()) {
+		if (predicate(hook)) return true;
+	}
+	return false;
+}
+
+function forEachComposerHook(visitor: (hook: ComposerHooks) => void): void {
+	for (const hook of listAllComposerHooks()) {
+		visitor(hook);
+	}
+}
+
+export function dispatchComposerInterceptInput(
+	data: string,
+	editor: ComposerEditorPort,
+): boolean {
+	return someComposerHook((hook) => hook.interceptInput?.(data, editor));
+}
+
+export function dispatchComposerEmptyDraftInput(
+	data: string,
+	editor: ComposerEditorPort,
+): boolean {
+	return someComposerHook((hook) => hook.interceptEmptyDraftInput?.(data, editor));
+}
+
+export function resolveComposerEmptyPlaceholder(editor: ComposerEditorPort): string | undefined {
+	for (const hook of listAllComposerHooks()) {
+		const candidate = hook.getEmptyPlaceholder?.(editor);
+		if (candidate) {
+			return candidate;
+		}
+	}
+	return undefined;
+}
+
+export function dispatchComposerEmptyPlaceholderClick(editor: ComposerEditorPort): boolean {
+	return someComposerHook((hook) => hook.onEmptyPlaceholderClick?.(editor));
+}
+
+export function hasComposerDraftAttachments(): boolean {
+	return someComposerHook((hook) => hook.hasDraftAttachments?.());
+}
+
+export function dispatchComposerDraftChanged(text: string, editor: ComposerEditorPort): void {
+	forEachComposerHook((hook) => hook.onDraftChanged?.(text, editor));
+}
+
+export function dispatchComposerPointerOrCursorChange(
+	info: ComposerPointerInfo,
+	editor: ComposerEditorPort,
+): void {
+	forEachComposerHook((hook) => hook.onPointerOrCursorChange?.(info, editor));
 }

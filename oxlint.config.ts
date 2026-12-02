@@ -22,7 +22,6 @@ const BANNED_FAKE_HOST_PATTERNS = [
 /* Только перечисленные граничные модули могут обращаться к node:fs (ADR-0008) */
 const ALLOWED_FS_SRC_FILES = [
 	"src/features/prompt-chips/clipboard.ts",
-	"src/features/prompt-chips/index.ts",
 	"src/features/prompt-suggestion/supersede-external.ts",
 	"src/features/subagent/runner.ts",
 	"src/features/tool-calls/config.ts",
@@ -37,6 +36,7 @@ const ALLOWED_FS_SRC_FILES = [
 const PURE_UNIT_TEST_FILES = [
 	"tests/animation-scheduler.test.ts",
 	"tests/check-standards.test.ts",
+	"tests/chrome-prompt-chips-deepened.test.ts",
 	"tests/composer-draft-core.test.ts",
 	"tests/host-peers.test.ts",
 	"tests/keyboard-layout.test.ts",

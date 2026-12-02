@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getGlobalSlot } from "./global-slot.ts";
 
 export type RenderRequester = () => void;
 export type AppActionRunner = (actionId: string) => boolean;
@@ -17,52 +18,48 @@ interface UiActionBridgeState {
 const BRIDGE_KEY = Symbol.for("conarti.pi-ui.ui-action-bridge.v1");
 
 function getBridgeState(): UiActionBridgeState {
-	const g = globalThis as Record<symbol, UiActionBridgeState | undefined>;
-	if (!g[BRIDGE_KEY]) {
-		g[BRIDGE_KEY] = {};
-	}
-	return g[BRIDGE_KEY]!;
+	return getGlobalSlot<UiActionBridgeState>(BRIDGE_KEY, () => ({}));
 }
 
-export function setRequestRender(fn: RenderRequester | undefined): void {
-	getBridgeState().requestRender = fn;
+function setSlot<K extends keyof UiActionBridgeState>(
+	key: K,
+	fn: UiActionBridgeState[K],
+): void {
+	getBridgeState()[key] = fn;
 }
 
-export function requestRender(): void {
-	getBridgeState().requestRender?.();
+function getSlot<K extends keyof UiActionBridgeState>(key: K): UiActionBridgeState[K] {
+	return getBridgeState()[key];
 }
 
-export function setAppActionRunner(fn: AppActionRunner | undefined): void {
-	getBridgeState().runAppAction = fn;
-}
+export const setRequestRender = (fn: RenderRequester | undefined): void =>
+	setSlot("requestRender", fn);
+export const requestRender = (): void => {
+	getSlot("requestRender")?.();
+};
 
-export function runAppAction(actionId: string): boolean {
-	return getBridgeState().runAppAction?.(actionId) ?? false;
-}
+export const setAppActionRunner = (fn: AppActionRunner | undefined): void =>
+	setSlot("runAppAction", fn);
+export const runAppAction = (actionId: string): boolean =>
+	getSlot("runAppAction")?.(actionId) ?? false;
 
-export function setShortcutsBarSync(fn: ShortcutsBarSynchronizer | undefined): void {
-	getBridgeState().syncShortcutsBar = fn;
-}
+export const setShortcutsBarSync = (fn: ShortcutsBarSynchronizer | undefined): void =>
+	setSlot("syncShortcutsBar", fn);
+export const syncShortcutsBarBridge = (): void => {
+	getSlot("syncShortcutsBar")?.();
+};
 
-export function syncShortcutsBarBridge(): void {
-	getBridgeState().syncShortcutsBar?.();
-}
+export const setModePopoverOpener = (fn: ModePopoverOpener | undefined): void =>
+	setSlot("openModePopover", fn);
+export const openModePopoverBridge = (pi: ExtensionAPI, ctx: ExtensionContext): void => {
+	getSlot("openModePopover")?.(pi, ctx);
+};
 
-export function setModePopoverOpener(fn: ModePopoverOpener | undefined): void {
-	getBridgeState().openModePopover = fn;
-}
-
-export function openModePopoverBridge(pi: ExtensionAPI, ctx: ExtensionContext): void {
-	getBridgeState().openModePopover?.(pi, ctx);
-}
-
-export function setCommandPaletteOpener(fn: CommandPaletteOpener | undefined): void {
-	getBridgeState().openCommandPalette = fn;
-}
-
-export function openCommandPaletteBridge(pi: ExtensionAPI, ctx: ExtensionContext): void {
-	void getBridgeState().openCommandPalette?.(pi, ctx);
-}
+export const setCommandPaletteOpener = (fn: CommandPaletteOpener | undefined): void =>
+	setSlot("openCommandPalette", fn);
+export const openCommandPaletteBridge = (pi: ExtensionAPI, ctx: ExtensionContext): void => {
+	void getSlot("openCommandPalette")?.(pi, ctx);
+};
 
 export function resetUiActionBridge(): void {
 	const state = getBridgeState();

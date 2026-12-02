@@ -14,12 +14,14 @@ import {
 	themeFgRgb,
 	type HitBox,
 	type RgbTuple,
+	type ThemeSurfacePalette,
 } from "../../shared/ansi.ts";
 import {
 	formatTildeWorkspacePath,
 	measureContextWindowUsage,
 } from "../../shared/context-window.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, copyToClipboard } from "../../shared/runtime-hooks.ts";
@@ -30,6 +32,7 @@ import { showContextInspector } from "../context-inspector/index.ts";
 const GIT_BRANCH_CACHE_KEY = Symbol.for("conarti.pi-ui.git-branch-cache.v1");
 const GIT_BRANCH_TTL_MS = 6_000;
 const FRACTIONAL_BLOCKS = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"] as const;
+const EMPTY_HEADER_LINES: string[] = [];
 
 interface GitBranchCacheEntry {
 	branch: string | null;
@@ -37,12 +40,45 @@ interface GitBranchCacheEntry {
 	inflight: boolean;
 }
 
+interface HeaderContextUsage {
+	readonly usageKey: string;
+	readonly usedTokens: number;
+	readonly contextWindow: number;
+	readonly percent: number;
+}
+
+interface HeaderContextSlotParams {
+	readonly theme: Theme;
+	readonly palette: ThemeSurfacePalette;
+	readonly usedStr: string;
+	readonly winStr: string;
+	readonly percent: number;
+	readonly slotWidth: number;
+	readonly hovered: boolean;
+}
+
+interface HeaderLeftParams {
+	readonly theme: Theme;
+	readonly palette: ThemeSurfacePalette;
+	readonly gitBranch: string | null;
+	readonly tildePath: string;
+	readonly hovered: boolean;
+}
+
+interface HeaderLayoutParams {
+	readonly width: number;
+	readonly pinnedMode: boolean;
+	readonly theme: Theme;
+	readonly cwd: string;
+	readonly gitBranch: string | null;
+	readonly usage: HeaderContextUsage;
+	readonly hoveredId: string | null;
+	readonly onCopyPath: (tildePath: string) => void;
+	readonly onOpenContext: () => void;
+}
+
 function getGitBranchCache(): Map<string, GitBranchCacheEntry> {
-	const g = globalThis as Record<symbol, Map<string, GitBranchCacheEntry> | undefined>;
-	if (!g[GIT_BRANCH_CACHE_KEY]) {
-		g[GIT_BRANCH_CACHE_KEY] = new Map();
-	}
-	return g[GIT_BRANCH_CACHE_KEY]!;
+	return getGlobalSlot(GIT_BRANCH_CACHE_KEY, () => new Map<string, GitBranchCacheEntry>());
 }
 
 function detectGitBranchSync(cwd: string): string | null {
@@ -50,24 +86,42 @@ function detectGitBranchSync(cwd: string): string | null {
 		const out = execFileSync("git", ["symbolic-ref", "--short", "HEAD"], {
 			cwd,
 			encoding: "utf8",
+			timeout: 400,
 			stdio: ["ignore", "pipe", "ignore"],
-			timeout: 150,
 		}).trim();
 		if (out) return out;
 	} catch {
-		/* Пробуем detached HEAD ниже */
+		/* Detached HEAD or non-git directory; try short rev below. */
 	}
 	try {
 		const rev = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
 			cwd,
 			encoding: "utf8",
+			timeout: 400,
 			stdio: ["ignore", "pipe", "ignore"],
-			timeout: 150,
 		}).trim();
 		return rev ? `@${rev}` : null;
 	} catch {
 		return null;
 	}
+}
+
+function primeGitBranchOnMount(cwd: string): void {
+	const cache = getGitBranchCache();
+	if (cache.has(cwd)) return;
+	cache.set(cwd, {
+		branch: detectGitBranchSync(cwd),
+		updatedAt: Date.now(),
+		inflight: false,
+	});
+}
+
+function applyGitBranchResult(entry: GitBranchCacheEntry, next: string | null): void {
+	const changed = entry.branch !== next;
+	entry.branch = next;
+	entry.updatedAt = Date.now();
+	entry.inflight = false;
+	if (changed) requestRender();
 }
 
 export function refreshGitBranchAsync(cwd: string): void {
@@ -89,11 +143,7 @@ export function refreshGitBranchAsync(cwd: string): void {
 		(err, stdout) => {
 			const trimmed = typeof stdout === "string" ? stdout.trim() : "";
 			if (!err && trimmed) {
-				const changed = entry.branch !== trimmed;
-				entry.branch = trimmed;
-				entry.updatedAt = Date.now();
-				entry.inflight = false;
-				if (changed) requestRender();
+				applyGitBranchResult(entry, trimmed);
 				return;
 			}
 			execFile(
@@ -102,12 +152,7 @@ export function refreshGitBranchAsync(cwd: string): void {
 				{ cwd, encoding: "utf8", timeout: 400 },
 				(revErr, revOut) => {
 					const rev = !revErr && typeof revOut === "string" ? revOut.trim() : "";
-					const next = rev ? `@${rev}` : null;
-					const changed = entry.branch !== next;
-					entry.branch = next;
-					entry.updatedAt = Date.now();
-					entry.inflight = false;
-					if (changed) requestRender();
+					applyGitBranchResult(entry, rev ? `@${rev}` : null);
 				},
 			);
 		},
@@ -118,13 +163,13 @@ function readCachedGitBranch(cwd: string): string | null {
 	const cache = getGitBranchCache();
 	const existing = cache.get(cwd);
 	if (!existing) {
-		const initial = detectGitBranchSync(cwd);
 		cache.set(cwd, {
-			branch: initial,
-			updatedAt: Date.now(),
+			branch: null,
+			updatedAt: 0,
 			inflight: false,
 		});
-		return initial;
+		refreshGitBranchAsync(cwd);
+		return null;
 	}
 	if (Date.now() - existing.updatedAt > GIT_BRANCH_TTL_MS) {
 		refreshGitBranchAsync(cwd);
@@ -156,7 +201,117 @@ export function renderHeaderContextHoverBar(
 	return delta > 0 ? `${" ".repeat(delta)}${result}` : truncateToWidth(result, targetWidth, "");
 }
 
-const EMPTY_HEADER_LINES: string[] = [];
+function formatWorkspaceLabel(params: HeaderLeftParams): string {
+	const { theme, palette, gitBranch, tildePath, hovered } = params;
+	const branchStyled = gitBranch
+		? `${hovered ? theme.fg("muted", gitBranch) : themeFgRgb(theme, palette.codeMetaFg, gitBranch)} `
+		: "";
+	const pathStyled = hovered
+		? themeFgRgb(theme, palette.accentBright, tildePath)
+		: theme.fg("text", tildePath);
+	return `${branchStyled}${pathStyled}`;
+}
+
+function pickContextBarRgb(percent: number, palette: ThemeSurfacePalette): RgbTuple {
+	if (percent >= 85) return palette.danger;
+	if (percent >= 70) return palette.warning;
+	return palette.accentBright;
+}
+
+function formatHeaderContextSlot(params: HeaderContextSlotParams): string {
+	const { theme, palette, usedStr, winStr, percent, slotWidth, hovered } = params;
+	if (slotWidth === 0) return "";
+	if (hovered) {
+		const barRgb = pickContextBarRgb(percent, palette);
+		return renderHeaderContextHoverBar(percent, slotWidth, barRgb, palette.codeHeaderBg, theme);
+	}
+	const rawStyled = `${theme.fg("text", usedStr)} ${themeFgRgb(theme, palette.codeMetaFg, `/ ${winStr}`)}`;
+	const padLead = " ".repeat(Math.max(0, slotWidth - visibleWidth(rawStyled)));
+	return truncateToWidth(`${padLead}${rawStyled}`, slotWidth, "…");
+}
+
+function computeHeaderContextSlotWidth(
+	available: number,
+	restPlain: string,
+	gapWidth: number,
+): number {
+	if (available < 14) return 0;
+	return Math.min(available - gapWidth - 1, Math.max(11, visibleWidth(restPlain)));
+}
+
+function buildHeaderLayout(params: HeaderLayoutParams): {
+	readonly lines: string[];
+	readonly hits: HitBox[];
+} {
+	const { width, pinnedMode, theme, cwd, gitBranch, usage, hoveredId } = params;
+	const palette = getThemeSurfacePalette(theme);
+	const outerPad = computeOuterCanvasMargin(width);
+	const contentRowY = pinnedMode ? 1 : 0;
+	const tildePath = formatTildeWorkspacePath(cwd);
+
+	const leftContent = formatWorkspaceLabel({
+		theme,
+		palette,
+		gitBranch,
+		tildePath,
+		hovered: hoveredId === "workspace",
+	});
+	const usedStr = formatCompactTokens(usage.usedTokens);
+	const winStr = formatCompactTokens(usage.contextWindow);
+	const gapWidth = 2;
+	const slotWidth = computeHeaderContextSlotWidth(
+		width - outerPad * 2,
+		`${usedStr} / ${winStr}`,
+		gapWidth,
+	);
+	const ctxRendered = formatHeaderContextSlot({
+		theme,
+		palette,
+		usedStr,
+		winStr,
+		percent: usage.percent,
+		slotWidth,
+		hovered: hoveredId === "context",
+	});
+
+	const rightTotalW = visibleWidth(ctxRendered) + outerPad;
+	const minGap = slotWidth > 0 ? gapWidth : 0;
+	const maxLeftW = width - outerPad - rightTotalW - minGap;
+	const clippedLeft =
+		visibleWidth(leftContent) > maxLeftW
+			? truncateToWidth(leftContent, maxLeftW, "…")
+			: leftContent;
+	const leftW = visibleWidth(clippedLeft);
+	const middleSpaces = Math.max(minGap, width - outerPad - leftW - rightTotalW);
+
+	const hits: HitBox[] = [
+		{
+			id: "workspace",
+			xStart: outerPad,
+			xEnd: outerPad + Math.max(0, leftW - 1),
+			y: contentRowY,
+			onClick: () => params.onCopyPath(tildePath),
+		},
+	];
+	const ctxW = visibleWidth(ctxRendered);
+	if (ctxW > 0) {
+		const ctxX = outerPad + leftW + middleSpaces;
+		hits.push({
+			id: "context",
+			xStart: ctxX,
+			xEnd: ctxX + Math.max(0, ctxW - 1),
+			y: contentRowY,
+			onClick: params.onOpenContext,
+		});
+	}
+
+	const contentRow = `${" ".repeat(outerPad)}${clippedLeft}${" ".repeat(middleSpaces)}${ctxRendered}${" ".repeat(outerPad)}`;
+	const paddedContent = contentRow + " ".repeat(Math.max(0, width - visibleWidth(contentRow)));
+	const lines = pinnedMode
+		? [" ".repeat(width), paddedContent, " ".repeat(width)]
+		: [paddedContent];
+	return { lines, hits };
+}
 
 class SessionHeaderView implements Component {
 	private hoveredId: string | null = null;
@@ -179,7 +334,7 @@ class SessionHeaderView implements Component {
 		private readonly getTheme: () => Theme,
 		private readonly pinnedMode: boolean,
 	) {
-		readCachedGitBranch(ctx.cwd);
+		primeGitBranchOnMount(ctx.cwd);
 	}
 
 	isVisible = (viewport: { width: number; height: number }): boolean => {
@@ -200,12 +355,7 @@ class SessionHeaderView implements Component {
 		this.renderCache = undefined;
 	}
 
-	private resolveContextUsage(): {
-		readonly usageKey: string;
-		readonly usedTokens: number;
-		readonly contextWindow: number;
-		readonly percent: number;
-	} {
+	private resolveContextUsage(): HeaderContextUsage {
 		const sm = this.ctx.sessionManager as
 			| { getSessionId?: () => string; getLeafId?: () => string | null }
 			| undefined;
@@ -225,12 +375,48 @@ class SessionHeaderView implements Component {
 		};
 	}
 
+	private findHit(event: TuiMouseEvent): HitBox | undefined {
+		return this.hits.find(
+			(h) => event.y === (h.y ?? 0) && event.x >= h.xStart && event.x <= h.xEnd,
+		);
+	}
+
+	private handleHoverMove(matched: HitBox | undefined): TuiMouseEventResult | undefined {
+		const nextId = matched?.id ?? null;
+		if (nextId) {
+			claimHover(this.hoverOwner, () => {
+				if (this.hoveredId !== null) {
+					this.hoveredId = null;
+					requestRender();
+				}
+			});
+		}
+		if (nextId !== this.hoveredId) {
+			this.hoveredId = nextId;
+			return { handled: true, render: true };
+		}
+		return undefined;
+	}
+
+	private handleLeftClick(
+		event: TuiMouseEvent,
+		matched: HitBox,
+	): TuiMouseEventResult | undefined {
+		if (event.type === "press") {
+			return { handled: true, render: false };
+		}
+		if (event.type === "click") {
+			matched.onClick();
+			return { handled: true, render: true };
+		}
+		return undefined;
+	}
+
 	render(width: number): string[] {
 		if (width <= 0 || !isSlotOwnedByPiUi("header")) {
 			this.hits = [];
 			return EMPTY_HEADER_LINES;
 		}
-
 		const isFullscreen = Boolean(getActiveHostRuntime()?.isFullscreen);
 		if (!this.pinnedMode && isFullscreen) {
 			this.hits = [];
@@ -239,132 +425,45 @@ class SessionHeaderView implements Component {
 
 		const theme = this.getTheme();
 		const gitBranch = readCachedGitBranch(this.ctx.cwd);
-		const { usageKey, usedTokens, contextWindow, percent } = this.resolveContextUsage();
-		const renderKey = `${width}:${this.pinnedMode ? 1 : 0}:${isFullscreen ? 1 : 0}:${this.hoveredId ?? ""}:${this.ctx.cwd}:${gitBranch}:${usageKey}`;
+		const usage = this.resolveContextUsage();
+		const renderKey = `${width}:${this.pinnedMode ? 1 : 0}:${isFullscreen ? 1 : 0}:${this.hoveredId ?? ""}:${this.ctx.cwd}:${gitBranch}:${usage.usageKey}`;
 		if (this.renderCache && this.renderCache.key === renderKey && this.renderCache.theme === theme) {
 			this.hits = this.renderCache.hits;
 			return this.renderCache.lines;
 		}
 
-		this.hits = [];
-		const palette = getThemeSurfacePalette(theme);
-		const outerPad = computeOuterCanvasMargin(width);
-		const contentRowY = this.pinnedMode ? 1 : 0;
-		const tildePath = formatTildeWorkspacePath(this.ctx.cwd);
-
-		const isWorkspaceHov = this.hoveredId === "workspace";
-		const branchStyled = gitBranch
-			? `${isWorkspaceHov ? theme.fg("muted", gitBranch) : themeFgRgb(theme, palette.codeMetaFg, gitBranch)} `
-			: "";
-		const pathStyled = isWorkspaceHov
-			? themeFgRgb(theme, palette.accentBright, tildePath)
-			: theme.fg("text", tildePath);
-		const leftContent = `${branchStyled}${pathStyled}`;
-		const usedStr = formatCompactTokens(usedTokens);
-		const winStr = formatCompactTokens(contextWindow);
-		const restPlain = `${usedStr} / ${winStr}`;
-		const available = width - outerPad * 2;
-		const gapWidth = 2;
-		const slotWidth = available < 14 ? 0 : Math.min(available - gapWidth - 1, Math.max(11, visibleWidth(restPlain)));
-		const isCtxHov = this.hoveredId === "context";
-
-		let ctxRendered: string;
-		if (slotWidth === 0) {
-			ctxRendered = "";
-		} else if (isCtxHov) {
-			const barRgb =
-				percent >= 85 ? palette.danger : percent >= 70 ? palette.warning : palette.accentBright;
-			ctxRendered = renderHeaderContextHoverBar(
-				percent,
-				slotWidth,
-				barRgb,
-				palette.codeHeaderBg,
-				theme,
-			);
-		} else {
-			const rawStyled = `${theme.fg("text", usedStr)} ${themeFgRgb(theme, palette.codeMetaFg, `/ ${winStr}`)}`;
-			const padLead = " ".repeat(Math.max(0, slotWidth - visibleWidth(rawStyled)));
-			ctxRendered = truncateToWidth(`${padLead}${rawStyled}`, slotWidth, "…");
-		}
-
-		const rightTotalW = visibleWidth(ctxRendered) + outerPad;
-		const minGap = slotWidth > 0 ? gapWidth : 0;
-		const maxLeftW = width - outerPad - rightTotalW - minGap;
-		const clippedLeft =
-			visibleWidth(leftContent) > maxLeftW
-				? truncateToWidth(leftContent, maxLeftW, "…")
-				: leftContent;
-		const leftW = visibleWidth(clippedLeft);
-		const middleSpaces = Math.max(minGap, width - outerPad - leftW - rightTotalW);
-
-		this.hits.push({
-			id: "workspace",
-			xStart: outerPad,
-			xEnd: outerPad + Math.max(0, leftW - 1),
-			y: contentRowY,
-			onClick: () => {
+		const { lines, hits } = buildHeaderLayout({
+			width,
+			pinnedMode: this.pinnedMode,
+			theme,
+			cwd: this.ctx.cwd,
+			gitBranch,
+			usage,
+			hoveredId: this.hoveredId,
+			onCopyPath: (tildePath) => {
 				copyToClipboard(this.ctx.cwd);
 				this.ctx.ui.notify(t("header.copiedPath", { path: tildePath }), "info");
 			},
+			onOpenContext: () => void showContextInspector(this.pi, this.ctx),
 		});
-
-		const ctxX = outerPad + leftW + middleSpaces;
-		const ctxW = visibleWidth(ctxRendered);
-		if (ctxW > 0) this.hits.push({
-			id: "context",
-			xStart: ctxX,
-			xEnd: ctxX + Math.max(0, ctxW - 1),
-			y: contentRowY,
-			onClick: () => void showContextInspector(this.pi, this.ctx),
-		});
-
-		const contentRow = `${" ".repeat(outerPad)}${clippedLeft}${" ".repeat(middleSpaces)}${ctxRendered}${" ".repeat(outerPad)}`;
-		const paddedContent = contentRow + " ".repeat(Math.max(0, width - visibleWidth(contentRow)));
-
-		const lines = this.pinnedMode
-			? [" ".repeat(width), paddedContent, " ".repeat(width)]
-			: [paddedContent];
+		this.hits = hits;
 		this.renderCache = {
 			key: renderKey,
 			theme,
 			lines,
-			hits: [...this.hits],
+			hits: [...hits],
 		};
 		return lines;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		const matched = this.hits.find(
-			(h) => event.y === (h.y ?? 0) && event.x >= h.xStart && event.x <= h.xEnd,
-		);
-
+		const matched = this.findHit(event);
 		if (event.type === "move") {
-			const nextId = matched?.id ?? null;
-			if (nextId) {
-				claimHover(this.hoverOwner, () => {
-					if (this.hoveredId !== null) {
-						this.hoveredId = null;
-						requestRender();
-					}
-				});
-			}
-			if (nextId !== this.hoveredId) {
-				this.hoveredId = nextId;
-				return { handled: true, render: true };
-			}
-			return undefined;
+			return this.handleHoverMove(matched);
 		}
-
 		if (event.button === "left" && matched) {
-			if (event.type === "press") {
-				return { handled: true, render: false };
-			}
-			if (event.type === "click") {
-				matched.onClick();
-				return { handled: true, render: true };
-			}
+			return this.handleLeftClick(event, matched);
 		}
-
 		return undefined;
 	}
 }

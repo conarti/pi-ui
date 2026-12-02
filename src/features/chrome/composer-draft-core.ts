@@ -1,6 +1,17 @@
-import { matchesKey, visibleWidth } from "@earendil-works/pi-tui";
-import type { ComposerVisualSlice } from "../../shared/composer-port.ts";
+import {
+	matchesKey,
+	visibleWidth,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
+import type { HitBox } from "../../shared/ansi.ts";
+import type { ComposerPointerInfo, ComposerVisualSlice } from "../../shared/composer-port.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+
+export {
+	computeAtomicChipSpaceCollapseDelete,
+	computeChipAutoSpaceInsertion,
+} from "./composer-atomic-nav.ts";
 
 export type ComposerTransientHintKind = "esc-clear" | "ctrl-c-stop";
 
@@ -66,6 +77,25 @@ export function resolveActiveTransientHint(
 	return { active: hint, expired: false };
 }
 
+function splitTrailingPasteStartPrefix(data: string): {
+	readonly data: string;
+	readonly nextPendingPrefix: string;
+} {
+	for (
+		let prefixLen = Math.min(BRACKETED_PASTE_START.length - 1, data.length);
+		prefixLen >= 2;
+		prefixLen -= 1
+	) {
+		if (data.endsWith(BRACKETED_PASTE_START.slice(0, prefixLen))) {
+			return {
+				data: data.slice(0, -prefixLen),
+				nextPendingPrefix: data.slice(-prefixLen),
+			};
+		}
+	}
+	return { data, nextPendingPrefix: "" };
+}
+
 /**
  * Склеивает разорванные на границе чанка префиксы `\x1b[200~`, чтобы хостовый `Editor`
  * корректно входил в режим `isInPaste` без утечки управляющих байтов в черновик.
@@ -75,26 +105,14 @@ export function reassemblePasteStartPrefix(
 	isInPaste: boolean,
 	pendingPrefix: string,
 ): { readonly data: string; readonly nextPendingPrefix: string } {
-	let data = rawData;
-	let nextPendingPrefix = pendingPrefix;
-	if (!isInPaste && nextPendingPrefix.length > 0) {
-		data = `${nextPendingPrefix}${rawData}`;
-		nextPendingPrefix = "";
+	if (isInPaste) {
+		return { data: rawData, nextPendingPrefix: pendingPrefix };
 	}
-	if (!isInPaste && data.length > 0 && !data.includes(BRACKETED_PASTE_START)) {
-		for (
-			let prefixLen = Math.min(BRACKETED_PASTE_START.length - 1, data.length);
-			prefixLen >= 2;
-			prefixLen -= 1
-		) {
-			if (data.endsWith(BRACKETED_PASTE_START.slice(0, prefixLen))) {
-				nextPendingPrefix = data.slice(-prefixLen);
-				data = data.slice(0, -prefixLen);
-				break;
-			}
-		}
+	const combined = pendingPrefix.length > 0 ? `${pendingPrefix}${rawData}` : rawData;
+	if (combined.length === 0 || combined.includes(BRACKETED_PASTE_START)) {
+		return { data: combined, nextPendingPrefix: "" };
 	}
-	return { data, nextPendingPrefix };
+	return splitTrailingPasteStartPrefix(combined);
 }
 
 /**
@@ -112,146 +130,6 @@ export function splitInPasteChunkAtEndMarker(
 		};
 	}
 	return undefined;
-}
-
-/**
- * Склеивает базовые графемные/словесные сегменты внутри диапазонов атомарных `Prompt Chip`.
- */
-export function mergeAtomicTokenSegments(
-	baseSegments: Iterable<Intl.SegmentData>,
-	spans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
-	text: string,
-): Intl.SegmentData[] {
-	const merged: Intl.SegmentData[] = [];
-	let spanIdx = 0;
-	for (const seg of baseSegments) {
-		while (spanIdx < spans.length && spans[spanIdx]!.end <= seg.index) {
-			spanIdx += 1;
-		}
-		const span = spanIdx < spans.length ? spans[spanIdx] : undefined;
-		if (span && seg.index >= span.start && seg.index < span.end) {
-			if (seg.index === span.start) {
-				merged.push({
-					segment: text.slice(span.start, span.end),
-					index: span.start,
-					input: text,
-				});
-			}
-		} else {
-			merged.push(seg);
-		}
-	}
-	return merged;
-}
-
-/**
- * Чистый расчёт позиции каретки при переходе на слово влево с учётом атомарных чипов.
- */
-export function computeAtomicWordBackwardStep(
-	line: string,
-	cursorCol: number,
-	spans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
-):
-	| { readonly kind: "jump-to-span"; readonly targetCol: number }
-	| { readonly kind: "delegate-with-floor"; readonly minCol: number } {
-	let nonWsCol = cursorCol;
-	while (nonWsCol > 0 && /\s/u.test(line[nonWsCol - 1] ?? "")) {
-		if (spans.some((s) => s.end === nonWsCol)) break;
-		nonWsCol -= 1;
-	}
-	const hitSpan = spans.find((s) => s.start < nonWsCol && nonWsCol <= s.end);
-	if (hitSpan) {
-		return { kind: "jump-to-span", targetCol: hitSpan.start };
-	}
-	const minCol = spans.reduce(
-		(maxEnd, s) => (s.end <= nonWsCol && s.end > maxEnd ? s.end : maxEnd),
-		0,
-	);
-	return { kind: "delegate-with-floor", minCol };
-}
-
-/**
- * Чистый расчёт позиции каретки при переходе на слово вправо с учётом атомарных чипов.
- */
-export function computeAtomicWordForwardStep(
-	line: string,
-	cursorCol: number,
-	spans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
-):
-	| { readonly kind: "jump-to-span"; readonly targetCol: number }
-	| { readonly kind: "delegate-with-ceiling"; readonly maxCol: number } {
-	let nonWsCol = cursorCol;
-	while (nonWsCol < line.length && /\s/u.test(line[nonWsCol] ?? "")) {
-		if (spans.some((s) => s.start === nonWsCol)) break;
-		nonWsCol += 1;
-	}
-	const hitSpan = spans.find((s) => s.start <= nonWsCol && nonWsCol < s.end);
-	if (hitSpan) {
-		return { kind: "jump-to-span", targetCol: hitSpan.end };
-	}
-	const maxCol = spans.reduce(
-		(minStart, s) => (s.start > nonWsCol && s.start < minStart ? s.start : minStart),
-		line.length,
-	);
-	return { kind: "delegate-with-ceiling", maxCol };
-}
-
-/**
- * Вычисляет текст вставки для любого вида `Prompt Chip` (`Image`, `Paste`, `Quote`)
- * с едиными одиночными пробелами вокруг и смещением каретки перед правым текстом.
- */
-export function computeChipAutoSpaceInsertion(
-	token: string,
-	beforeChar: string,
-	afterChar: string,
-	options?: { readonly trailingSpace?: boolean },
-): { readonly textToInsert: string; readonly stepCursorLeft: boolean } | undefined {
-	if (!token) return undefined;
-	const alwaysTrailSpace = options?.trailingSpace ?? true;
-	const lead = beforeChar && !/\s/u.test(beforeChar) ? " " : "";
-	const trail = alwaysTrailSpace
-		? !afterChar || !/\s/u.test(afterChar)
-			? " "
-			: ""
-		: afterChar && !/\s/u.test(afterChar)
-			? " "
-			: "";
-	const stepCursorLeft = Boolean(afterChar && !/\s/u.test(afterChar) && trail === " ");
-	return {
-		textToInsert: `${lead}${token}${trail}`,
-		stepCursorLeft,
-	};
-}
-
-/**
- * Вычисляет новую строку и позицию каретки при удалении атомарного чипа (`Backspace`/`Delete`)
- * со схлопыванием дублирующегося пробела, когда чип окружён пробелами с обеих сторон.
- */
-export function computeAtomicChipSpaceCollapseDelete(
-	lines: readonly string[],
-	cursorLine: number,
-	cursorCol: number,
-	direction: "backward" | "forward",
-	spans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
-): { readonly nextLines: string[]; readonly nextCursorCol: number } | undefined {
-	if (spans.length === 0) return undefined;
-	const line = lines[cursorLine] ?? "";
-	const hit =
-		direction === "backward"
-			? spans.find((s) => s.end === cursorCol)
-			: spans.find((s) => s.start === cursorCol);
-	if (!hit) return undefined;
-
-	const hasLeadingSpace = hit.start > 0 && line[hit.start - 1] === " ";
-	const hasTrailingSpace = hit.end < line.length && line[hit.end] === " ";
-	if (!hasLeadingSpace || !hasTrailingSpace) return undefined;
-
-	const nextLines = [...lines];
-	nextLines[cursorLine] = `${line.slice(0, hit.start)}${line.slice(hit.end + 1)}`;
-	return {
-		nextLines,
-		nextCursorCol: hit.start,
-	};
 }
 
 /**
@@ -305,8 +183,7 @@ export function hitTestComposerSpanAtMouse<
 		params;
 	if (mouseY < 1 || mouseY > visibleRows) return undefined;
 
-	const visualIdx = scrollOffset + (mouseY - 1);
-	const vl = visualLines[visualIdx];
+	const vl = visualLines[scrollOffset + (mouseY - 1)];
 	if (!vl) return undefined;
 
 	const logicalLine = lines[vl.logicalLine] ?? "";
@@ -322,6 +199,20 @@ export function hitTestComposerSpanAtMouse<
 		}
 	}
 	return undefined;
+}
+
+function findSpanMatchingCursor<TSpan extends { readonly start: number; readonly end: number }>(
+	spans: ReadonlyArray<TSpan>,
+	line: string,
+	cursorCol: number,
+): TSpan | undefined {
+	const inside = spans.find((s) => s.start <= cursorCol && cursorCol < s.end);
+	if (inside) return inside;
+	return spans.find(
+		(s) =>
+			s.end === cursorCol ||
+			(cursorCol === s.end + 1 && line[s.end] === " " && cursorCol === line.length),
+	);
 }
 
 /**
@@ -354,16 +245,7 @@ export function hitTestComposerSpanAtCursor<
 	if (!focused) return undefined;
 	const line = lines[cursorLine] ?? "";
 	if (!line) return undefined;
-	const spans = findSpans(line);
-	if (spans.length === 0) return undefined;
-
-	const matched =
-		spans.find((s) => s.start <= cursorCol && cursorCol < s.end) ??
-		spans.find(
-			(s) =>
-				s.end === cursorCol ||
-				(cursorCol === s.end + 1 && line[s.end] === " " && cursorCol === line.length),
-		);
+	const matched = findSpanMatchingCursor(findSpans(line), line, cursorCol);
 	if (!matched) return undefined;
 
 	const targetVlIdx = visualLines.findIndex(
@@ -372,8 +254,7 @@ export function hitTestComposerSpanAtCursor<
 			matched.start >= vl.startCol &&
 			matched.start < vl.startCol + Math.max(1, vl.length),
 	);
-	const targetVl = targetVlIdx >= 0 ? visualLines[targetVlIdx] : undefined;
-	const sliceFrom = targetVl ? targetVl.startCol : 0;
+	const sliceFrom = targetVlIdx >= 0 ? visualLines[targetVlIdx]!.startCol : 0;
 	const rawRowOffset = targetVlIdx >= 0 ? targetVlIdx - scrollOffset + 1 : 1;
 	const rowOffset = Math.max(1, Math.min(visibleRows, rawRowOffset));
 	return {
@@ -383,39 +264,83 @@ export function hitTestComposerSpanAtCursor<
 	};
 }
 
+const CTRL_ENTER_SEQUENCES = new Set([
+	"\x1b[13;5u",
+	"\x1b[27;5;13~",
+	"\x1b[13;9u",
+	"\x1b[27;9;13~",
+]);
+const ALT_ENTER_SEQUENCES = new Set(["\x1b\r", "\x1b\n"]);
+const SHIFT_ENTER_SEQUENCES = new Set(["\x1b[13;2u", "\x1b[27;2;13~"]);
+
+function isCtrlEnterData(data: string): boolean {
+	return (
+		CTRL_ENTER_SEQUENCES.has(data) ||
+		matchesKey(data, "ctrl+enter") ||
+		matchesKey(data, "ctrl+return") ||
+		matchesKey(data, "super+enter") ||
+		matchesKey(data, "super+return")
+	);
+}
+
+function isAltEnterData(data: string): boolean {
+	return (
+		ALT_ENTER_SEQUENCES.has(data) ||
+		matchesKey(data, "alt+enter") ||
+		matchesKey(data, "alt+return")
+	);
+}
+
+function isShiftEnterData(data: string): boolean {
+	return (
+		SHIFT_ENTER_SEQUENCES.has(data) ||
+		matchesKey(data, "shift+enter") ||
+		matchesKey(data, "shift+return")
+	);
+}
+
 /**
  * Классифицирует нажатие `Enter` с модификаторами в терминале.
  */
 export function classifyComposerEnterChord(data: string): ComposerEnterChord {
-	const isCtrlEnter =
-		matchesKey(data, "ctrl+enter") ||
-		matchesKey(data, "ctrl+return") ||
-		matchesKey(data, "super+enter") ||
-		matchesKey(data, "super+return") ||
-		data === "\x1b[13;5u" ||
-		data === "\x1b[27;5;13~" ||
-		data === "\x1b[13;9u" ||
-		data === "\x1b[27;9;13~";
-	if (isCtrlEnter) return { kind: "ctrl-enter" };
-
-	const isAltEnter =
-		matchesKey(data, "alt+enter") ||
-		matchesKey(data, "alt+return") ||
-		data === "\x1b\r" ||
-		data === "\x1b\n";
-	if (isAltEnter) return { kind: "alt-enter" };
-
-	const isShiftEnter =
-		matchesKey(data, "shift+enter") ||
-		matchesKey(data, "shift+return") ||
-		data === "\x1b[13;2u" ||
-		data === "\x1b[27;2;13~";
-	if (isShiftEnter) return { kind: "shift-enter" };
-
+	if (isCtrlEnterData(data)) return { kind: "ctrl-enter" };
+	if (isAltEnterData(data)) return { kind: "alt-enter" };
+	if (isShiftEnterData(data)) return { kind: "shift-enter" };
 	if (data === "\r" || matchesKey(data, "enter") || matchesKey(data, "return")) {
 		return { kind: "plain-enter" };
 	}
 	return { kind: "other" };
+}
+
+function resolveBusyTurnEnterDecision(params: {
+	readonly chord: ComposerEnterChord;
+	readonly expandedText: string;
+	readonly hasQueuedMessages: boolean;
+	readonly msSinceLastQueue: number;
+	readonly midTurnEnterBehavior: "queue" | "steer";
+}): ComposerMidTurnDecision {
+	const { chord, expandedText, hasQueuedMessages, msSinceLastQueue, midTurnEnterBehavior } =
+		params;
+	const canSendQueued = hasQueuedMessages && msSinceLastQueue >= 1000;
+	if (chord.kind === "ctrl-enter") {
+		if (expandedText.length > 0) return { kind: "send-now-draft", expanded: expandedText };
+		return canSendQueued ? { kind: "send-now-queued" } : { kind: "noop" };
+	}
+	if (chord.kind === "alt-enter") {
+		if (expandedText.length === 0) return { kind: "noop" };
+		return midTurnEnterBehavior === "steer"
+			? { kind: "queue-followup" }
+			: { kind: "submit-steer", expanded: expandedText };
+	}
+	if (chord.kind === "plain-enter") {
+		if (expandedText.length === 0) {
+			return canSendQueued ? { kind: "send-now-queued" } : { kind: "noop" };
+		}
+		if (!expandedText.startsWith("/") && midTurnEnterBehavior === "queue") {
+			return { kind: "queue-followup" };
+		}
+	}
+	return { kind: "passthrough" };
 }
 
 /**
@@ -431,55 +356,17 @@ export function resolveComposerEnterDecision(params: {
 	readonly msSinceLastQueue: number;
 	readonly midTurnEnterBehavior: "queue" | "steer";
 }): ComposerMidTurnDecision {
-	const {
-		chord,
-		isShowingAutocomplete,
-		hasBlockingModal,
-		isSessionIdle,
-		expandedText,
-		hasQueuedMessages,
-		msSinceLastQueue,
-		midTurnEnterBehavior,
-	} = params;
+	const { chord, isShowingAutocomplete, hasBlockingModal, isSessionIdle, expandedText } = params;
 
 	if (chord.kind === "other" || chord.kind === "shift-enter") {
 		return { kind: "passthrough" };
 	}
-
 	if (isShowingAutocomplete || hasBlockingModal) {
 		return chord.kind === "alt-enter" ? { kind: "insert-newline" } : { kind: "passthrough" };
 	}
-
 	if (!isSessionIdle) {
-		if (chord.kind === "ctrl-enter") {
-			if (expandedText.length > 0) {
-				return { kind: "send-now-draft", expanded: expandedText };
-			}
-			if (hasQueuedMessages && msSinceLastQueue >= 1000) {
-				return { kind: "send-now-queued" };
-			}
-			return { kind: "noop" };
-		}
-		if (chord.kind === "alt-enter") {
-			if (expandedText.length === 0) return { kind: "noop" };
-			return midTurnEnterBehavior === "steer"
-				? { kind: "queue-followup" }
-				: { kind: "submit-steer", expanded: expandedText };
-		}
-		if (chord.kind === "plain-enter") {
-			if (expandedText.length === 0) {
-				return hasQueuedMessages && msSinceLastQueue >= 1000
-					? { kind: "send-now-queued" }
-					: { kind: "noop" };
-			}
-			if (!expandedText.startsWith("/") && midTurnEnterBehavior === "queue") {
-				return { kind: "queue-followup" };
-			}
-			return { kind: "passthrough" };
-		}
-		return { kind: "passthrough" };
+		return resolveBusyTurnEnterDecision(params);
 	}
-
 	if (chord.kind === "ctrl-enter") {
 		return expandedText.length > 0 ? { kind: "submit-idle" } : { kind: "passthrough" };
 	}
@@ -487,4 +374,98 @@ export function resolveComposerEnterDecision(params: {
 		return { kind: "insert-newline" };
 	}
 	return { kind: "passthrough" };
+}
+
+export function findComposerBorderHit(
+	x: number,
+	y: number,
+	bottomBorderRow: number,
+	topHits: readonly HitBox[],
+	bottomHits: readonly HitBox[],
+): HitBox | undefined {
+	if (y === 0) return topHits.find((h) => x >= h.xStart && x < h.xEnd);
+	if (y === bottomBorderRow) return bottomHits.find((h) => x >= h.xStart && x < h.xEnd);
+	return undefined;
+}
+
+export function computeComposerWheelScroll(
+	prevScroll: number,
+	wheelDelta: number,
+	visibleRows: number,
+	visualLineCount: number,
+): { readonly nextScroll: number; readonly changed: boolean } {
+	const maxScroll = Math.max(0, visualLineCount - visibleRows);
+	const nextScroll = Math.max(0, Math.min(maxScroll, prevScroll + wheelDelta));
+	return { nextScroll, changed: nextScroll !== prevScroll };
+}
+
+export function buildComposerPointerInfo(
+	event: TuiMouseEvent,
+	hovered: boolean,
+	totalWidth: number,
+): ComposerPointerInfo {
+	return {
+		hovered,
+		mouseX: event.x,
+		mouseY: event.y,
+		screenX: event.screenX,
+		screenY: event.screenY,
+		width: totalWidth,
+	};
+}
+
+export function resolveComposerBorderMouseAction(params: {
+	readonly event: TuiMouseEvent;
+	readonly bottomBorderRow: number;
+	readonly topHits: readonly HitBox[];
+	readonly bottomHits: readonly HitBox[];
+}): TuiMouseEventResult | undefined {
+	const { event, bottomBorderRow, topHits, bottomHits } = params;
+	if (event.button !== "left" || (event.y !== 0 && event.y !== bottomBorderRow)) {
+		return undefined;
+	}
+	const hit = findComposerBorderHit(event.x, event.y, bottomBorderRow, topHits, bottomHits);
+	if (event.type === "press") return hit ? { handled: true, focus: true, render: false } : undefined;
+	if (event.type === "click") {
+		if (hit) {
+			hit.onClick();
+			return { handled: true, focus: true, render: true };
+		}
+		return { handled: true, focus: true };
+	}
+	return undefined;
+}
+
+export function resolveComposerBodyOrMarginMouseAction(params: {
+	readonly event: TuiMouseEvent;
+	readonly visibleRows: number;
+	readonly leftOffset: number;
+	readonly innerWidth: number;
+	readonly hoverStateChanged: boolean;
+	readonly onBodyClick: () => void;
+	readonly onEmptyPlaceholderClick: () => boolean;
+}): TuiMouseEventResult | undefined {
+	const {
+		event,
+		visibleRows,
+		leftOffset,
+		innerWidth,
+		hoverStateChanged,
+		onBodyClick,
+		onEmptyPlaceholderClick,
+	} = params;
+	if (event.type === "click" && event.y >= 1 && event.y <= visibleRows) {
+		onBodyClick();
+		if (event.button === "left" && event.y === 1 && onEmptyPlaceholderClick()) {
+			return { handled: true, focus: true, render: true };
+		}
+	}
+	const outsideAutocomplete = event.x < leftOffset || event.x >= leftOffset + innerWidth;
+	if (event.y >= visibleRows + 2 && event.type !== "wheel" && outsideAutocomplete) {
+		if (event.type === "click") {
+			return { handled: true, focus: true, ...(hoverStateChanged ? { render: true } : {}) };
+		}
+		return hoverStateChanged ? { handled: true, render: true } : undefined;
+	}
+	return undefined;
 }
