@@ -1,6 +1,34 @@
-import type { Component, OverlayHandle, OverlayOptions, TUI } from "@earendil-works/pi-tui";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { visibleWidth, type Component, type OverlayHandle, type OverlayOptions, type TUI } from "@earendil-works/pi-tui";
+import { getThemeSurfacePalette, paintThemeSurfaceRow, themeFgRgb } from "./ansi.ts";
 import { installClickedHoverPopupDismissHooks, registerTransientHoverDismisser, unwrapHostTui } from "./host-runtime.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
+
+export function paintPopupHorizontalBorder(theme: Theme, width: number, edge: "top" | "bottom"): string {
+	const palette = getThemeSurfacePalette(theme);
+	const b = (s: string) => themeFgRgb(theme, palette.borderSubtle, s);
+	const innerSpan = Math.max(2, width - 2);
+	const [left, right] = edge === "top" ? ["╭", "╮"] : ["╰", "╯"];
+	return paintThemeSurfaceRow(
+		theme,
+		`${b(left)}${b("─".repeat(innerSpan))}${b(right)}`,
+		width,
+		palette.popupSurfaceBg,
+	);
+}
+
+export function paintPopupFramedBodyRow(theme: Theme, width: number, styledInner: string): string {
+	const palette = getThemeSurfacePalette(theme);
+	const b = (s: string) => themeFgRgb(theme, palette.borderSubtle, s);
+	const textWidth = Math.max(1, width - 4);
+	const pad = " ".repeat(Math.max(0, textWidth - visibleWidth(styledInner)));
+	return paintThemeSurfaceRow(
+		theme,
+		`${b("│")} ${styledInner}${pad} ${b("│")}`,
+		width,
+		palette.popupSurfaceBg,
+	);
+}
 
 interface AnchoredPopup extends Component {
 	computeDimensions(termCols: number, termRows: number): { width: number; height: number };

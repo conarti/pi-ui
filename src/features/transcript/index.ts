@@ -29,6 +29,14 @@ import {
 
 export { isThinkingBlock, renderUserPromptCardLines, type PromptPillHitTarget };
 
+function isUserRoleMessage(message: unknown): message is { role: "user"; timestamp?: number | string } {
+	return (
+		typeof message === "object" &&
+		message !== null &&
+		Reflect.get(message, "role") === "user"
+	);
+}
+
 export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	installMarkdownCardsAndHeadings();
 	installUserPromptCards();
@@ -71,8 +79,8 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 		noteThinkingTurnStart();
 	});
 
-	pi.on("message_start", async (event: any) => {
-		if (event?.message?.role === "user") {
+	pi.on("message_start", async (event) => {
+		if (isUserRoleMessage(event.message)) {
 			recordPendingUserMessageTimestamp(event.message.timestamp ?? Date.now());
 		}
 		observeAssistantThinkingMessage(event.message, true);
@@ -82,8 +90,8 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 		observeAssistantThinkingMessage(event.message, true, event.assistantMessageEvent);
 	});
 
-	pi.on("message_end", async (event: any) => {
-		if (event?.message?.role === "user") {
+	pi.on("message_end", async (event) => {
+		if (isUserRoleMessage(event.message)) {
 			clearPendingUserMessageTimestamps();
 		}
 		observeAssistantThinkingMessage(event.message, false);

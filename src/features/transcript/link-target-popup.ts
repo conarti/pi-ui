@@ -10,15 +10,18 @@ import {
 import {
 	getActiveGlobalTheme,
 	getThemeSurfacePalette,
-	paintThemeSurfaceRow,
 	themeBgRgb,
 	themeFgRgb,
 } from "../../shared/ansi.ts";
+import {
+	createClickedHoverPopup,
+	paintPopupFramedBodyRow,
+	paintPopupHorizontalBorder,
+} from "../../shared/clicked-hover-popup.ts";
 import { getActiveHostRuntime, resolveActiveExternalOpener } from "../../shared/host-runtime.ts";
-import { createClickedHoverPopup } from "../../shared/clicked-hover-popup.ts";
 import { t } from "../../shared/i18n.ts";
 import type { InspectableLinkTarget } from "../../shared/link-targets.ts";
-import { copyToClipboard } from "../../shared/runtime-hooks.ts";
+import { claimHover, copyToClipboard } from "../../shared/runtime-hooks.ts";
 
 interface PopupActionHit {
 	readonly kind: "open" | "copy";
@@ -52,48 +55,51 @@ class LinkTargetPopup implements Component {
 		return { width, height: Math.min(wrapped.length, this.targetRows) + (scrollable ? 4 : 3) };
 	}
 
+	private findHitAction(x: number, y: number): "open" | "copy" | undefined {
+		if (y !== this.actionRowY) return undefined;
+		return this.actionHits.find((btn) => x >= btn.xStart && x < btn.xEnd)?.kind;
+	}
+
+	private handleMove(event: TuiMouseEvent): TuiMouseEventResult {
+		const next = this.findHitAction(event.x, event.y);
+		if (next) {
+			claimHover(this, () => {
+				if (this.hoveredAction !== undefined) {
+					this.hoveredAction = undefined;
+					getActiveHostRuntime()?.tui?.requestRender();
+				}
+			});
+		}
+		const changed = next !== this.hoveredAction;
+		this.hoveredAction = next;
+		return { handled: true, render: changed };
+	}
+
+	private handleClick(event: TuiMouseEvent, target: InspectableLinkTarget): TuiMouseEventResult {
+		const hit = this.findHitAction(event.x, event.y);
+		if (hit === "open") {
+			this.onOpen?.(target);
+			return { handled: true, render: true };
+		}
+		if (hit === "copy") {
+			this.onCopy?.(target);
+			return { handled: true, render: true };
+		}
+		return { handled: true, render: false };
+	}
+
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (!this.target) return undefined;
-
 		if (event.type === "wheel") {
 			const next = Math.max(0, Math.min(this.maxScroll, this.scrollOffset + (event.wheelDelta ?? 0)));
 			const changed = next !== this.scrollOffset;
 			this.scrollOffset = next;
 			return { handled: true, render: changed };
 		}
-
-		if (event.type === "move") {
-			const hit =
-				event.y === this.actionRowY
-					? this.actionHits.find((btn) => event.x >= btn.xStart && event.x < btn.xEnd)
-					: undefined;
-			const next = hit?.kind;
-			if (next !== this.hoveredAction) {
-				this.hoveredAction = next;
-				return { handled: true, render: true };
-			}
-			return { handled: true, render: false };
-		}
-
-		if (event.type === "press" && event.button === "left") {
-			return { handled: true, render: false };
-		}
-
-		if (event.type === "click" && event.button === "left") {
-			if (event.y === this.actionRowY) {
-				const hit = this.actionHits.find((btn) => event.x >= btn.xStart && event.x < btn.xEnd);
-				if (hit?.kind === "open") {
-					this.onOpen?.(this.target);
-					return { handled: true, render: true };
-				}
-				if (hit?.kind === "copy") {
-					this.onCopy?.(this.target);
-					return { handled: true, render: true };
-				}
-			}
-			return { handled: true, render: false };
-		}
-
+		if (event.type === "move") return this.handleMove(event);
+		if (event.button !== "left") return undefined;
+		if (event.type === "press") return { handled: true, render: false };
+		if (event.type === "click") return this.handleClick(event, this.target);
 		return undefined;
 	}
 
@@ -101,10 +107,7 @@ class LinkTargetPopup implements Component {
 		if (!this.target) return [];
 		const theme = this.getTheme();
 		const palette = getThemeSurfacePalette(theme);
-		const safeWidth = width;
-		const innerSpan = Math.max(2, safeWidth - 2);
-		const textWidth = Math.max(1, safeWidth - 4);
-		const b = (s: string) => themeFgRgb(theme, palette.borderSubtle, s);
+		const textWidth = Math.max(1, width - 4);
 		const accentFg = palette.isLight ? palette.accent : palette.accentBright;
 
 		const wrapped = wrapTextWithAnsi(this.target.displayTarget, textWidth);
@@ -112,26 +115,11 @@ class LinkTargetPopup implements Component {
 		this.scrollOffset = Math.min(this.scrollOffset, this.maxScroll);
 		const visibleRows = wrapped.slice(this.scrollOffset, this.scrollOffset + this.targetRows);
 		if (this.maxScroll) visibleRows.push(theme.fg("muted", t("transcript.popup.scrollHint")));
-		const out: string[] = [
-			paintThemeSurfaceRow(
-				theme,
-				`${b("╭")}${b("─".repeat(innerSpan))}${b("╮")}`,
-				safeWidth,
-				palette.popupSurfaceBg,
-			),
-		];
+		const out: string[] = [paintPopupHorizontalBorder(theme, width, "top")];
 
 		for (const row of visibleRows) {
 			const clipped = truncateToWidth(row, textWidth, "…");
-			const pad = " ".repeat(Math.max(0, textWidth - visibleWidth(clipped)));
-			out.push(
-				paintThemeSurfaceRow(
-					theme,
-					`${b("│")} ${theme.fg("text", `${clipped}${pad}`)} ${b("│")}`,
-					safeWidth,
-					palette.popupSurfaceBg,
-				),
-			);
+			out.push(paintPopupFramedBodyRow(theme, width, theme.fg("text", clipped)));
 		}
 
 		const openLabel = t("transcript.action.open");
@@ -152,25 +140,8 @@ class LinkTargetPopup implements Component {
 		];
 
 		const actionText = `${paintBtn(openLabel, this.hoveredAction === "open")}  ${paintBtn(copyLabel, this.hoveredAction === "copy")}`;
-		const actionPad = " ".repeat(Math.max(0, textWidth - visibleWidth(actionText)));
-		out.push(
-			paintThemeSurfaceRow(
-				theme,
-				`${b("│")} ${actionText}${actionPad} ${b("│")}`,
-				safeWidth,
-				palette.popupSurfaceBg,
-			),
-		);
-
-		out.push(
-			paintThemeSurfaceRow(
-				theme,
-				`${b("╰")}${b("─".repeat(innerSpan))}${b("╯")}`,
-				safeWidth,
-				palette.popupSurfaceBg,
-			),
-		);
-
+		out.push(paintPopupFramedBodyRow(theme, width, actionText));
+		out.push(paintPopupHorizontalBorder(theme, width, "bottom"));
 		return out;
 	}
 }
@@ -188,23 +159,29 @@ export function openInspectableLinkTarget(target: InspectableLinkTarget): void {
 }
 
 function createLinkPopupController() {
-	return createClickedHoverPopup("linkTarget.popup", (dismiss) => {
-		const popup = new LinkTargetPopup(() => getActiveGlobalTheme(getActiveHostRuntime()?.theme()));
-		popup.onOpen = (target) => {
-			dismiss();
-			openInspectableLinkTarget(target);
-		};
-		popup.onCopy = (target) => {
-			copyToClipboard(target.copyText);
-			dismiss();
-		};
-		return popup;
-	}, { x: 2, y: 1 });
+	return createClickedHoverPopup(
+		"linkTarget.popup",
+		(dismiss) => {
+			const popup = new LinkTargetPopup(() =>
+				getActiveGlobalTheme(getActiveHostRuntime()?.theme()),
+			);
+			popup.onOpen = (target) => {
+				dismiss();
+				openInspectableLinkTarget(target);
+			};
+			popup.onCopy = (target) => {
+				copyToClipboard(target.copyText);
+				dismiss();
+			};
+			return popup;
+		},
+		{ x: 2, y: 1 },
+	);
 }
 
 function getLinkPopupController() {
 	const g = globalThis as Record<symbol, ReturnType<typeof createLinkPopupController> | undefined>;
-	return g[LINK_POPUP_SLOT_KEY] ??= createLinkPopupController();
+	return (g[LINK_POPUP_SLOT_KEY] ??= createLinkPopupController());
 }
 
 export function isLinkTargetPopupVisible(): boolean {
@@ -215,7 +192,11 @@ export function hideLinkTargetPopup(): void {
 	getLinkPopupController().hide();
 }
 
-export function toggleLinkTargetPopup(target: InspectableLinkTarget, screenX: number, screenY: number): void {
+export function toggleLinkTargetPopup(
+	target: InspectableLinkTarget,
+	screenX: number,
+	screenY: number,
+): void {
 	const key = `${target.kind}:${target.copyText}`;
 	getLinkPopupController().toggle(getActiveHostRuntime()?.tui, key, screenX, screenY, (popup) => {
 		popup.target = target;

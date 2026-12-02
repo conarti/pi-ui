@@ -1,30 +1,14 @@
 import {
 	InteractiveMode,
-	SessionSelectorComponent,
 	SkillInvocationMessageComponent,
-	TreeSelectorComponent,
 	UserMessageComponent,
-	UserMessageSelectorComponent,
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
-import {
-	Spacer,
-	truncateToWidth,
-	visibleWidth,
-	wrapTextWithAnsi,
-	type TuiMouseEvent,
-} from "@earendil-works/pi-tui";
-import {
-	getActiveGlobalTheme,
-	getThemeSurfacePalette,
-	paintThemeSurfaceRow,
-	themeFgRgb,
-	type RgbTuple,
-} from "../../shared/ansi.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { Spacer, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
-import { t } from "../../shared/i18n.ts";
 import { getPiUiConfigVersion } from "../../shared/pi-ui-config.ts";
+import { registerPromptPillFormatter } from "../../shared/prompt-pill-registry.ts";
 import {
 	claimHover,
 	copyToClipboard,
@@ -33,73 +17,72 @@ import {
 } from "../../shared/runtime-hooks.ts";
 import {
 	extractSkillInvocations,
-	renderStyledSkillChip,
 	serializeSkillBlockTag,
-	toggleSkillPreviewPopup,
 } from "../../shared/skill-tags.ts";
 import { formatTurnTime, sanitizeTurnText } from "../../shared/turn-index.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
+import { getActivePromptChipRegistry } from "../prompt-chips/index.ts";
 import {
-	getPromptPillFormatter,
-	registerPromptPillFormatter,
-	type PromptPillDescriptor,
-} from "../../shared/prompt-pill-registry.ts";
-import { getActivePromptChipRegistry, reconstructTurnPromptText } from "../prompt-chips/index.ts";
+	renderUserPromptCardLines,
+	type PromptCardHitBox,
+	type PromptPillHitTarget,
+} from "./prompt-card-layout.ts";
+import { installHostSelectorPromptSanitizers } from "./selector-sanitizers.ts";
 
 export {
-	getPromptPillFormatter,
 	registerPromptPillFormatter,
+	renderUserPromptCardLines,
+	type PromptPillHitTarget,
 };
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
 const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
-
 const PENDING_USER_TS_KEY = Symbol.for("conarti.pi-ui.pending-user-ts.v1");
-const PILL_OSC8_OPEN_PREFIX = "\x1b]8;;conarti-pill:";
-const PILL_OSC8_CLOSE = "\x1b]8;;\x07";
+const EMPTY_CARD_LINES: string[] = [];
 
-const userPromptCopyTimers = createCopyFeedbackTimerRegistry<{
-	__conartiCopied?: boolean;
-	__conartiCopyTimer?: unknown;
-}>("conarti.pi-ui.user-prompt-copy-timers.v1", (target) => {
-	target.__conartiCopied = false;
-});
-
-/* Типы и реестр PromptPillFormatter экспортируются из shared/prompt-pill-registry.ts */
-
-export interface PromptCardHitBox {
-	readonly y: number;
-	readonly xStart: number;
-	readonly xEnd: number;
-}
-
-export interface PromptPillHitTarget extends PromptCardHitBox {
-	readonly id: string;
-	readonly onClick?: (screenX: number, screenY: number) => void;
-	readonly onHover?: (screenX: number, screenY: number) => void;
-}
-
-export interface RenderUserPromptCardOptions {
-	readonly formattedTime?: string;
-	readonly hovered?: boolean;
-	readonly copied?: boolean;
-	readonly showCopyBadge?: boolean;
-	readonly maxContentLines?: number;
-	readonly surface: "transcript" | "sticky";
-	readonly messageId?: string;
-	readonly timestamp?: number | string;
-}
-
-export interface RenderedUserPromptCard {
+interface PromptCardRenderCache {
+	readonly key: readonly unknown[];
 	readonly lines: string[];
-	readonly totalContentLines: number;
-	readonly truncated: boolean;
-	readonly copyHit?: PromptCardHitBox;
+	readonly copyHit: PromptCardHitBox | undefined;
 	readonly pillHits: readonly PromptPillHitTarget[];
 }
 
-/* Реализация registerPromptPillFormatter / getPromptPillFormatter живёт в shared/prompt-pill-registry.ts */
+interface PromptCardInstanceState {
+	hovered: boolean;
+	copied: boolean;
+	copyHit?: PromptCardHitBox;
+	pillHits: readonly PromptPillHitTarget[];
+	renderCache?: PromptCardRenderCache;
+	fallbackTsCache?: {
+		readonly resolved: boolean;
+		readonly leafId: string | null | undefined;
+		readonly value: number | string | undefined;
+	};
+	precedingSkillCache?: {
+		readonly firstChild: unknown;
+		readonly value: string | undefined;
+	};
+	__conartiCopyTimer?: unknown;
+}
+
+const PROMPT_CARD_STATE = new WeakMap<object, PromptCardInstanceState>();
+
+function getPromptCardState(target: object): PromptCardInstanceState {
+	let state = PROMPT_CARD_STATE.get(target);
+	if (!state) {
+		state = { hovered: false, copied: false, pillHits: [] };
+		PROMPT_CARD_STATE.set(target, state);
+	}
+	return state;
+}
+
+const userPromptCopyTimers = createCopyFeedbackTimerRegistry<PromptCardInstanceState>(
+	"conarti.pi-ui.user-prompt-copy-timers.v1",
+	(state) => {
+		state.copied = false;
+	},
+);
 
 export function recordPendingUserMessageTimestamp(timestamp: number | string | undefined): void {
 	if (timestamp === undefined) return;
@@ -130,502 +113,355 @@ interface HostSkillBlock {
 	readonly userMessage?: string;
 }
 
-function readSkillBlock(component: unknown): HostSkillBlock | undefined {
-	if (!component || typeof component !== "object") return undefined;
-	return Reflect.get(component, "skillBlock") as HostSkillBlock | undefined;
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
 }
 
-function resolveFallbackTimestampFromBranch(self: any): number | string | undefined {
-	const cached = self.__conartiFallbackTsCache as
-		| { resolved: boolean; leafId: string | null | undefined; value: number | string | undefined }
-		| undefined;
-	const runtime = getActiveHostRuntime();
-	const sm = runtime?.ctx?.sessionManager as
-		| {
-				getBranch?: () => unknown[];
-				getLeafId?: () => string | null;
-		  }
-		| undefined;
-	const leafId = typeof sm?.getLeafId === "function" ? sm.getLeafId() : undefined;
-	if (cached?.resolved && (cached.value !== undefined || (leafId !== undefined && cached.leafId === leafId))) {
-		return cached.value;
-	}
+function readSkillBlock(component: unknown): HostSkillBlock | undefined {
+	if (!isObjectRecord(component)) return undefined;
+	const sb: unknown = Reflect.get(component, "skillBlock");
+	return isObjectRecord(sb) ? (sb as HostSkillBlock) : undefined;
+}
 
-	const branch = sm?.getBranch?.();
-	if (!Array.isArray(branch) || branch.length === 0) return undefined;
+function readOptionalTimestamp(value: unknown): number | string | undefined {
+	return typeof value === "number" || typeof value === "string" ? value : undefined;
+}
 
-	const userEntries: any[] = branch.filter(
-		(entry: any) => entry?.type === "message" && entry.message?.role === "user",
-	);
-	if (userEntries.length === 0) return undefined;
+function extractEntryTimestamp(entry: unknown): number | string | undefined {
+	if (!isObjectRecord(entry)) return undefined;
+	const msgTs = isObjectRecord(entry.message) ? readOptionalTimestamp(entry.message.timestamp) : undefined;
+	return msgTs ?? readOptionalTimestamp(entry.timestamp);
+}
 
-	if (self.messageId !== undefined) {
-		const byId = userEntries.find((entry: any) => String(entry.id) === String(self.messageId));
-		const ts = byId?.message?.timestamp ?? byId?.timestamp;
-		if (ts !== undefined) {
-			self.__conartiFallbackTsCache = { resolved: true, leafId, value: ts };
-			return ts;
-		}
-	}
-
-	const chatRoot = runtime?.scroll?.children[0] ?? runtime?.chatContainer;
-	if (!chatRoot) return undefined;
-
+function collectMountedUserPromptCards(
+	root: unknown,
+): Array<UserMessageComponent | SkillInvocationMessageComponent> {
 	const mountedCards: Array<UserMessageComponent | SkillInvocationMessageComponent> = [];
-	const collect = (node: any): void => {
-		if (!node) return;
+	const collect = (node: unknown): void => {
+		if (!isObjectRecord(node)) return;
 		if (node instanceof UserMessageComponent) {
 			mountedCards.push(node);
 			return;
 		}
 		if (node instanceof SkillInvocationMessageComponent) {
 			const sb = readSkillBlock(node);
-			if (sb?.name && !sb.userMessage) {
-				mountedCards.push(node);
-			}
+			if (sb?.name && !sb.userMessage) mountedCards.push(node);
 			return;
 		}
 		if (Array.isArray(node.children)) {
 			for (const child of node.children) collect(child);
 		}
 	};
-	collect(chatRoot);
-
-	const cardIdx = mountedCards.indexOf(self);
-	if (cardIdx === -1) return undefined;
-
-	const tailOffset = Math.max(0, userEntries.length - mountedCards.length);
-	const entryIdx = cardIdx + tailOffset;
-	const matched = entryIdx >= 0 && entryIdx < userEntries.length ? userEntries[entryIdx] : undefined;
-	const resolvedValue = matched?.message?.timestamp ?? matched?.timestamp;
-	self.__conartiFallbackTsCache = { resolved: true, leafId, value: resolvedValue };
-	return resolvedValue;
+	collect(root);
+	return mountedCards;
 }
 
-function resolvePrecedingSkillTagForUserComponent(self: any): string | undefined {
+function isBranchUserMessageEntry(entry: unknown): boolean {
+	return (
+		isObjectRecord(entry) &&
+		entry.type === "message" &&
+		isObjectRecord(entry.message) &&
+		entry.message.role === "user"
+	);
+}
+
+function findEntryTimestampById(
+	userEntries: readonly unknown[],
+	messageId: unknown,
+): number | string | undefined {
+	if (messageId === undefined) return undefined;
+	const byId = userEntries.find(
+		(entry) => isObjectRecord(entry) && String(entry.id) === String(messageId),
+	);
+	return extractEntryTimestamp(byId);
+}
+
+function resolveTimestampByMountedIndex(
+	self: UserMessageComponent | SkillInvocationMessageComponent,
+	userEntries: readonly unknown[],
+	chatRoot: unknown,
+): { readonly found: boolean; readonly value: number | string | undefined } {
+	const mountedCards = collectMountedUserPromptCards(chatRoot);
+	const cardIdx = mountedCards.indexOf(self);
+	if (cardIdx === -1) return { found: false, value: undefined };
+	const entryIdx = cardIdx + Math.max(0, userEntries.length - mountedCards.length);
+	const matched = entryIdx >= 0 && entryIdx < userEntries.length ? userEntries[entryIdx] : undefined;
+	return { found: true, value: extractEntryTimestamp(matched) };
+}
+
+function readCurrentLeafId(runtime: ReturnType<typeof getActiveHostRuntime>): string | null | undefined {
+	const sm = runtime?.ctx?.sessionManager;
+	return typeof sm?.getLeafId === "function" ? sm.getLeafId() : undefined;
+}
+
+function readSessionBranchInfo(
+	runtime: ReturnType<typeof getActiveHostRuntime>,
+): { readonly leafId: string | null | undefined; readonly userEntries: readonly unknown[] } | undefined {
+	const branch = runtime?.ctx?.sessionManager?.getBranch?.();
+	if (!Array.isArray(branch)) return undefined;
+	const userEntries = branch.filter(isBranchUserMessageEntry);
+	return userEntries.length > 0 ? { leafId: readCurrentLeafId(runtime), userEntries } : undefined;
+}
+
+function resolveFallbackTimestampFromBranch(
+	self: UserMessageComponent | SkillInvocationMessageComponent,
+	state: PromptCardInstanceState,
+): number | string | undefined {
 	const runtime = getActiveHostRuntime();
-	const chatRoot = runtime?.chatContainer ?? runtime?.scroll?.children[0];
-	const children = (chatRoot as { children?: unknown[] } | undefined)?.children;
-	if (!Array.isArray(children) || children.length === 0) return undefined;
-	const firstChild = children[0];
-	const cached = self.__conartiPrecedingSkillCache as
-		| { firstChild: unknown; value: string | undefined }
-		| undefined;
-	if (cached && cached.firstChild === firstChild) {
+	const cached = state.fallbackTsCache;
+	if (cached?.resolved && (cached.value !== undefined || cached.leafId === readCurrentLeafId(runtime))) {
 		return cached.value;
 	}
-	const idx = children.indexOf(self);
-	if (idx < 0) return undefined;
-	if (idx === 0) {
-		self.__conartiPrecedingSkillCache = { firstChild, value: undefined };
-		return undefined;
+
+	const info = readSessionBranchInfo(runtime);
+	if (!info) return undefined;
+
+	const byIdTs = findEntryTimestampById(info.userEntries, Reflect.get(self, "messageId"));
+	if (byIdTs !== undefined) {
+		state.fallbackTsCache = { resolved: true, leafId: info.leafId, value: byIdTs };
+		return byIdTs;
 	}
-	let resolved: string | undefined;
-	for (let i = idx - 1; i >= 0; i -= 1) {
+
+	const chatRoot = runtime?.scroll?.children[0] ?? runtime?.chatContainer;
+	if (!chatRoot) return undefined;
+	const byIndex = resolveTimestampByMountedIndex(self, info.userEntries, chatRoot);
+	if (!byIndex.found) return undefined;
+	state.fallbackTsCache = { resolved: true, leafId: info.leafId, value: byIndex.value };
+	return byIndex.value;
+}
+
+function findImmediatePrecedingSkillTag(
+	children: readonly unknown[],
+	userCardIdx: number,
+): string | undefined {
+	for (let i = userCardIdx - 1; i >= 0; i -= 1) {
 		const prev = children[i];
 		if (prev instanceof Spacer) continue;
 		if (prev instanceof SkillInvocationMessageComponent) {
 			const sb = readSkillBlock(prev);
-			if (sb?.name) {
-				resolved = serializeSkillBlockTag(sb);
-			}
+			if (sb?.name) return serializeSkillBlockTag(sb);
 		}
-		break;
+		return undefined;
 	}
-	self.__conartiPrecedingSkillCache = { firstChild, value: resolved };
+	return undefined;
+}
+
+function resolvePrecedingSkillTagForUserComponent(
+	self: UserMessageComponent,
+	state: PromptCardInstanceState,
+): string | undefined {
+	const runtime = getActiveHostRuntime();
+	const chatRoot = runtime?.chatContainer ?? runtime?.scroll?.children[0];
+	const children: unknown = isObjectRecord(chatRoot) ? Reflect.get(chatRoot, "children") : undefined;
+	if (!Array.isArray(children) || children.length === 0) return undefined;
+
+	const firstChild = children[0];
+	const cached = state.precedingSkillCache;
+	if (cached && cached.firstChild === firstChild) {
+		return cached.value;
+	}
+
+	const idx = children.indexOf(self);
+	if (idx < 0) return undefined;
+	const resolved = idx === 0 ? undefined : findImmediatePrecedingSkillTag(children, idx);
+	state.precedingSkillCache = { firstChild, value: resolved };
 	return resolved;
 }
 
-/* Заменяет стилизованные пилюли на неразрывные заглушки той же видимой ширины до wrapTextWithAnsi, чтобы чипы никогда не разрывались по пробелу или «·» */
-function protectPillsForWrap(
-	text: string,
-	pills: readonly PromptPillDescriptor[],
-	maxAtomicWidth: number,
-): { wrappedInput: string; restore: (row: string) => string } {
-	if (pills.length === 0) {
-		return { wrappedInput: text, restore: (row) => row };
+function matchesPromptCacheKey(
+	cached: readonly unknown[] | undefined,
+	next: readonly unknown[],
+): boolean {
+	if (!cached || cached.length !== next.length) return false;
+	for (let i = 0; i < next.length; i += 1) {
+		if (cached[i] !== next[i]) return false;
 	}
-	const tagged = tagFormattedPillsWithOsc8(text, pills);
-	const placeholders = new Map<string, string>();
-	let counter = 0;
+	return true;
+}
 
-	const wrappedInput = tagged.replace(
-		/\x1b\]8;;conarti-pill:(\d+)\x07([\s\S]*?)\x1b\]8;;\x07/g,
-		(full, idxStr: string, inner: string) => {
-			const w = visibleWidth(inner);
-			if (w < 2 || w > maxAtomicWidth) {
-				return full;
-			}
-			const idTag = counter.toString(36);
-			counter += 1;
-			/* Маркер состоит из PUA-символов + букв без пробелов и знаков переноса, шириной ровно w */
-			const bodyLen = Math.max(0, w - 2 - idTag.length);
-			if (w < idTag.length + 2) {
-				return full;
-			}
-			const token = `\uE001${idTag}${"\uE003".repeat(bodyLen)}\uE002`;
-			placeholders.set(token, `${PILL_OSC8_OPEN_PREFIX}${idxStr}\x07${inner}${PILL_OSC8_CLOSE}`);
-			return token;
-		},
+function renderCachedTranscriptPromptCard(params: {
+	readonly self: UserMessageComponent | SkillInvocationMessageComponent;
+	readonly width: number;
+	readonly rawPromptText: string;
+	readonly includeRegistryVersion: boolean;
+}): string[] {
+	const { self, width, rawPromptText, includeRegistryVersion } = params;
+	if (!rawPromptText || width < 12) return EMPTY_CARD_LINES;
+
+	const state = getPromptCardState(self);
+	const theme = getActiveGlobalTheme(Reflect.get(self, "theme") as Theme | undefined);
+	const configVersion = getPiUiConfigVersion();
+	const registryVersion = includeRegistryVersion ? getActivePromptChipRegistry().version : 0;
+	const cacheKey = [
+		width,
+		rawPromptText,
+		theme,
+		state.hovered,
+		state.copied,
+		configVersion,
+		registryVersion,
+	] as const;
+
+	if (state.renderCache && matchesPromptCacheKey(state.renderCache.key, cacheKey)) {
+		state.copyHit = state.renderCache.copyHit;
+		state.pillHits = state.renderCache.pillHits;
+		return state.renderCache.lines;
+	}
+
+	const ownTs = readOptionalTimestamp(Reflect.get(self, "timestamp"));
+	const effectiveTs = ownTs ?? resolveFallbackTimestampFromBranch(self, state);
+	const messageId = Reflect.get(self, "messageId");
+	const rendered = renderUserPromptCardLines(rawPromptText, width, theme, {
+		formattedTime: formatTurnTime(effectiveTs),
+		hovered: state.hovered,
+		copied: state.copied,
+		showCopyBadge: true,
+		surface: "transcript",
+		messageId: messageId !== undefined ? String(messageId) : undefined,
+		timestamp: effectiveTs,
+	});
+
+	state.copyHit = rendered.copyHit;
+	state.pillHits = rendered.pillHits;
+	const out = rendered.lines;
+	if (out.length > 0) {
+		out[0] = OSC133_ZONE_START + out[0];
+		out[out.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + out[out.length - 1];
+	}
+
+	state.renderCache = {
+		key: cacheKey,
+		lines: out,
+		copyHit: rendered.copyHit,
+		pillHits: rendered.pillHits,
+	};
+	return out;
+}
+
+function handleTranscriptPromptCardMouse(
+	self: object,
+	event: TuiMouseEvent,
+	resolveCopyPayload: () => string,
+): unknown {
+	const state = getPromptCardState(self);
+	const matchedPill = state.pillHits.find(
+		(hit) => event.y === hit.y && event.x >= hit.xStart && event.x < hit.xEnd,
 	);
 
-	if (placeholders.size === 0) {
-		return { wrappedInput: tagged, restore: (row) => row };
-	}
-
-	return {
-		wrappedInput,
-		restore: (row: string) => {
-			if (!row.includes("\uE001")) return row;
-			return row.replace(/\uE001[0-9a-z]+\uE003*\uE002/g, (tok) => placeholders.get(tok) ?? tok);
-		},
-	};
-}
-
-/* Оборачивает стилизованные пилюли во временные OSC 8 маркеры до переноса строк, чтобы не путать их с обычным текстом */
-function tagFormattedPillsWithOsc8(
-	text: string,
-	pills: readonly PromptPillDescriptor[],
-): string {
-	if (pills.length === 0) return text;
-	let result = text;
-	let searchPos = 0;
-
-	for (let idx = 0; idx < pills.length; idx++) {
-		const label = pills[idx]!.label;
-		if (!label) continue;
-
-		let chosenStart = -1;
-		let chosenEnd = -1;
-		let fallbackIdx = -1;
-		let cursor = searchPos;
-
-		while (cursor <= result.length - label.length) {
-			const found = result.indexOf(label, cursor);
-			if (found === -1) break;
-			if (fallbackIdx === -1) fallbackIdx = found;
-
-			const beforeSlice = result.slice(searchPos, found);
-			const leadingMatch = /((?:\x1b\[[0-9;]*m)+ ?)$/.exec(beforeSlice);
-			if (leadingMatch) {
-				const afterSlice = result.slice(found + label.length);
-				const trailingMatch = /^( ?(?:\x1b\[[0-9;]*m)+)/.exec(afterSlice);
-				chosenStart = found - leadingMatch[1]!.length;
-				chosenEnd = found + label.length + (trailingMatch ? trailingMatch[1]!.length : 0);
-				break;
+	if (event.type === "move") {
+		matchedPill?.onHover?.(event.screenX, event.screenY);
+		claimHover(self, () => {
+			if (state.hovered) {
+				state.hovered = false;
+				requestRender();
 			}
-			cursor = found + label.length;
+		});
+		if (!state.hovered) {
+			state.hovered = true;
+			return { handled: true, render: true };
 		}
-
-		if (chosenStart === -1 && fallbackIdx !== -1) {
-			chosenStart = fallbackIdx;
-			chosenEnd = fallbackIdx + label.length;
-		}
-		if (chosenStart === -1) continue;
-
-		const openSeq = `${PILL_OSC8_OPEN_PREFIX}${idx}\x07`;
-		result =
-			result.slice(0, chosenStart) +
-			openSeq +
-			result.slice(chosenStart, chosenEnd) +
-			PILL_OSC8_CLOSE +
-			result.slice(chosenEnd);
-		searchPos = chosenEnd + openSeq.length + PILL_OSC8_CLOSE.length;
+		return undefined;
 	}
 
-	return result;
-}
+	if (event.button !== "left") return undefined;
+	const copyHit = state.copyHit;
+	const matchedCopy = Boolean(
+		copyHit && event.y === copyHit.y && event.x >= copyHit.xStart && event.x <= copyHit.xEnd,
+	);
 
-function extractAndStripPillHits(
-	rowBody: string,
-	rowY: number,
-	prefixWidth: number,
-	pills: readonly PromptPillDescriptor[],
-): { cleanedRow: string; hits: PromptPillHitTarget[] } {
-	if (pills.length === 0 || !rowBody.includes(PILL_OSC8_OPEN_PREFIX)) {
-		return { cleanedRow: rowBody, hits: [] };
+	if (event.type === "press" && (matchedCopy || matchedPill)) {
+		return { handled: true, render: false };
 	}
-
-	const hits: PromptPillHitTarget[] = [];
-	let cleanedRow = "";
-	let col = 0;
-	let activePill: { idx: number; startCol: number } | undefined;
-	let i = 0;
-
-	while (i < rowBody.length) {
-		const escAt = rowBody.indexOf("\x1b", i);
-		if (escAt === -1) {
-			const tail = rowBody.slice(i);
-			cleanedRow += tail;
-			col += visibleWidth(tail);
-			break;
-		}
-		if (escAt > i) {
-			const chunk = rowBody.slice(i, escAt);
-			cleanedRow += chunk;
-			col += visibleWidth(chunk);
-			i = escAt;
-		}
-
-		const pillOpen = /^\x1b\]8;;conarti-pill:(\d+)(?:\x07|\x1b\\)/.exec(rowBody.slice(i));
-		if (pillOpen) {
-			activePill = { idx: Number.parseInt(pillOpen[1]!, 10), startCol: col };
-			i += pillOpen[0].length;
-			continue;
-		}
-
-		const pillClose = /^\x1b\]8;;(?:\x07|\x1b\\)/.exec(rowBody.slice(i));
-		if (pillClose && activePill !== undefined) {
-			const desc = pills[activePill.idx];
-			if (desc && col > activePill.startCol) {
-				hits.push({
-					id: desc.id,
-					y: rowY,
-					xStart: prefixWidth + activePill.startCol,
-					xEnd: prefixWidth + col,
-					onClick: desc.onClick,
-					onHover: desc.onHover,
-				});
-			}
-			activePill = undefined;
-			i += pillClose[0].length;
-			continue;
-		}
-
-		const anyEsc = /^\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|_[^\x07\x1b]*(?:\x07|\x1b\\))/.exec(
-			rowBody.slice(i),
-		);
-		if (anyEsc) {
-			cleanedRow += anyEsc[0];
-			i += anyEsc[0].length;
-			continue;
-		}
-
-		cleanedRow += rowBody[i]!;
-		col += 1;
-		i += 1;
-	}
-
-	if (activePill !== undefined) {
-		const desc = pills[activePill.idx];
-		if (desc && col > activePill.startCol) {
-			hits.push({
-				id: desc.id,
-				y: rowY,
-				xStart: prefixWidth + activePill.startCol,
-				xEnd: prefixWidth + col,
-				onClick: desc.onClick,
-				onHover: desc.onHover,
+	if (event.type === "click") {
+		if (matchedCopy) {
+			copyToClipboard(resolveCopyPayload());
+			state.copied = true;
+			requestRender();
+			userPromptCopyTimers.arm(state, (target) => {
+				target.copied = false;
+				requestRender();
 			});
+			return { handled: true, render: true };
+		}
+		if (matchedPill) {
+			matchedPill.onClick?.(event.screenX, event.screenY);
+			return { handled: true, render: true };
 		}
 	}
-
-	return { cleanedRow, hits };
+	return undefined;
 }
 
-function styleBodyPreservingPills(line: string, rgb: RgbTuple): string {
-	const fgEsc = `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m`;
-	const patched = line
-		.replace(/\x1b\[0m/g, `\x1b[0m${fgEsc}`)
-		.replace(/\x1b\[39m/g, fgEsc);
-	return `${fgEsc}${patched}\x1b[39m`;
+function countUserMessageImages(msg: unknown): number {
+	if (!isObjectRecord(msg) || msg.role !== "user" || !Array.isArray(msg.content)) return 0;
+	let count = 0;
+	for (const block of msg.content) {
+		if (isObjectRecord(block) && block.type === "image") count += 1;
+	}
+	return count;
 }
 
-export function renderUserPromptCardLines(
-	rawInputText: string,
-	width: number,
-	theme: Theme,
-	options: RenderUserPromptCardOptions,
-): RenderedUserPromptCard {
-	const cleanRaw = sanitizeTurnText(rawInputText).replace(/\t/g, "  ").trim();
-	if (!cleanRaw || width < 12) {
-		return {
-			lines: [],
-			totalContentLines: 0,
-			truncated: false,
-			pillHits: [],
-		};
-	}
-
-	const palette = getThemeSurfacePalette(theme);
-	const light = palette.isLight;
-	const surfaceRgb: RgbTuple = options.hovered ? palette.userCardHoverBg : palette.userCardBg;
-
-	const chevronRgb: RgbTuple = options.hovered ? palette.accentBright : palette.accent;
-	const bodyRgb: RgbTuple = light ? [30, 41, 59] : [220, 229, 242];
-	const dimRgb: RgbTuple = palette.codeMetaFg;
-
-	const cwd = getActiveHostRuntime()?.ctx?.cwd ?? process.cwd();
-	const skillExtraction = extractSkillInvocations(cleanRaw, { cwd });
-	const skillDescriptors: PromptPillDescriptor[] = [];
-	const styledSkills: string[] = [];
-	for (const skill of skillExtraction.skills) {
-		const renderedSkill = renderStyledSkillChip(skill.name, theme);
-		styledSkills.push(renderedSkill.styled);
-		skillDescriptors.push({
-			id: skill.id,
-			label: renderedSkill.plainLabel,
-			onClick: (sx, sy) => toggleSkillPreviewPopup(skill, sx, sy),
-		});
-	}
-
-	const formatter = getPromptPillFormatter();
-	let formattedUserBody = skillExtraction.userText;
-	let promptChipDescriptors: readonly PromptPillDescriptor[] = [];
-	if (formatter && formattedUserBody) {
-		const res = formatter(formattedUserBody, {
-			theme,
-			isLight: light,
-			surfaceRgb,
-			messageId: options.messageId,
-			timestamp: options.timestamp,
-			surface: options.surface,
-		});
-		if (typeof res === "string") {
-			formattedUserBody = res;
-		} else {
-			formattedUserBody = res.text;
-			promptChipDescriptors = res.pills ?? [];
-		}
-	}
-
-	const pillDescriptors: readonly PromptPillDescriptor[] = [
-		...skillDescriptors,
-		...promptChipDescriptors,
-	];
-	let formattedText: string;
-	if (styledSkills.length > 0 && formattedUserBody) {
-		formattedText = `${styledSkills.join(" ")} ${formattedUserBody}`;
-	} else if (styledSkills.length > 0) {
-		formattedText = styledSkills.join(" ");
-	} else {
-		formattedText = formattedUserBody;
-	}
-
-	const outerPad = computeOuterCanvasMargin(width);
-	const outerMargin = " ".repeat(outerPad);
-	const cardWidth = width - outerPad * 2;
-
-	const leftPad = "  ";
-	const rightPad = "  ";
-	const firstPrefix = `${leftPad}${themeFgRgb(theme, chevronRgb, "› ")}`;
-	const prefixWidth = leftPad.length + 2;
-	const nextPrefix = " ".repeat(prefixWidth);
-
-	/* Резервируем фиксированную правую колонку под дату/время и Copy/✓ Copied, чтобы перенос строк не прыгал при наведении */
-	const timeText = options.formattedTime ?? "";
-	const copySlotWidth = options.showCopyBadge ? 8 : 0;
-	const desiredRightSlot = Math.max(visibleWidth(timeText), copySlotWidth);
-	const candidateRightGutter = desiredRightSlot > 0 ? desiredRightSlot + rightPad.length + 1 : 0;
-	const rightGutterWidth =
-		candidateRightGutter > 0 && cardWidth - prefixWidth - candidateRightGutter >= 10
-			? candidateRightGutter
-			: 0;
-	const textAvail = Math.max(4, cardWidth - prefixWidth - rightGutterWidth);
-
-	const { wrappedInput, restore: restoreWrappedPills } = protectPillsForWrap(
-		formattedText,
-		pillDescriptors,
-		textAvail,
+function installPromptCardInvalidateHook(proto: object, hookName: string): void {
+	hookMethod(
+		proto,
+		"invalidate",
+		hookName,
+		(self: unknown, args: unknown[], original: (...fnArgs: unknown[]) => unknown) => {
+			if (isObjectRecord(self)) {
+				const state = PROMPT_CARD_STATE.get(self);
+				if (state) state.renderCache = undefined;
+			}
+			return original.apply(self, args);
+		},
 	);
-	const wrappedRows: string[] = [];
-	for (const logical of wrappedInput.split("\n")) {
-		const chunks = wrapTextWithAnsi(logical, textAvail);
-		for (const chunk of chunks.length > 0 ? chunks : [""]) {
-			wrappedRows.push(restoreWrappedPills(chunk));
-		}
-	}
+}
 
-	const totalContentLines = wrappedRows.length;
-	let truncated = false;
-	let visibleRows = wrappedRows;
-	if (options.maxContentLines !== undefined && wrappedRows.length > options.maxContentLines) {
-		truncated = true;
-		visibleRows = wrappedRows.slice(0, options.maxContentLines);
-		const hidden = wrappedRows.length - visibleRows.length;
-		const lastIdx = visibleRows.length - 1;
-		if (lastIdx >= 0) {
-			const trimmedLast = visibleRows[lastIdx]!.replace(/\s+$/, "");
-			const foldHint =
-				options.surface === "sticky"
-					? t(hidden === 1 ? "sticky.foldLine" : "sticky.foldLines", { count: hidden })
-					: "…";
-			const hintWidth = visibleWidth(foldHint);
-			const styledHint = themeFgRgb(theme, options.hovered ? chevronRgb : dimRgb, foldHint);
-			if (visibleWidth(trimmedLast) + hintWidth <= textAvail) {
-				visibleRows[lastIdx] = `${trimmedLast}${styledHint}`;
-			} else if (hintWidth < textAvail) {
-				visibleRows[lastIdx] = `${truncateToWidth(trimmedLast, Math.max(1, textAvail - hintWidth), "")}${styledHint}`;
-			} else {
-				visibleRows[lastIdx] = `${truncateToWidth(trimmedLast, Math.max(1, textAvail - 1), "")}${themeFgRgb(theme, dimRgb, "…")}`;
-			}
-		}
-	}
+function installSkillInvocationCardHooks(): void {
+	const skillProto = SkillInvocationMessageComponent.prototype;
+	if (!skillProto) return;
 
-	const paintCardRow = (inner: string): string =>
-		`${outerMargin}${paintThemeSurfaceRow(theme, inner, cardWidth, surfaceRgb)}${outerMargin}`;
+	installPromptCardInvalidateHook(skillProto, "transcript.skillInvocationInvalidate");
 
-	/* Симметричный vpad = 1: верхняя и нижняя строки карточки всегда остаются пустыми */
-	const lines: string[] = [paintCardRow("")];
-	let copyHit: PromptCardHitBox | undefined;
-	const pillHits: PromptPillHitTarget[] = [];
+	hookMethod(
+		skillProto,
+		"render",
+		"transcript.skillInvocationRender",
+		(self: unknown, args: unknown[], original: (...fnArgs: unknown[]) => unknown) => {
+			if (!(self instanceof SkillInvocationMessageComponent)) return original.apply(self, args);
+			const sb = readSkillBlock(self);
+			if (!sb?.name) return original.apply(self, args);
+			/* Когда следом идёт UserMessageComponent, карточка пользователя сама рисует пилюлю навыка */
+			if (sb.userMessage) return EMPTY_CARD_LINES;
+			const width = typeof args[0] === "number" ? args[0] : 0;
+			return renderCachedTranscriptPromptCard({
+				self,
+				width,
+				rawPromptText: serializeSkillBlockTag(sb),
+				includeRegistryVersion: false,
+			});
+		},
+	);
 
-	for (let i = 0; i < visibleRows.length; i++) {
-		const rowY = i + 1;
-		const prefix = i === 0 ? firstPrefix : nextPrefix;
-		const { cleanedRow, hits } = extractAndStripPillHits(
-			visibleRows[i]!,
-			rowY,
-			outerPad + prefixWidth,
-			pillDescriptors,
-		);
-		if (hits.length > 0) {
-			pillHits.push(...hits);
-		}
-		const styledBody = styleBodyPreservingPills(cleanedRow, bodyRgb);
-
-		let rightStyled = "";
-		if (i === 0 && rightGutterWidth > 0) {
-			if (options.showCopyBadge && (options.hovered || options.copied)) {
-				const rawLabel = t(options.copied ? "transcript.prompt.copied" : "transcript.prompt.copy");
-				const labelRgb: RgbTuple = options.copied
-					? palette.success
-					: light
-						? palette.accent
-						: palette.accentBright;
-				const labelWidth = visibleWidth(rawLabel);
-				const labelColInCard = Math.max(prefixWidth, cardWidth - rightPad.length - labelWidth);
-				copyHit = {
-					y: rowY,
-					xStart: Math.max(outerPad, outerPad + labelColInCard - 1),
-					xEnd: Math.min(outerPad + cardWidth - 1, outerPad + labelColInCard + labelWidth),
-				};
-				rightStyled = `${themeFgRgb(theme, labelRgb, rawLabel)}${rightPad}`;
-			} else if (timeText) {
-				rightStyled = `${themeFgRgb(theme, dimRgb, timeText)}${rightPad}`;
-			}
-		}
-
-		const gap = " ".repeat(
-			Math.max(0, cardWidth - prefixWidth - visibleWidth(styledBody) - visibleWidth(rightStyled)),
-		);
-		lines.push(paintCardRow(`${prefix}${styledBody}${gap}${rightStyled}`));
-	}
-
-	lines.push(paintCardRow(""));
-
-	return {
-		lines,
-		totalContentLines,
-		truncated,
-		copyHit,
-		pillHits,
-	};
+	hookMethod(
+		skillProto,
+		"handleMouse",
+		"transcript.skillInvocationMouse",
+		(self: unknown, args: unknown[]) => {
+			if (!(self instanceof SkillInvocationMessageComponent)) return undefined;
+			const sb = readSkillBlock(self);
+			if (!sb?.name || sb.userMessage) return undefined;
+			const skillName = String(sb.name).trim();
+			return handleTranscriptPromptCardMouse(
+				self,
+				args[0] as TuiMouseEvent,
+				() => `/skill:${skillName}`,
+			);
+		},
+	);
 }
 
 export function installUserPromptCards(): void {
-	const proto = UserMessageComponent.prototype as any;
-	const interactiveProto = (InteractiveMode as unknown as { prototype?: object } | undefined)?.prototype;
+	const proto = UserMessageComponent.prototype;
+	const interactiveProto = InteractiveMode.prototype;
 
 	/* Подставляем метку чипа изображения для реплик без текстовых блоков, чтобы InteractiveMode монтировал карточку в транскрипт */
 	if (interactiveProto) {
@@ -633,17 +469,10 @@ export function installUserPromptCards(): void {
 			interactiveProto,
 			"getUserMessageText",
 			"transcript.userMessageTextFallback",
-			(self, args, original) => {
+			(self: unknown, args: unknown[], original: (...fnArgs: unknown[]) => unknown) => {
 				const text = String(original.apply(self, args) ?? "");
 				if (text.trim().length > 0) return text;
-				const msg = args[0] as { role?: string; content?: unknown } | undefined;
-				if (msg?.role !== "user" || !Array.isArray(msg.content)) return text;
-				let imageCount = 0;
-				for (const block of msg.content) {
-					if (block && typeof block === "object" && (block as { type?: string }).type === "image") {
-						imageCount += 1;
-					}
-				}
+				const imageCount = countUserMessageImages(args[0]);
 				if (imageCount <= 0) return text;
 				return Array.from({ length: imageCount }, (_, idx) => `[🖼 Image #${idx + 1}]`).join(" ");
 			},
@@ -654,115 +483,43 @@ export function installUserPromptCards(): void {
 		proto,
 		"rebuild",
 		"transcript.userPromptRebuild",
-		(self, args, original) => {
-			self.__conartiRenderCache = undefined;
-			self.__conartiPrecedingSkillCache = undefined;
-			if (self.timestamp === undefined) {
-				const pendingTs = consumePendingUserMessageTimestamp();
-				if (pendingTs !== undefined) {
-					self.timestamp = pendingTs;
+		(self: unknown, args: unknown[], original: (...fnArgs: unknown[]) => unknown) => {
+			if (self instanceof UserMessageComponent) {
+				const state = getPromptCardState(self);
+				state.renderCache = undefined;
+				state.precedingSkillCache = undefined;
+				if (Reflect.get(self, "timestamp") === undefined) {
+					const pendingTs = consumePendingUserMessageTimestamp();
+					if (pendingTs !== undefined) Reflect.set(self, "timestamp", pendingTs);
 				}
 			}
 			return original.apply(self, args);
 		},
 	);
 
-	if (typeof proto.invalidate === "function") {
-		hookMethod(
-			proto,
-			"invalidate",
-			"transcript.userPromptInvalidate",
-			(self, args, original) => {
-				self.__conartiRenderCache = undefined;
-				return original.apply(self, args);
-			},
-		);
-	}
+	installPromptCardInvalidateHook(proto, "transcript.userPromptInvalidate");
 
 	hookMethod(
 		proto,
 		"render",
 		"transcript.userPromptRender",
-		(self, args) => {
-			const width = args[0] as number;
-			const rawText = String(self.text ?? "").trim();
-			const precedingSkill = resolvePrecedingSkillTagForUserComponent(self);
+		(self: unknown, args: unknown[]) => {
+			if (!(self instanceof UserMessageComponent)) return EMPTY_CARD_LINES;
+			const width = typeof args[0] === "number" ? args[0] : 0;
+			const state = getPromptCardState(self);
+			const rawText = String(Reflect.get(self, "text") ?? "").trim();
+			const precedingSkill = resolvePrecedingSkillTagForUserComponent(self, state);
 			const combinedRaw = precedingSkill
 				? rawText
 					? `${precedingSkill}\n\n${rawText}`
 					: precedingSkill
 				: rawText;
-			if (!combinedRaw || width < 12) return [];
-
-			const theme = getActiveGlobalTheme(self?.theme);
-			const hovered = Boolean(self.__conartiHovered);
-			const copied = Boolean(self.__conartiCopied);
-			const configVersion = getPiUiConfigVersion();
-			const registryVersion = getActivePromptChipRegistry().version;
-
-			const prevCache = self.__conartiRenderCache as
-				| {
-						width: number;
-						combinedRaw: string;
-						theme: Theme;
-						hovered: boolean;
-						copied: boolean;
-						configVersion: number;
-						registryVersion: number;
-						lines: string[];
-						copyHit: PromptCardHitBox | undefined;
-						pillHits: readonly PromptPillHitTarget[];
-				  }
-				| undefined;
-			if (
-				prevCache &&
-				prevCache.width === width &&
-				prevCache.combinedRaw === combinedRaw &&
-				prevCache.theme === theme &&
-				prevCache.hovered === hovered &&
-				prevCache.copied === copied &&
-				prevCache.configVersion === configVersion &&
-				prevCache.registryVersion === registryVersion
-			) {
-				self.__conartiCopyHit = prevCache.copyHit;
-				self.__conartiPillHits = prevCache.pillHits;
-				return prevCache.lines;
-			}
-
-			const effectiveTs = self.timestamp ?? resolveFallbackTimestampFromBranch(self);
-			const formattedTime = formatTurnTime(effectiveTs);
-
-			const rendered = renderUserPromptCardLines(combinedRaw, width, theme, {
-				formattedTime,
-				hovered,
-				copied,
-				showCopyBadge: true,
-				surface: "transcript",
-				messageId: self.messageId !== undefined ? String(self.messageId) : undefined,
-				timestamp: effectiveTs,
-			});
-
-			self.__conartiCopyHit = rendered.copyHit;
-			self.__conartiPillHits = rendered.pillHits;
-
-			const out = rendered.lines;
-			if (out.length > 0) {
-				out[0] = OSC133_ZONE_START + out[0];
-				out[out.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + out[out.length - 1];
-			}
-			self.__conartiRenderCache = {
+			return renderCachedTranscriptPromptCard({
+				self,
 				width,
-				combinedRaw,
-				theme,
-				hovered,
-				copied,
-				configVersion,
-				registryVersion,
-				lines: out,
-				copyHit: rendered.copyHit,
-				pillHits: rendered.pillHits,
-			};
-			return out;
+				rawPromptText: combinedRaw,
+				includeRegistryVersion: true,
+			});
 		},
 		["pi.grok-ui.hook.chat.userPromptRender"],
 	);
@@ -771,317 +528,23 @@ export function installUserPromptCards(): void {
 		proto,
 		"handleMouse",
 		"transcript.userPromptMouse",
-		(self, args) => {
-			const event = args[0] as TuiMouseEvent;
-			const pillHits = (self.__conartiPillHits as readonly PromptPillHitTarget[] | undefined) ?? [];
-			const matchedPill = pillHits.find(
-				(hit) => event.y === hit.y && event.x >= hit.xStart && event.x < hit.xEnd,
-			);
-
-			if (event.type === "move") {
-				matchedPill?.onHover?.(event.screenX, event.screenY);
-				claimHover(self, () => {
-					if (self.__conartiHovered) {
-						self.__conartiHovered = false;
-						requestRender();
-					}
-				});
-				if (!self.__conartiHovered) {
-					self.__conartiHovered = true;
-					return { handled: true, render: true };
-				}
-				return undefined;
-			}
-
-			const copyHit = self.__conartiCopyHit as PromptCardHitBox | undefined;
-			const matchedCopy =
-				copyHit && event.y === copyHit.y && event.x >= copyHit.xStart && event.x <= copyHit.xEnd;
-
-			if (event.type === "press" && event.button === "left" && (matchedCopy || matchedPill)) {
-				return { handled: true, render: false };
-			}
-
-			if (event.type === "click" && event.button === "left") {
-				if (matchedCopy) {
-					const baseRaw = sanitizeTurnText(String(self.text ?? "")).trim();
-					const precedingSkill = resolvePrecedingSkillTagForUserComponent(self);
-					const combinedRaw = precedingSkill
-						? baseRaw
-							? `${precedingSkill}\n\n${baseRaw}`
-							: precedingSkill
-						: baseRaw;
-					copyToClipboard(extractSkillInvocations(combinedRaw).cleanCopyText);
-					self.__conartiCopied = true;
-					requestRender();
-					userPromptCopyTimers.arm(self, (target) => {
-						target.__conartiCopied = false;
-						requestRender();
-					});
-					return { handled: true, render: true };
-				}
-				if (matchedPill) {
-					matchedPill.onClick?.(event.screenX, event.screenY);
-					return { handled: true, render: true };
-				}
-			}
-
-			return undefined;
+		(self: unknown, args: unknown[]) => {
+			if (!(self instanceof UserMessageComponent)) return undefined;
+			return handleTranscriptPromptCardMouse(self, args[0] as TuiMouseEvent, () => {
+				const state = getPromptCardState(self);
+				const baseRaw = sanitizeTurnText(String(Reflect.get(self, "text") ?? "")).trim();
+				const precedingSkill = resolvePrecedingSkillTagForUserComponent(self, state);
+				const combinedRaw = precedingSkill
+					? baseRaw
+						? `${precedingSkill}\n\n${baseRaw}`
+						: precedingSkill
+					: baseRaw;
+				return extractSkillInvocations(combinedRaw).cleanCopyText;
+			});
 		},
 		["pi.grok-ui.hook.chat.userPromptMouse"],
 	);
 
-	/* Поглощаем хостовые баннеры SkillInvocationMessageComponent в кликабельные пилюли Skill Chip */
-	const skillProto = (
-		SkillInvocationMessageComponent as unknown as { prototype?: Record<string, unknown> } | undefined
-	)?.prototype;
-	if (skillProto) {
-		const emptyLines: string[] = [];
-		if (typeof skillProto.invalidate === "function") {
-			hookMethod(
-				skillProto,
-				"invalidate",
-				"transcript.skillInvocationInvalidate",
-				(self, args, original) => {
-					self.__conartiRenderCache = undefined;
-					return original.apply(self, args);
-				},
-			);
-		}
-		hookMethod(
-			skillProto,
-			"render",
-			"transcript.skillInvocationRender",
-			(self, args, original) => {
-				const sb = self?.skillBlock;
-				if (!sb?.name) {
-					return original.apply(self, args);
-				}
-				/* Когда следом идёт UserMessageComponent, карточка пользователя сама рисует пилюлю навыка */
-				if (sb.userMessage) {
-					return emptyLines;
-				}
-				const width = args[0] as number;
-				if (width < 12) return emptyLines;
-				const theme = getActiveGlobalTheme(self?.theme);
-				const hovered = Boolean(self.__conartiHovered);
-				const copied = Boolean(self.__conartiCopied);
-				const configVersion = getPiUiConfigVersion();
-				const syntheticRaw = serializeSkillBlockTag(sb);
-
-				const prevCache = self.__conartiRenderCache as
-					| {
-							width: number;
-							syntheticRaw: string;
-							theme: Theme;
-							hovered: boolean;
-							copied: boolean;
-							configVersion: number;
-							lines: string[];
-							copyHit: PromptCardHitBox | undefined;
-							pillHits: readonly PromptPillHitTarget[];
-					  }
-					| undefined;
-				if (
-					prevCache &&
-					prevCache.width === width &&
-					prevCache.syntheticRaw === syntheticRaw &&
-					prevCache.theme === theme &&
-					prevCache.hovered === hovered &&
-					prevCache.copied === copied &&
-					prevCache.configVersion === configVersion
-				) {
-					self.__conartiCopyHit = prevCache.copyHit;
-					self.__conartiPillHits = prevCache.pillHits;
-					return prevCache.lines;
-				}
-
-				const effectiveTs = self.timestamp ?? resolveFallbackTimestampFromBranch(self);
-				const formattedTime = formatTurnTime(effectiveTs);
-				const rendered = renderUserPromptCardLines(syntheticRaw, width, theme, {
-					formattedTime,
-					hovered,
-					copied,
-					showCopyBadge: true,
-					surface: "transcript",
-					messageId: self.messageId !== undefined ? String(self.messageId) : undefined,
-					timestamp: effectiveTs,
-				});
-				self.__conartiCopyHit = rendered.copyHit;
-				self.__conartiPillHits = rendered.pillHits;
-				const out = rendered.lines;
-				if (out.length > 0) {
-					out[0] = OSC133_ZONE_START + out[0];
-					out[out.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + out[out.length - 1];
-				}
-				self.__conartiRenderCache = {
-					width,
-					syntheticRaw,
-					theme,
-					hovered,
-					copied,
-					configVersion,
-					lines: out,
-					copyHit: rendered.copyHit,
-					pillHits: rendered.pillHits,
-				};
-				return out;
-			},
-		);
-
-		hookMethod(
-			skillProto,
-			"handleMouse",
-			"transcript.skillInvocationMouse",
-			(self, args) => {
-				const sb = self?.skillBlock;
-				if (!sb?.name || sb.userMessage) return undefined;
-				const event = args[0] as TuiMouseEvent;
-
-				if (event.type === "move") {
-					claimHover(self, () => {
-						if (self.__conartiHovered) {
-							self.__conartiHovered = false;
-							requestRender();
-						}
-					});
-					if (!self.__conartiHovered) {
-						self.__conartiHovered = true;
-						return { handled: true, render: true };
-					}
-					return undefined;
-				}
-
-				const copyHit = self.__conartiCopyHit as PromptCardHitBox | undefined;
-				const pillHits = (self.__conartiPillHits as readonly PromptPillHitTarget[] | undefined) ?? [];
-				const matchedCopy =
-					copyHit && event.y === copyHit.y && event.x >= copyHit.xStart && event.x <= copyHit.xEnd;
-				const matchedPill = pillHits.find(
-					(hit) => event.y === hit.y && event.x >= hit.xStart && event.x < hit.xEnd,
-				);
-
-				if (event.type === "press" && event.button === "left" && (matchedCopy || matchedPill)) {
-					return { handled: true, render: false };
-				}
-
-				if (event.type === "click" && event.button === "left") {
-					if (matchedCopy) {
-						copyToClipboard(`/skill:${String(sb.name).trim()}`);
-						self.__conartiCopied = true;
-						requestRender();
-						userPromptCopyTimers.arm(self, (target) => {
-							target.__conartiCopied = false;
-							requestRender();
-						});
-						return { handled: true, render: true };
-					}
-					if (matchedPill) {
-						matchedPill.onClick?.(event.screenX, event.screenY);
-						return { handled: true, render: true };
-					}
-				}
-				return undefined;
-			},
-		);
-	}
-
-	const modeProto = (InteractiveMode as unknown as { prototype?: object } | undefined)?.prototype;
-	if (modeProto) {
-		hookMethod(
-			modeProto,
-			"showSelector",
-			"transcript.cleanSelectorSkillAndChipPreviews",
-			(self, args, original) => {
-				const [create] = args as [(done: () => void) => { component: any; focus: any; dispose?: () => void }];
-				const wrappedCreate = (done: () => void) => {
-					const created = create(done);
-					const comp = created?.component;
-					const cwd = self?.sessionManager?.getCwd?.() ?? getActiveHostRuntime()?.ctx.cwd ?? process.cwd();
-					const entries = self?.sessionManager?.getEntries?.() ?? [];
-
-					if (comp instanceof UserMessageSelectorComponent) {
-						const msgList = (comp.getMessageList?.() ?? (comp as any).messageList) as unknown as
-							| { messages?: Array<{ id?: unknown; text?: unknown }> }
-							| undefined;
-						if (Array.isArray(msgList?.messages)) {
-							for (const item of msgList.messages) {
-								if (item && typeof item.text === "string") {
-									item.text = reconstructTurnPromptText(item.text, {
-										messageId: item.id !== undefined ? String(item.id) : undefined,
-										entries,
-										cwd,
-									});
-								}
-							}
-						}
-					} else if (comp instanceof TreeSelectorComponent) {
-						const treeList = (comp as any).treeList;
-						if (treeList && typeof treeList.getEntryDisplayText === "function") {
-							const origDisplay = treeList.getEntryDisplayText.bind(treeList);
-							treeList.getEntryDisplayText = (node: any, isSelected: boolean) => {
-								const entry = node?.entry;
-								const theme = getActiveGlobalTheme();
-								if (entry?.type === "message" && entry.message?.role === "user") {
-									const raw = typeof treeList.extractFullContent === "function"
-										? String(treeList.extractFullContent(entry.message.content) ?? "")
-										: "";
-									if (raw) {
-										const clean = reconstructTurnPromptText(raw, {
-											timestamp: entry.message?.timestamp ?? entry.timestamp,
-											messageId: entry.id !== undefined ? String(entry.id) : undefined,
-											entries,
-											cwd,
-										}).replace(/[\n\t]+/g, " ").trim();
-										const row = theme.fg("accent", "user: ") + clean;
-										return isSelected ? theme.bold(row) : row;
-									}
-								} else if (entry?.type === "custom_message" && entry.customType === "skill") {
-									const raw = typeof treeList.extractFullContent === "function"
-										? String(treeList.extractFullContent(entry.content) ?? "")
-										: "";
-									const extracted = extractSkillInvocations(raw, { cwd });
-									if (extracted.skills.length > 0) {
-										const row = theme.fg("accent", "user: ") + extracted.previewText.replace(/[\n\t]+/g, " ").trim();
-										return isSelected ? theme.bold(row) : row;
-									}
-								}
-								return origDisplay(node, isSelected);
-							};
-						}
-						if (treeList && typeof treeList.getEntryCopyText === "function") {
-							const origCopy = treeList.getEntryCopyText.bind(treeList);
-							treeList.getEntryCopyText = (node: any) => {
-								const text = origCopy(node);
-								if (typeof text === "string" && text.includes("<skill")) {
-									const extracted = extractSkillInvocations(text, { cwd });
-									if (extracted.skills.length > 0) return extracted.cleanCopyText;
-								}
-								return text;
-							};
-						}
-					} else if (comp instanceof SessionSelectorComponent) {
-						const sessionList = (comp as any).sessionList;
-						if (sessionList && typeof sessionList.setSessions === "function") {
-							const sanitizeList = (sessions: any[]) => {
-								if (!Array.isArray(sessions)) return;
-								for (const s of sessions) {
-									if (s && !s.name && typeof s.firstMessage === "string" && (s.firstMessage.includes("<skill") || s.firstMessage.includes("[Image #"))) {
-										s.firstMessage = reconstructTurnPromptText(s.firstMessage, { cwd });
-									}
-								}
-							};
-							sanitizeList(sessionList.sessions);
-							const origSetSessions = sessionList.setSessions.bind(sessionList);
-							sessionList.setSessions = (sessions: any[], showCwd: boolean) => {
-								sanitizeList(sessions);
-								return origSetSessions(sessions, showCwd);
-							};
-						}
-					}
-
-					return created;
-				};
-				return original.call(self, wrappedCreate);
-			},
-		);
-	}
+	installSkillInvocationCardHooks();
+	installHostSelectorPromptSanitizers();
 }

@@ -16,14 +16,36 @@ const QUOTE_BLOCKS_STORE_SYMBOL = Symbol.for("pi.quoteBlocks.store");
 const GUARDED_APIS = new WeakSet<object>();
 const GUARDED_UIS = new WeakSet<object>();
 
+const EXTERNAL_QUOTE_BLOCKS_DESC_RE =
+	/(?:quote blocks?|as a block|quote selected text|past assistant reply)/i;
+
+function isExternalQuoteBlocksShortcut(key: string, description: string | undefined): boolean {
+	const normKey = key.trim().toLowerCase();
+	const desc = description ?? "";
+	if (EXTERNAL_QUOTE_BLOCKS_DESC_RE.test(desc)) return true;
+	return (normKey === "alt+h" || normKey === "alt+e") && /quote/i.test(desc);
+}
+
+function isExternalQuoteBlocksCommand(name: string, description: string | undefined): boolean {
+	const normName = name.trim().toLowerCase();
+	if (normName !== "quote" && normName !== "quotes") return false;
+	return EXTERNAL_QUOTE_BLOCKS_DESC_RE.test(description ?? "");
+}
+
 export function isSupersededQuoteBlocksExtension(ext: unknown): boolean {
 	if (!matchesExtensionSourcePath(ext, QUOTE_BLOCKS_PATH_RE)) return false;
 	const { commands, shortcuts } = ext as {
 		commands?: Map<string, { description?: string }>;
 		shortcuts?: Map<string, { description?: string }>;
 	};
-	return [...(commands ?? [])].some(([name, command]) => isExternalQuoteBlocksCommand(name, command.description)) &&
-		[...(shortcuts ?? [])].some(([key, shortcut]) => isExternalQuoteBlocksShortcut(key, shortcut.description));
+	return (
+		[...(commands ?? [])].some(([name, command]) =>
+			isExternalQuoteBlocksCommand(name, command.description),
+		) &&
+		[...(shortcuts ?? [])].some(([key, shortcut]) =>
+			isExternalQuoteBlocksShortcut(key, shortcut.description),
+		)
+	);
 }
 
 function clearExternalQuoteBlocksSharedStore(): void {
@@ -43,53 +65,35 @@ function isQuoteBlocksWidgetKey(key: string): boolean {
 	return key === QUOTE_BLOCKS_WIDGET_KEY || key.startsWith(`${QUOTE_BLOCKS_WIDGET_KEY}:`);
 }
 
-const EXTERNAL_QUOTE_BLOCKS_DESC_RE =
-	/(?:quote blocks?|as a block|quote selected text|past assistant reply)/i;
-
-function isExternalQuoteBlocksShortcut(key: string, description: string | undefined): boolean {
-	const normKey = key.trim().toLowerCase();
-	const desc = description ?? "";
-	if (EXTERNAL_QUOTE_BLOCKS_DESC_RE.test(desc)) return true;
-	if ((normKey === "alt+h" || normKey === "alt+e") && /quote/i.test(desc)) return true;
-	return false;
-}
-
-function isExternalQuoteBlocksCommand(name: string, description: string | undefined): boolean {
-	const normName = name.trim().toLowerCase();
-	if (normName !== "quote" && normName !== "quotes") return false;
-	return EXTERNAL_QUOTE_BLOCKS_DESC_RE.test(description ?? "");
-}
-
 export function scrubExternalQuoteBlocksUi(ctx: ExtensionContext): void {
 	clearExternalQuoteBlocksSharedStore();
-	const ui = ctx.ui as unknown as Record<string, unknown> | undefined;
+	const ui: unknown = ctx.ui;
 	if (!ui || typeof ui !== "object") return;
 
-	const origSetWidget = ui.setWidget as
-		| ((key: string, content: unknown, opts?: unknown) => void)
-		| undefined;
-	if (typeof origSetWidget === "function") {
-		origSetWidget.call(ctx.ui, QUOTE_BLOCKS_WIDGET_KEY, undefined);
-		if (!GUARDED_UIS.has(ui)) {
-			GUARDED_UIS.add(ui);
-			const boundOrig = origSetWidget.bind(ctx.ui);
-			ui.setWidget = (key: string, content: unknown, opts?: unknown) => {
-				if (content !== undefined && isQuoteBlocksWidgetKey(key)) {
-					return;
-				}
-				boundOrig(key, content, opts);
-			};
-		}
-	}
+	const origSetWidget = Reflect.get(ui, "setWidget");
+	if (typeof origSetWidget !== "function") return;
+
+	Reflect.apply(origSetWidget, ui, [QUOTE_BLOCKS_WIDGET_KEY, undefined]);
+	if (GUARDED_UIS.has(ui)) return;
+	GUARDED_UIS.add(ui);
+
+	const boundOrig = origSetWidget.bind(ui) as (
+		key: string,
+		content: unknown,
+		opts?: unknown,
+	) => void;
+	Reflect.set(ui, "setWidget", (key: string, content: unknown, opts?: unknown) => {
+		if (content !== undefined && isQuoteBlocksWidgetKey(key)) return;
+		boundOrig(key, content, opts);
+	});
 }
 
 export function installQuoteBlocksSuperseder(pi: ExtensionAPI): void {
 	registerSupersededExtensionPredicate("quotes.quoteBlocks", isSupersededQuoteBlocksExtension);
 	clearExternalQuoteBlocksSharedStore();
 
-	const apiObj = pi as unknown as Record<string, unknown>;
-	if (GUARDED_APIS.has(apiObj)) return;
-	GUARDED_APIS.add(apiObj);
+	if (GUARDED_APIS.has(pi)) return;
+	GUARDED_APIS.add(pi);
 
 	const origRegisterCommand = pi.registerCommand.bind(pi);
 	const origRegisterShortcut = pi.registerShortcut.bind(pi);
@@ -110,9 +114,7 @@ export function installQuoteBlocksSuperseder(pi: ExtensionAPI): void {
 	pi.registerCommand = ((name, options) => {
 		const norm = String(name).trim().toLowerCase();
 		if (isConartiInternalRegistrationActive()) {
-			if (norm === "quote" || norm === "quotes") {
-				ownsQuoteCommands = true;
-			}
+			if (norm === "quote" || norm === "quotes") ownsQuoteCommands = true;
 			return origRegisterCommand(name, options);
 		}
 		if (ownsQuoteCommands && isExternalQuoteBlocksCommand(norm, options?.description)) {
@@ -134,13 +136,12 @@ export function installQuoteBlocksSuperseder(pi: ExtensionAPI): void {
 		return origRegisterShortcut(key, options);
 	}) as ExtensionAPI["registerShortcut"];
 
-	pi.on = ((event: any, handler: any) => {
+	const rawOn = origOn as (...args: unknown[]) => unknown;
+	Reflect.set(pi, "on", (...args: unknown[]) => {
 		if (!isConartiInternalRegistrationActive() && suppressedCallerSignatures.size > 0) {
 			const sig = captureExternalCallerSignature();
-			if (sig && suppressedCallerSignatures.has(sig)) {
-				return;
-			}
+			if (sig && suppressedCallerSignatures.has(sig)) return;
 		}
-		return origOn(event, handler);
-	}) as ExtensionAPI["on"];
+		return rawOn(...args);
+	});
 }

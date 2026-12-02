@@ -1,76 +1,144 @@
-import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import {
 	getActiveHostRuntime,
 	resolveActiveClipboardProvider,
-	unwrapHostTui,
 } from "../../shared/host-runtime.ts";
+import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord, registerOptionShortcutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import { t } from "../../shared/i18n.ts";
-import { copyToClipboard } from "../../shared/runtime-hooks.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { getActiveComposerEditor } from "../../shared/composer-port.ts";
+import { registerQuoteChipEditHandler } from "../prompt-chips/index.ts";
+import { insertQuoteIntoDraft } from "./draft-session.ts";
 import {
-	getActivePromptChipRegistry,
-	insertQuoteChipInComposer,
-	registerQuoteChipEditHandler,
-	type QuotePromptChipData,
-	type RegisteredPromptChip,
-} from "../prompt-chips/index.ts";
+	clearHostTextSelection,
+	copySelectionAndFlash,
+	installSelectionQuoteRuntimeHooks,
+	readHostActiveSelectionText,
+} from "./host-selection.ts";
 import {
 	extractAssistantQuoteFromBranch,
 	normalizeQuoteText,
 } from "./quote-model.ts";
 import { handleQuotesCommand, showQuotesManagerModal } from "./quotes-modal.ts";
-import {
-	installSelectionQuoteRuntimeHooks,
-	SelectionQuoteOverlayController,
-} from "./selection-popup.ts";
+import { SelectionQuoteOverlayController } from "./selection-popup.ts";
 import {
 	installQuoteBlocksSuperseder,
 	scrubExternalQuoteBlocksUi,
 	withConartiInternalRegistration,
 } from "./supersede-quote-blocks.ts";
 
-export * from "./quote-model.ts";
+function isSelectionCopyChord(data: string): boolean {
+	return (
+		data === "\x03" ||
+		data === "\x18" ||
+		matchesLayoutChord(data, "cmd+c") ||
+		matchesLayoutChord(data, "shift+cmd+c") ||
+		matchesLayoutChord(data, "ctrl+c") ||
+		matchesLayoutChord(data, "shift+ctrl+c") ||
+		matchesLayoutChord(data, "ctrl+x")
+	);
+}
 
-export function insertQuoteIntoDraft(
+async function quoteSelectionOrClipboard(
 	ctx: ExtensionContext,
-	rawQuoteText: string,
-	sourceLabel?: string,
-): RegisteredPromptChip<QuotePromptChipData> | undefined {
-	const cleaned = normalizeQuoteText(rawQuoteText);
-	if (!cleaned) return undefined;
+	selectionController: SelectionQuoteOverlayController,
+): Promise<void> {
+	if (!ctx.hasUI || ctx.mode !== "tui") return;
+	const tui = getActiveHostRuntime()?.tui;
+	if (tui && hasBlockingModalOverlay(tui)) {
+		selectionController.hide();
+		return;
+	}
 
-	const editor = getActiveComposerEditor();
-	if (editor) {
-		const tui = getActiveHostRuntime()?.tui;
-		if (tui && !hasBlockingModalOverlay(tui)) {
-			tui.setFocus(editor);
-			editor.focused = true;
+	const rawSelected = readHostActiveSelectionText(tui) || selectionController.snapshottedText;
+	const selected = rawSelected ? normalizeQuoteText(rawSelected) : "";
+	selectionController.hide();
+	if (selected) {
+		insertQuoteIntoDraft(ctx, selected, "selection");
+		clearHostTextSelection(tui);
+		return;
+	}
+
+	const clipRaw = await resolveActiveClipboardProvider().readText?.();
+	const clipText = typeof clipRaw === "string" ? normalizeQuoteText(clipRaw) : "";
+	if (clipText) {
+		insertQuoteIntoDraft(ctx, clipText, "clipboard");
+		return;
+	}
+
+	ctx.ui.notify(t("quotes.needSelectionOrClipboard"), "warning");
+}
+
+function quoteAssistantReply(
+	rawArgs: string,
+	ctx: ExtensionContext,
+	selectionController: SelectionQuoteOverlayController,
+): void {
+	if (!ctx.hasUI) return;
+	selectionController.hide();
+	const branch = ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries?.() ?? [];
+	const extracted = extractAssistantQuoteFromBranch(branch, rawArgs);
+	if (!extracted.ok) {
+		if (extracted.reason === "empty_history") {
+			ctx.ui.notify(t("quotes.emptyHistory"), "info");
+		} else if (extracted.reason === "out_of_range") {
+			ctx.ui.notify(
+				t("quotes.outOfRange", {
+					total: extracted.totalReplies,
+					requested: extracted.requested ?? 1,
+				}),
+				"warning",
+			);
+		} else {
+			ctx.ui.notify(t("quotes.usage.quote"), "warning");
 		}
-		const chip = insertQuoteChipInComposer(editor, cleaned, sourceLabel);
-		requestRender();
-		return chip;
+		return;
 	}
 
-	const registry = getActivePromptChipRegistry();
-	const chip = registry.registerQuote(cleaned, sourceLabel);
-	const ui = ctx.ui as ExtensionUIContext & {
-		pasteToEditor?: (text: string) => void;
-		getEditorText?: () => string;
-	};
-	if (typeof ui.pasteToEditor === "function") {
-		ui.pasteToEditor(`${chip.token} `);
-	} else {
-		const prev = ui.getEditorText?.() ?? "";
-		const sep = prev.length > 0 && !/\s$/u.test(prev) ? " " : "";
-		ctx.ui.setEditorText(`${prev}${sep}${chip.token} `);
-	}
-	requestRender();
-	return chip;
+	insertQuoteIntoDraft(ctx, extracted.text, extracted.sourceLabel);
+}
+
+function bindQuotesTerminalInput(
+	ctx: ExtensionContext,
+	selectionController: SelectionQuoteOverlayController,
+): () => void {
+	return ctx.ui.onTerminalInput((data) => {
+		const tui = getActiveHostRuntime()?.tui;
+		if (!isKeyRelease(data) && tui) {
+			if (
+				(data === "\x1b" || matchesKey(data, "escape")) &&
+				selectionController.isShowing &&
+				!hasBlockingModalOverlay(tui)
+			) {
+				selectionController.hide();
+				requestRender();
+				return { consume: true };
+			}
+			if (isSelectionCopyChord(data)) {
+				const activeText = readHostActiveSelectionText(tui) || selectionController.snapshottedText;
+				if (activeText && activeText.trim().length > 0) {
+					selectionController.hide();
+					copySelectionAndFlash(activeText, tui);
+					return { consume: true };
+				}
+			}
+		}
+		queueMicrotask(() => {
+			const curTui = getActiveHostRuntime()?.tui;
+			if (
+				curTui &&
+				hasBlockingModalOverlay(curTui) &&
+				selectionController.isShowing &&
+				!selectionController.isCopyOnly
+			) {
+				selectionController.hide();
+			}
+		});
+		return undefined;
+	});
 }
 
 export function registerQuotesFeature(pi: ExtensionAPI): void {
@@ -83,124 +151,34 @@ export function registerQuotesFeature(pi: ExtensionAPI): void {
 	let activeCtx: ExtensionContext | undefined;
 	let unsubscribeInput: (() => void) | undefined;
 
-	const copySelectedAndFlash = (selectedText: string, tui: NonNullable<ReturnType<typeof getActiveHostRuntime>>["tui"]) => {
-		if (!selectedText.trim()) return;
-		copyToClipboard(selectedText);
-		const renderer = unwrapHostTui(tui) as unknown as {
-			resetTextSelection?: () => void;
-			clearTextSelection?: () => void;
-			flash?: (message: string, durationMs?: number) => void;
-			requestRender?: () => void;
-		};
-		renderer.resetTextSelection?.();
-		renderer.clearTextSelection?.();
-		renderer.flash?.(t("quotes.selectionPopup.copied"), 1200);
-		renderer.requestRender?.();
-	};
-
-	const getTheme = () => activeCtx?.ui.theme ?? getActiveGlobalTheme();
 	const selectionController = new SelectionQuoteOverlayController(
-		getTheme,
+		() => activeCtx?.ui.theme ?? getActiveGlobalTheme(),
 		(selectedText, tui) => {
 			const ctx = activeCtx ?? getActiveHostRuntime()?.ctx;
 			if (!ctx) return;
-			const selTui = tui as unknown as {
-				resetTextSelection?: () => void;
-				clearTextSelection?: () => void;
-				requestRender?: () => void;
-			};
-			selTui.resetTextSelection?.();
-			selTui.clearTextSelection?.();
+			clearHostTextSelection(tui);
 			insertQuoteIntoDraft(ctx, selectedText, "selection");
 			const editor = getActiveComposerEditor();
 			if (editor && !hasBlockingModalOverlay(tui)) {
 				tui.setFocus(editor);
 				editor.focused = true;
 			}
-			selTui.requestRender?.();
 		},
 		(selectedText, tui) => {
-			copySelectedAndFlash(selectedText, tui);
+			copySelectionAndFlash(selectedText, tui);
 		},
 	);
-
-	const quoteSelectionOrClipboard = async (ctx: ExtensionContext): Promise<void> => {
-		if (!ctx.hasUI || ctx.mode !== "tui") return;
-		const runtime = getActiveHostRuntime();
-		const tui = runtime?.tui;
-		if (tui && hasBlockingModalOverlay(tui)) {
-			selectionController.hide();
-			return;
-		}
-
-		const selectionTui = tui as unknown as
-			| {
-					getActiveSelectionText?: () => string | undefined;
-					resetTextSelection?: () => void;
-					clearTextSelection?: () => void;
-					requestRender?: () => void;
-			  }
-			| undefined;
-
-		const rawSelected =
-			selectionTui?.getActiveSelectionText?.() || selectionController.snapshottedText;
-		const selected = typeof rawSelected === "string" ? normalizeQuoteText(rawSelected) : "";
-		selectionController.hide();
-		if (selected) {
-			insertQuoteIntoDraft(ctx, selected, "selection");
-			selectionTui?.resetTextSelection?.();
-			selectionTui?.clearTextSelection?.();
-			selectionTui?.requestRender?.();
-			return;
-		}
-
-		const clipRaw = await resolveActiveClipboardProvider().readText?.();
-		const clipText = typeof clipRaw === "string" ? normalizeQuoteText(clipRaw) : "";
-		if (clipText) {
-			insertQuoteIntoDraft(ctx, clipText, "clipboard");
-			return;
-		}
-
-		ctx.ui.notify(t("quotes.needSelectionOrClipboard"), "warning");
-	};
-
-	const quoteAssistantReply = async (rawArgs: string, ctx: ExtensionContext): Promise<void> => {
-		if (!ctx.hasUI) return;
-		selectionController.hide();
-		const branch = ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries?.() ?? [];
-		const extracted = extractAssistantQuoteFromBranch(branch, rawArgs);
-		if (!extracted.ok) {
-			if (extracted.reason === "empty_history") {
-				ctx.ui.notify(t("quotes.emptyHistory"), "info");
-			} else if (extracted.reason === "out_of_range") {
-				ctx.ui.notify(
-					t("quotes.outOfRange", {
-						total: extracted.totalReplies,
-						requested: extracted.requested ?? 1,
-					}),
-					"warning",
-				);
-			} else {
-				ctx.ui.notify(t("quotes.usage.quote"), "warning");
-			}
-			return;
-		}
-
-		insertQuoteIntoDraft(ctx, extracted.text, extracted.sourceLabel);
-	};
 
 	withConartiInternalRegistration(() => {
 		pi.registerShortcut("alt+q", {
 			description: t("quotes.shortcut"),
-			handler: async (ctx) => {
-				await quoteSelectionOrClipboard(ctx);
-			},
+			handler: async (ctx) => quoteSelectionOrClipboard(ctx, selectionController),
 		});
 
 		pi.registerCommand("quote", {
 			description: t("quotes.command.quote"),
 			handler: async (args, ctx) => {
-				await quoteAssistantReply(args, ctx);
+				quoteAssistantReply(args, ctx, selectionController);
 			},
 		});
 
@@ -220,54 +198,8 @@ export function registerQuotesFeature(pi: ExtensionAPI): void {
 		selectionController.hide();
 		scrubExternalQuoteBlocksUi(ctx);
 		installSelectionQuoteRuntimeHooks(selectionController);
-
 		if (ctx.mode === "tui" && ctx.hasUI) {
-			unsubscribeInput = ctx.ui.onTerminalInput((data) => {
-				const tui = getActiveHostRuntime()?.tui;
-				if (!isKeyRelease(data) && tui) {
-					if (
-						(data === "\x1b" || matchesKey(data, "escape")) &&
-						selectionController.isShowing &&
-						!hasBlockingModalOverlay(tui)
-					) {
-						selectionController.hide();
-						requestRender();
-						return { consume: true };
-					}
-					const isCopyChord =
-						data === "\x03" ||
-						data === "\x18" ||
-						matchesLayoutChord(data, "cmd+c") ||
-						matchesLayoutChord(data, "shift+cmd+c") ||
-						matchesLayoutChord(data, "ctrl+c") ||
-						matchesLayoutChord(data, "shift+ctrl+c") ||
-						matchesLayoutChord(data, "ctrl+x");
-					if (isCopyChord) {
-						const renderer = unwrapHostTui(tui) as unknown as {
-							getActiveSelectionText?: () => string | undefined;
-						};
-						const activeText =
-							renderer.getActiveSelectionText?.() || selectionController.snapshottedText;
-						if (activeText && activeText.trim().length > 0) {
-							selectionController.hide();
-							copySelectedAndFlash(activeText, tui);
-							return { consume: true };
-						}
-					}
-				}
-				queueMicrotask(() => {
-					const curTui = getActiveHostRuntime()?.tui;
-					if (
-						curTui &&
-						hasBlockingModalOverlay(curTui) &&
-						selectionController.isShowing &&
-						!selectionController.isCopyOnly
-					) {
-						selectionController.hide();
-					}
-				});
-				return undefined;
-			});
+			unsubscribeInput = bindQuotesTerminalInput(ctx, selectionController);
 		}
 	});
 

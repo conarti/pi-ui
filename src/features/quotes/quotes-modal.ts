@@ -1,15 +1,11 @@
 import type {
 	ExtensionContext,
-	ExtensionUIContext,
 	KeybindingsManager,
 	Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
 	Editor,
-	matchesKey,
 	truncateToWidth,
-	visibleWidth,
-	wrapTextWithAnsi,
 	type Component,
 	type EditorTheme,
 	type Focusable,
@@ -17,57 +13,34 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { bgRgb, fgRgb } from "../../shared/ansi.ts";
+import { fgRgb } from "../../shared/ansi.ts";
+import { getActiveComposerEditor, getComposerHooks } from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
-import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import {
 	createModalCard,
 	getThemeSurfacePalette,
 	openModalCard,
 	type ModalActionPill,
 } from "../../shared/modal-card.ts";
-import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { getActiveComposerEditor, getComposerHooks } from "../../shared/composer-port.ts";
-import { getActivePromptChipRegistry, styleInlinePromptChip } from "../prompt-chips/index.ts";
 import {
-	clearAllDraftQuotes,
-	editDraftQuote,
-	listActiveDraftQuotes,
-	parseQuoteTargetNumber,
-	removeDraftQuote,
-	type ActiveDraftQuoteItem,
-} from "./quote-model.ts";
-
-const MAX_LIST_VISIBLE_ROWS = 6;
-const MAX_PREVIEW_LINES = 6;
-
-export function readComposerDraftText(ctx: ExtensionContext): string {
-	const editor = getActiveComposerEditor();
-	if (editor) {
-		return editor.getText();
-	}
-	const ui = ctx.ui as ExtensionUIContext & { getEditorText?: () => string };
-	return ui.getEditorText?.() ?? "";
-}
-
-export function writeComposerDraftTextWithUndo(
-	ctx: ExtensionContext,
-	nextDraft: string,
-	preCapturedUndoSnapshot: unknown,
-): void {
-	const editor = getActiveComposerEditor();
-	if (editor) {
-		const before = editor.getText();
-		editor.setTextWithUndoSnapshot(nextDraft, preCapturedUndoSnapshot);
-		if (before === nextDraft) {
-			getComposerHooks()?.onDraftChanged?.(nextDraft, editor);
-		}
-		requestRender();
-		return;
-	}
-	ctx.ui.setEditorText(nextDraft);
-	requestRender();
-}
+	clearComposerDraftQuotes,
+	dispatchQuotesCommand,
+	editComposerDraftQuote,
+	listComposerDraftQuotes,
+	removeComposerDraftQuote,
+	type QuotesModalOpenOptions,
+} from "./draft-session.ts";
+import type { ActiveDraftQuoteItem } from "./quote-model.ts";
+import {
+	buildQuotePreviewLines,
+	buildQuotesListRow,
+	clampQuotesListViewport,
+	classifyQuotesEditKey,
+	classifyQuotesInspectKey,
+	MAX_LIST_VISIBLE_ROWS,
+	recordQuoteEditSnapshot,
+	type QuotesEditHistory,
+} from "./quotes-modal-state.ts";
 
 function createEmbeddedEditorTheme(theme: Theme): EditorTheme {
 	return {
@@ -82,13 +55,404 @@ function createEmbeddedEditorTheme(theme: Theme): EditorTheme {
 	};
 }
 
+function isEditorMidPaste(editor: Editor): boolean {
+	return Reflect.get(editor, "isInPaste") === true;
+}
+
+interface QuotesModalInit {
+	readonly ctx: ExtensionContext;
+	readonly tui: TUI;
+	readonly theme: Theme;
+	readonly kb: KeybindingsManager;
+	readonly done: () => void;
+	readonly initialItems: readonly ActiveDraftQuoteItem[];
+	readonly options?: QuotesModalOpenOptions;
+}
+
+class QuotesModalComponent implements Component, Focusable {
+	focused = true;
+	readonly capturesViewportInput = true;
+	private readonly ctx: ExtensionContext;
+	private readonly tui: TUI;
+	private readonly theme: Theme;
+	private readonly kb: KeybindingsManager;
+	private readonly done: () => void;
+	private readonly card = createModalCard();
+	private selectedIdx = 0;
+	private scrollOffset = 0;
+	private hoveredListIdx: number | null = null;
+	private rowToItemIdx = new Map<number, number>();
+	private mode: "inspect" | "edit" = "inspect";
+	private editingQuoteNumber: number | undefined;
+	private editBuffer: Editor | undefined;
+	private readonly history: QuotesEditHistory = { undoStack: [], redoStack: [] };
+
+	constructor(init: QuotesModalInit) {
+		this.ctx = init.ctx;
+		this.tui = init.tui;
+		this.theme = init.theme;
+		this.kb = init.kb;
+		this.done = init.done;
+		if (init.options?.initialSelectQuoteNumber !== undefined) {
+			const foundSelectIdx = init.initialItems.findIndex(
+				(it) => it.number === init.options?.initialSelectQuoteNumber,
+			);
+			if (foundSelectIdx !== -1) this.selectedIdx = foundSelectIdx;
+		}
+		if (init.options?.initialEditQuoteNumber !== undefined) {
+			const foundIdx = init.initialItems.findIndex(
+				(it) => it.number === init.options?.initialEditQuoteNumber,
+			);
+			if (foundIdx !== -1) this.startEditForIndex(foundIdx);
+		}
+	}
+
+	invalidate(): void {}
+
+	private getItems(): ActiveDraftQuoteItem[] {
+		return listComposerDraftQuotes(this.ctx);
+	}
+
+	private startEditForIndex(idx: number): boolean {
+		const item = this.getItems()[idx];
+		if (!item) return false;
+		this.selectedIdx = idx;
+		this.editingQuoteNumber = item.number;
+		const ed = new Editor(this.tui, createEmbeddedEditorTheme(this.theme), { paddingX: 0 });
+		ed.focused = true;
+		ed.setText(item.entry.text);
+		this.history.undoStack.length = 0;
+		this.history.redoStack.length = 0;
+		this.editBuffer = ed;
+		this.mode = "edit";
+		return true;
+	}
+
+	private cancelEdit(): void {
+		this.mode = "inspect";
+		this.editingQuoteNumber = undefined;
+		this.editBuffer = undefined;
+	}
+
+	private syncRemainingAfterMutation(): void {
+		const remaining = this.getItems();
+		if (remaining.length === 0) {
+			this.done();
+			return;
+		}
+		if (this.selectedIdx >= remaining.length) {
+			this.selectedIdx = remaining.length - 1;
+		}
+	}
+
+	private commitEdit(): void {
+		if (this.mode !== "edit" || this.editingQuoteNumber === undefined || !this.editBuffer) return;
+		const quoteNumber = this.editingQuoteNumber;
+		const nextText = this.editBuffer.getText();
+		this.cancelEdit();
+		editComposerDraftQuote(this.ctx, quoteNumber, nextText);
+		this.syncRemainingAfterMutation();
+	}
+
+	private removeSelectedQuote(): void {
+		const item = this.getItems()[this.selectedIdx];
+		if (!item) return;
+		removeComposerDraftQuote(this.ctx, item.number);
+		this.syncRemainingAfterMutation();
+	}
+
+	private clearAllQuotes(): void {
+		clearComposerDraftQuotes(this.ctx);
+		this.done();
+	}
+
+	private renderEditView(width: number, innerWidth: number): string[] {
+		const palette = getThemeSurfacePalette(this.theme);
+		const editor = this.editBuffer!;
+		const quoteNumber = this.editingQuoteNumber!;
+		editor.focused = Boolean(this.focused);
+		const rawEditorLines = editor.render(Math.max(12, innerWidth - 2));
+		const contentLines =
+			rawEditorLines.length >= 2
+				? rawEditorLines.slice(1, rawEditorLines.length - 1)
+				: rawEditorLines;
+		const body: string[] = [
+			this.theme.fg("muted", t("quotes.modal.editHeader", { num: quoteNumber })),
+			this.theme.fg("borderMuted", "─".repeat(innerWidth)),
+			...contentLines.map((line) =>
+				truncateToWidth(`${fgRgb(palette.accent, "│ ")}${line}`, innerWidth, "…"),
+			),
+		];
+
+		const editPills: ModalActionPill[] = [
+			{
+				id: "save-edit",
+				label: t("quotes.modal.save"),
+				variant: "primary",
+				active: true,
+				onClick: () => this.commitEdit(),
+			},
+			{
+				id: "cancel-edit",
+				label: t("quotes.modal.cancel"),
+				variant: "neutral",
+				onClick: () => this.cancelEdit(),
+			},
+		];
+
+		return this.card.render(width, this.theme, {
+			title: fgRgb(
+				palette.accentBright,
+				this.theme.bold(t("quotes.modal.editTitle", { num: quoteNumber })),
+			),
+			onClose: () => this.cancelEdit(),
+			bodyLines: body,
+			footerPills: editPills,
+			borderVariant: "primary",
+		});
+	}
+
+	private renderInspectView(
+		width: number,
+		innerWidth: number,
+		items: readonly ActiveDraftQuoteItem[],
+	): string[] {
+		const palette = getThemeSurfacePalette(this.theme);
+		const clamped = clampQuotesListViewport(this.selectedIdx, this.scrollOffset, items.length);
+		this.selectedIdx = clamped.selectedIdx;
+		this.scrollOffset = clamped.scrollOffset;
+
+		const body: string[] = [];
+		const visibleItems = items.slice(this.scrollOffset, this.scrollOffset + MAX_LIST_VISIBLE_ROWS);
+		let renderRowIdx = 1;
+
+		for (let i = 0; i < visibleItems.length; i += 1) {
+			const itemIdx = this.scrollOffset + i;
+			const rowText = buildQuotesListRow({
+				item: visibleItems[i]!,
+				isSelected: itemIdx === this.selectedIdx,
+				isHovered: itemIdx === this.hoveredListIdx,
+				innerWidth,
+				theme: this.theme,
+				palette,
+			});
+			this.rowToItemIdx.set(renderRowIdx, itemIdx);
+			body.push(rowText);
+			renderRowIdx += 1;
+		}
+
+		body.push(this.theme.fg("borderMuted", "─".repeat(innerWidth)));
+		body.push(
+			...buildQuotePreviewLines(items[this.selectedIdx]!, innerWidth, this.theme, palette.accent),
+		);
+
+		const inspectPills: ModalActionPill[] = [
+			{
+				id: "edit-quote",
+				label: t("quotes.modal.edit"),
+				variant: "primary",
+				active: true,
+				onClick: () => {
+					this.startEditForIndex(this.selectedIdx);
+				},
+			},
+			{
+				id: "remove-quote",
+				label: t("quotes.modal.remove"),
+				variant: "danger",
+				onClick: () => this.removeSelectedQuote(),
+			},
+			{
+				id: "clear-quotes",
+				label: t("quotes.modal.clearAll"),
+				variant: "warning",
+				onClick: () => this.clearAllQuotes(),
+			},
+			{
+				id: "close-quotes",
+				label: t("quotes.modal.close"),
+				variant: "neutral",
+				onClick: () => this.done(),
+			},
+		];
+
+		return this.card.render(width, this.theme, {
+			title: fgRgb(palette.accentBright, this.theme.bold(t("quotes.modal.title"))),
+			headerMeta: this.theme.fg("muted", `${items.length}`),
+			onClose: () => this.done(),
+			bodyLines: body,
+			footerPills: inspectPills,
+			borderVariant: "primary",
+		});
+	}
+
+	render(width: number): string[] {
+		this.rowToItemIdx = new Map();
+		const palette = getThemeSurfacePalette(this.theme);
+		const innerWidth = Math.max(24, width - 4);
+		const items = this.getItems();
+
+		if (items.length === 0) {
+			return this.card.render(width, this.theme, {
+				title: fgRgb(palette.accentBright, this.theme.bold(t("quotes.modal.emptyTitle"))),
+				onClose: () => this.done(),
+				bodyLines: [this.theme.fg("muted", t("quotes.modal.emptyBody"))],
+				borderVariant: "primary",
+			});
+		}
+		if (this.mode === "edit" && this.editBuffer && this.editingQuoteNumber !== undefined) {
+			return this.renderEditView(width, innerWidth);
+		}
+		return this.renderInspectView(width, innerWidth, items);
+	}
+
+	private handleEditInput(data: string, editor: Editor): void {
+		if (isEditorMidPaste(editor) || data.includes("\x1b[200~")) {
+			editor.handleInput(data);
+			this.tui.requestRender();
+			return;
+		}
+		const action = classifyQuotesEditKey(data);
+		switch (action.kind) {
+			case "cancel":
+				this.cancelEdit();
+				this.tui.requestRender();
+				return;
+			case "newline-prefix":
+				editor.insertTextAtCursor("\n");
+				if (action.tail.length > 0) this.handleInput(action.tail);
+				this.tui.requestRender();
+				return;
+			case "newline":
+				editor.insertTextAtCursor("\n");
+				this.tui.requestRender();
+				return;
+			case "redo": {
+				const redoText = this.history.redoStack.pop();
+				if (redoText !== undefined) {
+					this.history.undoStack.push(editor.getText());
+					editor.setText(redoText);
+					this.tui.requestRender();
+				}
+				return;
+			}
+			case "undo": {
+				const undoText = this.history.undoStack.pop();
+				if (undoText !== undefined) {
+					this.history.redoStack.push(editor.getText());
+					editor.setText(undoText);
+					this.tui.requestRender();
+				}
+				return;
+			}
+			case "commit":
+				this.commitEdit();
+				this.tui.requestRender();
+				return;
+			case "editor": {
+				const beforeText = editor.getText();
+				editor.handleInput(data);
+				recordQuoteEditSnapshot(this.history, beforeText, editor.getText());
+				this.tui.requestRender();
+			}
+		}
+	}
+
+	private handleInspectInput(data: string): void {
+		const items = this.getItems();
+		if (items.length === 0) {
+			this.done();
+			return;
+		}
+		const action = classifyQuotesInspectKey(data, this.kb);
+		switch (action) {
+			case "close":
+				this.done();
+				return;
+			case "up":
+				this.selectedIdx = Math.max(0, this.selectedIdx - 1);
+				break;
+			case "down":
+				this.selectedIdx = Math.min(items.length - 1, this.selectedIdx + 1);
+				break;
+			case "pageUp":
+				this.selectedIdx = Math.max(0, this.selectedIdx - MAX_LIST_VISIBLE_ROWS);
+				break;
+			case "pageDown":
+				this.selectedIdx = Math.min(items.length - 1, this.selectedIdx + MAX_LIST_VISIBLE_ROWS);
+				break;
+			case "edit":
+				this.startEditForIndex(this.selectedIdx);
+				break;
+			case "remove":
+				this.removeSelectedQuote();
+				break;
+			case "clear":
+				this.clearAllQuotes();
+				break;
+			case "none":
+				return;
+		}
+		this.tui.requestRender();
+	}
+
+	handleInput(data: string): void {
+		if (this.mode === "edit" && this.editBuffer) {
+			this.handleEditInput(data, this.editBuffer);
+			return;
+		}
+		this.handleInspectInput(data);
+	}
+
+	private handleInspectListClick(
+		rowY: number,
+		clickCount: number,
+		items: readonly ActiveDraftQuoteItem[],
+	): boolean {
+		if (this.mode !== "inspect") return false;
+		const hitIdx = this.rowToItemIdx.get(rowY);
+		if (hitIdx === undefined || !items[hitIdx]) return false;
+		if (this.selectedIdx === hitIdx && clickCount >= 2) {
+			this.startEditForIndex(hitIdx);
+		} else {
+			this.selectedIdx = hitIdx;
+		}
+		return true;
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		const items = this.getItems();
+		if (this.mode === "inspect" && event.type === "wheel" && event.wheelDelta && items.length > 0) {
+			const delta = event.wheelDelta < 0 ? -1 : 1;
+			this.selectedIdx = Math.max(0, Math.min(items.length - 1, this.selectedIdx + delta));
+			return { handled: true, render: true };
+		}
+		const cardOutcome = this.card.handleMouse(event);
+		if (event.type === "move") {
+			const nextHover =
+				this.mode === "inspect" && !cardOutcome.handled
+					? (this.rowToItemIdx.get(event.y) ?? null)
+					: null;
+			const changed = nextHover !== this.hoveredListIdx;
+			this.hoveredListIdx = nextHover;
+			return { handled: true, render: cardOutcome.render || changed };
+		}
+		if (event.type === "click" && event.button === "left") {
+			if (cardOutcome.triggered) return { handled: true, render: true };
+			if (this.handleInspectListClick(event.y, event.clickCount ?? 1, items)) {
+				return { handled: true, render: true };
+			}
+		}
+		return { handled: true, render: false };
+	}
+}
+
 export async function showQuotesManagerModal(
 	ctx: ExtensionContext,
-	options?: { initialEditQuoteNumber?: number; initialSelectQuoteNumber?: number },
+	options?: QuotesModalOpenOptions,
 ): Promise<void> {
 	if (ctx.mode !== "tui" || !ctx.hasUI) return;
-	const registry = getActivePromptChipRegistry();
-	const initialItems = listActiveDraftQuotes(registry, readComposerDraftText(ctx));
+	const initialItems = listComposerDraftQuotes(ctx);
 	if (initialItems.length === 0) {
 		ctx.ui.notify(t("quotes.noneInDraft"), "info");
 		return;
@@ -96,465 +460,8 @@ export async function showQuotesManagerModal(
 
 	await openModalCard<void>(
 		ctx,
-		(tui: TUI, theme: Theme, kb: KeybindingsManager, done) => {
-			const card = createModalCard();
-			let selectedIdx = 0;
-			let scrollOffset = 0;
-			let hoveredListIdx: number | null = null;
-			let rowToItemIdx = new Map<number, number>();
-
-			let mode: "inspect" | "edit" = "inspect";
-			let editingQuoteNumber: number | undefined;
-			let editBuffer: Editor | undefined;
-			const editUndoStack: string[] = [];
-			const editRedoStack: string[] = [];
-
-			const getItems = (): ActiveDraftQuoteItem[] =>
-				listActiveDraftQuotes(registry, readComposerDraftText(ctx));
-
-			const startEditForIndex = (idx: number): boolean => {
-				const items = getItems();
-				const item = items[idx];
-				if (!item) return false;
-				selectedIdx = idx;
-				editingQuoteNumber = item.number;
-				const ed = new Editor(tui, createEmbeddedEditorTheme(theme), { paddingX: 0 });
-				ed.focused = true;
-				ed.setText(item.entry.text);
-				editUndoStack.length = 0;
-				editRedoStack.length = 0;
-				editBuffer = ed;
-				mode = "edit";
-				return true;
-			};
-
-			if (options?.initialSelectQuoteNumber !== undefined) {
-				const foundSelectIdx = initialItems.findIndex(
-					(it) => it.number === options.initialSelectQuoteNumber,
-				);
-				if (foundSelectIdx !== -1) {
-					selectedIdx = foundSelectIdx;
-				}
-			}
-
-			if (options?.initialEditQuoteNumber !== undefined) {
-				const foundIdx = initialItems.findIndex((it) => it.number === options.initialEditQuoteNumber);
-				if (foundIdx !== -1) {
-					startEditForIndex(foundIdx);
-				}
-			}
-
-			const commitEdit = (): void => {
-				if (mode !== "edit" || editingQuoteNumber === undefined || !editBuffer) return;
-				const draft = readComposerDraftText(ctx);
-				const preSnap = registry.captureUndoSnapshot();
-				const res = editDraftQuote(registry, draft, editingQuoteNumber, editBuffer.getText());
-				mode = "inspect";
-				editingQuoteNumber = undefined;
-				editBuffer = undefined;
-				if (res.found && !(res.unchanged && res.draftText === draft)) {
-					writeComposerDraftTextWithUndo(ctx, res.draftText, preSnap);
-				}
-				const remaining = getItems();
-				if (remaining.length === 0) {
-					done();
-					return;
-				}
-				if (selectedIdx >= remaining.length) {
-					selectedIdx = remaining.length - 1;
-				}
-			};
-
-			const cancelEdit = (): void => {
-				mode = "inspect";
-				editingQuoteNumber = undefined;
-				editBuffer = undefined;
-			};
-
-			const removeSelectedQuote = (): void => {
-				const items = getItems();
-				const item = items[selectedIdx];
-				if (!item) return;
-				const draft = readComposerDraftText(ctx);
-				const preSnap = registry.captureUndoSnapshot();
-				const res = removeDraftQuote(registry, draft, item.number);
-				if (res.removed) {
-					writeComposerDraftTextWithUndo(ctx, res.draftText, preSnap);
-				}
-				const remaining = getItems();
-				if (remaining.length === 0) {
-					done();
-					return;
-				}
-				if (selectedIdx >= remaining.length) {
-					selectedIdx = remaining.length - 1;
-				}
-			};
-
-			const clearAllQuotes = (): void => {
-				const draft = readComposerDraftText(ctx);
-				const preSnap = registry.captureUndoSnapshot();
-				const res = clearAllDraftQuotes(registry, draft);
-				if (res.removedCount > 0) {
-					writeComposerDraftTextWithUndo(ctx, res.draftText, preSnap);
-				}
-				done();
-			};
-
-			const comp: Component & Focusable = {
-				focused: true,
-				capturesViewportInput: true,
-				invalidate() {},
-				render(width: number): string[] {
-					rowToItemIdx = new Map();
-					const palette = getThemeSurfacePalette(theme);
-					const innerWidth = Math.max(24, width - 4);
-					const items = getItems();
-
-					if (items.length === 0) {
-						return card.render(width, theme, {
-							title: fgRgb(palette.accentBright, theme.bold(t("quotes.modal.emptyTitle"))),
-							onClose: () => done(),
-							bodyLines: [theme.fg("muted", t("quotes.modal.emptyBody"))],
-							borderVariant: "primary",
-						});
-					}
-
-					if (selectedIdx >= items.length) {
-						selectedIdx = Math.max(0, items.length - 1);
-					}
-
-					if (mode === "edit" && editBuffer && editingQuoteNumber !== undefined) {
-						editBuffer.focused = Boolean(comp.focused);
-						const editorWidth = Math.max(12, innerWidth - 2);
-						const rawEditorLines = editBuffer.render(editorWidth);
-						const contentLines =
-							rawEditorLines.length >= 2
-								? rawEditorLines.slice(1, rawEditorLines.length - 1)
-								: rawEditorLines;
-						const body: string[] = [
-							theme.fg("muted", t("quotes.modal.editHeader", { num: editingQuoteNumber })),
-							theme.fg("borderMuted", "─".repeat(innerWidth)),
-							...contentLines.map((line) =>
-								truncateToWidth(`${fgRgb(palette.accent, "│ ")}${line}`, innerWidth, "…"),
-							),
-						];
-
-						const editPills: ModalActionPill[] = [
-							{
-								id: "save-edit",
-								label: t("quotes.modal.save"),
-								variant: "primary",
-								active: true,
-								onClick: () => commitEdit(),
-							},
-							{
-								id: "cancel-edit",
-								label: t("quotes.modal.cancel"),
-								variant: "neutral",
-								onClick: () => cancelEdit(),
-							},
-						];
-
-						return card.render(width, theme, {
-							title: fgRgb(
-								palette.accentBright,
-								theme.bold(t("quotes.modal.editTitle", { num: editingQuoteNumber })),
-							),
-							onClose: () => cancelEdit(),
-							bodyLines: body,
-							footerPills: editPills,
-							borderVariant: "primary",
-						});
-					}
-
-					if (selectedIdx < scrollOffset) scrollOffset = selectedIdx;
-					if (selectedIdx >= scrollOffset + MAX_LIST_VISIBLE_ROWS) {
-						scrollOffset = selectedIdx - MAX_LIST_VISIBLE_ROWS + 1;
-					}
-					scrollOffset = Math.max(
-						0,
-						Math.min(scrollOffset, Math.max(0, items.length - MAX_LIST_VISIBLE_ROWS)),
-					);
-
-					const body: string[] = [];
-					const visibleItems = items.slice(scrollOffset, scrollOffset + MAX_LIST_VISIBLE_ROWS);
-					let renderRowIdx = 1;
-
-					for (let i = 0; i < visibleItems.length; i++) {
-						const itemIdx = scrollOffset + i;
-						const item = visibleItems[i]!;
-						const isSelected = itemIdx === selectedIdx;
-						const isHovered = itemIdx === hoveredListIdx;
-
-						const cursorGlyph = isSelected ? fgRgb(palette.accentBright, "▸ ") : "  ";
-						const pillStr = styleInlinePromptChip(item.token, {
-							kind: "quote",
-							theme,
-							active: isSelected,
-						});
-						const sourceMeta = item.entry.sourceLabel
-							? theme.fg("dim", ` · ${item.entry.sourceLabel}`)
-							: "";
-						const firstLine = (item.entry.text.split("\n")[0] ?? "").trim();
-						const leftPart = `${cursorGlyph}${pillStr}${sourceMeta}`;
-						const snippetBudget = Math.max(0, innerWidth - visibleWidth(leftPart) - 3);
-						const snippetPart =
-							snippetBudget >= 6 && firstLine
-								? theme.fg("muted", `  ${truncateToWidth(firstLine, snippetBudget, "…")}`)
-								: "";
-
-						let rowText = truncateToWidth(`${leftPart}${snippetPart}`, innerWidth, "…");
-						rowText += " ".repeat(Math.max(0, innerWidth - visibleWidth(rowText)));
-						if (isSelected) {
-							rowText = bgRgb(palette.selectedRowBg, rowText);
-						} else if (isHovered) {
-							rowText = bgRgb(palette.hoveredRowBg, rowText);
-						}
-
-						rowToItemIdx.set(renderRowIdx, itemIdx);
-						body.push(rowText);
-						renderRowIdx += 1;
-					}
-
-					body.push(theme.fg("borderMuted", "─".repeat(innerWidth)));
-
-					const activeItem = items[selectedIdx]!;
-					const rawLines = activeItem.entry.text.replace(/\t/g, "  ").split("\n");
-					const wrapAvail = Math.max(8, innerWidth - 3);
-					const previewLines: string[] = [];
-					let sourceConsumed = 0;
-
-					for (const srcLine of rawLines) {
-						const wrapped = wrapTextWithAnsi(srcLine.length > 0 ? srcLine : " ", wrapAvail);
-						if (previewLines.length + wrapped.length > MAX_PREVIEW_LINES && previewLines.length > 0) {
-							break;
-						}
-						for (const wLine of wrapped.slice(0, MAX_PREVIEW_LINES - previewLines.length)) {
-							previewLines.push(`${fgRgb(palette.accent, "│")} ${theme.fg("text", wLine)}`);
-						}
-						sourceConsumed += 1;
-						if (previewLines.length >= MAX_PREVIEW_LINES) break;
-					}
-
-					const remainingLines = rawLines.length - sourceConsumed;
-					if (remainingLines > 0) {
-						previewLines.push(
-							theme.fg(
-								"dim",
-								`  … (+${remainingLines} ${remainingLines === 1 ? "line" : "lines"})`,
-							),
-						);
-					}
-					body.push(...previewLines);
-
-					const inspectPills: ModalActionPill[] = [
-						{
-							id: "edit-quote",
-							label: t("quotes.modal.edit"),
-							variant: "primary",
-							active: true,
-							onClick: () => {
-								startEditForIndex(selectedIdx);
-							},
-						},
-						{
-							id: "remove-quote",
-							label: t("quotes.modal.remove"),
-							variant: "danger",
-							onClick: () => removeSelectedQuote(),
-						},
-						{
-							id: "clear-quotes",
-							label: t("quotes.modal.clearAll"),
-							variant: "warning",
-							onClick: () => clearAllQuotes(),
-						},
-						{
-							id: "close-quotes",
-							label: t("quotes.modal.close"),
-							variant: "neutral",
-							onClick: () => done(),
-						},
-					];
-
-					return card.render(width, theme, {
-						title: fgRgb(palette.accentBright, theme.bold(t("quotes.modal.title"))),
-						headerMeta: theme.fg("muted", `${items.length}`),
-						onClose: () => done(),
-						bodyLines: body,
-						footerPills: inspectPills,
-						borderVariant: "primary",
-					});
-				},
-				handleInput(data: string): void {
-					if (mode === "edit" && editBuffer) {
-						if (
-							(editBuffer as unknown as { isInPaste?: boolean }).isInPaste ||
-							data.includes("\x1b[200~")
-						) {
-							editBuffer.handleInput(data);
-							tui.requestRender();
-							return;
-						}
-						if (data === "\x1b" || matchesKey(data, "escape")) {
-							cancelEdit();
-							tui.requestRender();
-							return;
-						}
-						if (data.startsWith("\x1b\r") || data.startsWith("\x1b\n")) {
-							editBuffer.insertTextAtCursor("\n");
-							const tail = data.slice(2);
-							if (tail.length > 0) {
-								comp.handleInput?.(tail);
-							}
-							tui.requestRender();
-							return;
-						}
-						const isNewlineChord =
-							matchesKey(data, "alt+enter") ||
-							matchesKey(data, "alt+return") ||
-							matchesKey(data, "shift+enter") ||
-							matchesKey(data, "shift+return");
-						if (isNewlineChord) {
-							editBuffer.insertTextAtCursor("\n");
-							tui.requestRender();
-							return;
-						}
-						if (matchesLayoutChord(data, "ctrl+shift+z") || matchesLayoutChord(data, "ctrl+y")) {
-							const redoText = editRedoStack.pop();
-							if (redoText !== undefined) {
-								editUndoStack.push(editBuffer.getText());
-								editBuffer.setText(redoText);
-								tui.requestRender();
-							}
-							return;
-						}
-						if (matchesLayoutChord(data, "ctrl+z")) {
-							const undoText = editUndoStack.pop();
-							if (undoText !== undefined) {
-								editRedoStack.push(editBuffer.getText());
-								editBuffer.setText(undoText);
-								tui.requestRender();
-							}
-							return;
-						}
-						const isCommit =
-							data === "\r" ||
-							data === "\n" ||
-							matchesKey(data, "enter") ||
-							matchesKey(data, "return") ||
-							matchesLayoutChord(data, "ctrl+s");
-						if (isCommit) {
-							commitEdit();
-							tui.requestRender();
-							return;
-						}
-						const beforeText = editBuffer.getText();
-						editBuffer.handleInput(data);
-						const afterText = editBuffer.getText();
-						if (afterText !== beforeText) {
-							editUndoStack.push(beforeText);
-							if (editUndoStack.length > 100) editUndoStack.shift();
-							editRedoStack.length = 0;
-						}
-						tui.requestRender();
-						return;
-					}
-
-					const items = getItems();
-					if (items.length === 0 || data === "\x1b" || matchesKey(data, "escape") || kb.matches(data, "tui.select.cancel")) {
-						done();
-						return;
-					}
-					if (matchesKey(data, "up") || matchesLayoutChord(data, "ctrl+p") || kb.matches(data, "tui.select.up")) {
-						selectedIdx = Math.max(0, selectedIdx - 1);
-						tui.requestRender();
-						return;
-					}
-					if (matchesKey(data, "down") || matchesLayoutChord(data, "ctrl+n") || kb.matches(data, "tui.select.down")) {
-						selectedIdx = Math.min(items.length - 1, selectedIdx + 1);
-						tui.requestRender();
-						return;
-					}
-					if (matchesKey(data, "pageUp") || kb.matches(data, "tui.select.pageUp")) {
-						selectedIdx = Math.max(0, selectedIdx - MAX_LIST_VISIBLE_ROWS);
-						tui.requestRender();
-						return;
-					}
-					if (matchesKey(data, "pageDown") || kb.matches(data, "tui.select.pageDown")) {
-						selectedIdx = Math.min(items.length - 1, selectedIdx + MAX_LIST_VISIBLE_ROWS);
-						tui.requestRender();
-						return;
-					}
-					const lower = data.length === 1 ? data.toLowerCase() : "";
-					if (
-						data === "\r" ||
-						data === "\n" ||
-						matchesKey(data, "enter") ||
-						matchesKey(data, "return") ||
-						kb.matches(data, "tui.select.confirm") ||
-						lower === "e" ||
-						lower === "у"
-					) {
-						startEditForIndex(selectedIdx);
-						tui.requestRender();
-						return;
-					}
-					if (
-						lower === "d" ||
-						lower === "в" ||
-						lower === "r" ||
-						lower === "к" ||
-						matchesKey(data, "delete") ||
-						matchesKey(data, "backspace")
-					) {
-						removeSelectedQuote();
-						tui.requestRender();
-						return;
-					}
-					if (lower === "c" || lower === "с") {
-						clearAllQuotes();
-						tui.requestRender();
-					}
-				},
-				handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-					const items = getItems();
-					if (mode === "inspect" && event.type === "wheel" && event.wheelDelta && items.length > 0) {
-						const delta = event.wheelDelta < 0 ? -1 : 1;
-						selectedIdx = Math.max(0, Math.min(items.length - 1, selectedIdx + delta));
-						return { handled: true, render: true };
-					}
-					const cardOutcome = card.handleMouse(event);
-					if (event.type === "move") {
-						const nextHover =
-							mode === "inspect" && !cardOutcome.handled ? (rowToItemIdx.get(event.y) ?? null) : null;
-						const changed = nextHover !== hoveredListIdx;
-						hoveredListIdx = nextHover;
-						return { handled: true, render: cardOutcome.render || changed };
-					}
-					if (event.type === "click" && event.button === "left") {
-						if (cardOutcome.triggered) {
-							return { handled: true, render: true };
-						}
-						if (mode === "inspect") {
-							const hitIdx = rowToItemIdx.get(event.y);
-							if (hitIdx !== undefined && items[hitIdx]) {
-								if (selectedIdx === hitIdx && (event.clickCount ?? 1) >= 2) {
-									startEditForIndex(hitIdx);
-								} else {
-									selectedIdx = hitIdx;
-								}
-								return { handled: true, render: true };
-							}
-						}
-					}
-					return { handled: true, render: false };
-				},
-			};
-
-			return comp;
-		},
+		(tui, theme, kb, done) =>
+			new QuotesModalComponent({ ctx, tui, theme, kb, done, initialItems, options }),
 		{ width: 76, minWidth: 46, anchor: "center", margin: 2 },
 	);
 
@@ -565,100 +472,5 @@ export async function showQuotesManagerModal(
 }
 
 export async function handleQuotesCommand(rawArgs: string, ctx: ExtensionContext): Promise<void> {
-	const registry = getActivePromptChipRegistry();
-	const trimmed = rawArgs.trim();
-	const firstSpace = trimmed.search(/\s/);
-	const sub = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)).toLowerCase();
-	const rest = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
-
-	if (sub === "clear") {
-		const draft = readComposerDraftText(ctx);
-		const preSnap = registry.captureUndoSnapshot();
-		const res = clearAllDraftQuotes(registry, draft);
-		if (res.removedCount === 0) {
-			ctx.ui.notify(t("quotes.noneInDraft"), "info");
-			return;
-		}
-		writeComposerDraftTextWithUndo(ctx, res.draftText, preSnap);
-		ctx.ui.notify(t("quotes.clearedCount", { count: res.removedCount }), "info");
-		return;
-	}
-
-	if (sub === "remove" || sub === "rm" || sub === "delete") {
-		const targetNum = parseQuoteTargetNumber(rest.split(/\s+/)[0]);
-		if (targetNum === undefined) {
-			ctx.ui.notify(t("quotes.usage.remove"), "warning");
-			return;
-		}
-		const draft = readComposerDraftText(ctx);
-		const preSnap = registry.captureUndoSnapshot();
-		const res = removeDraftQuote(registry, draft, targetNum);
-		if (!res.removed) {
-			ctx.ui.notify(t("quotes.notFound", { num: targetNum }), "warning");
-			return;
-		}
-		writeComposerDraftTextWithUndo(ctx, res.draftText, preSnap);
-		ctx.ui.notify(t("quotes.removed", { num: targetNum }), "info");
-		return;
-	}
-
-	if (sub === "edit") {
-		const tokenMatch = /^(\S+)(?:\s+([\s\S]+))?$/.exec(rest);
-		const targetNum = parseQuoteTargetNumber(tokenMatch?.[1]);
-		if (targetNum === undefined) {
-			ctx.ui.notify(t("quotes.usage.edit"), "warning");
-			return;
-		}
-		const inlineReplacement = tokenMatch?.[2];
-		if (inlineReplacement !== undefined) {
-			const draft = readComposerDraftText(ctx);
-			const preSnap = registry.captureUndoSnapshot();
-			const res = editDraftQuote(registry, draft, targetNum, inlineReplacement);
-			if (!res.found) {
-				ctx.ui.notify(t("quotes.notFound", { num: targetNum }), "warning");
-				return;
-			}
-			if (!(res.unchanged && res.draftText === draft)) {
-				writeComposerDraftTextWithUndo(ctx, res.draftText, preSnap);
-			}
-			ctx.ui.notify(
-				res.removed
-					? t("quotes.removed", { num: targetNum })
-					: t("quotes.updated", { num: targetNum }),
-				"info",
-			);
-			return;
-		}
-		const items = listActiveDraftQuotes(registry, readComposerDraftText(ctx));
-		if (!items.some((it) => it.number === targetNum)) {
-			ctx.ui.notify(t("quotes.notFound", { num: targetNum }), "warning");
-			return;
-		}
-		await showQuotesManagerModal(ctx, { initialEditQuoteNumber: targetNum });
-		return;
-	}
-
-	const directQuoteNum = sub !== "" && rest === "" ? parseQuoteTargetNumber(sub) : undefined;
-	if (sub !== "" && sub !== "list" && sub !== "preview" && directQuoteNum === undefined) {
-		ctx.ui.notify(t("quotes.usage.quotes"), "warning");
-		return;
-	}
-
-	if (ctx.mode === "tui" && ctx.hasUI && sub !== "list") {
-		await showQuotesManagerModal(
-			ctx,
-			directQuoteNum !== undefined ? { initialSelectQuoteNumber: directQuoteNum } : undefined,
-		);
-		return;
-	}
-
-	const items = listActiveDraftQuotes(registry, readComposerDraftText(ctx));
-	if (items.length === 0) {
-		ctx.ui.notify(t("quotes.noneInDraft"), "info");
-		return;
-	}
-	const summary = items
-		.map((item) => `${item.token} · ${(item.entry.text.split("\n")[0] ?? "").trim().slice(0, 48)}`)
-		.join("\n");
-	ctx.ui.notify(summary, "info");
+	await dispatchQuotesCommand(rawArgs, ctx, showQuotesManagerModal);
 }

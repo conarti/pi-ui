@@ -90,63 +90,12 @@
 		"complexity": 24,
 		"maxDoubleCasts": 1
 	},
-	"src/features/quotes/index.ts": {
-		"maxLinesPerFunction": 193,
-		"complexity": 20,
-		"maxDoubleCasts": 4
-	},
-	"src/features/quotes/quote-model.ts": {
-		"complexity": 20
-	},
-	"src/features/quotes/quotes-modal.ts": {
-		"maxLinesPerFunction": 450,
-		"complexity": 57,
-		"maxDoubleCasts": 1
-	},
-	"src/features/quotes/selection-popup.ts": {
-		"complexity": 97,
-		"allowLegacyExplicitAny": true,
-		"maxLinesPerFunction": 247,
-		"maxDoubleCasts": 1
-	},
-	"src/features/quotes/supersede-quote-blocks.ts": {
-		"allowLegacyExplicitAny": true,
-		"maxDoubleCasts": 2
-	},
 	"src/features/slot-arbitration/index.ts": {
 		"maxLinesPerFunction": 292,
 		"complexity": 21
 	},
 	"src/features/sticky-prompt/index.ts": {
 		"complexity": 19
-	},
-	"src/features/transcript/index.ts": {
-		"allowLegacyExplicitAny": true
-	},
-	"src/features/transcript/link-target-popup.ts": {
-		"complexity": 19
-	},
-	"src/features/transcript/markdown-cards.ts": {
-		"maxLines": 1052,
-		"allowLegacyExplicitAny": true,
-		"maxParams": 7,
-		"complexity": 62,
-		"maxLinesPerFunction": 664,
-		"maxDepth": 5
-	},
-	"src/features/transcript/thinking-block.ts": {
-		"maxLines": 944,
-		"allowLegacyExplicitAny": true,
-		"complexity": 69,
-		"maxParams": 9,
-		"maxLinesPerFunction": 224
-	},
-	"src/features/transcript/user-prompt.ts": {
-		"maxLines": 984,
-		"complexity": 45,
-		"allowLegacyExplicitAny": true,
-		"maxLinesPerFunction": 432,
-		"maxDoubleCasts": 4
 	},
 	"src/index.ts": {
 		"maxLinesPerFunction": 143

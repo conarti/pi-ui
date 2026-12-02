@@ -5,6 +5,8 @@ import {
 	type QuotePromptChipData,
 } from "../prompt-chips/index.ts";
 
+export { computeSelectionQuotePopupAnchor } from "./selection-core.ts";
+
 export function normalizeQuoteText(raw: string): string {
 	const plain = normalizePastedPlainText(raw).replace(/^\n+|\n+$/g, "");
 	return plain.trim().length === 0 ? "" : plain;
@@ -33,82 +35,86 @@ export type AssistantQuoteExtractionResult =
 			readonly requested?: number;
 	  };
 
-function extractSingleAssistantMessageText(message: unknown): string {
-	if (!message || typeof message !== "object") return "";
-	const msg = message as { role?: unknown; content?: unknown };
-	if (msg.role !== "assistant") return "";
-	if (typeof msg.content === "string") {
-		return normalizeQuoteText(msg.content);
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+function extractTextBlockContent(block: unknown): string {
+	if (!isObjectRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+		return "";
 	}
-	if (!Array.isArray(msg.content)) return "";
+	return normalizeQuoteText(block.text);
+}
+
+function extractSingleAssistantMessageText(message: unknown): string {
+	if (!isObjectRecord(message) || message.role !== "assistant") return "";
+	if (typeof message.content === "string") {
+		return normalizeQuoteText(message.content);
+	}
+	if (!Array.isArray(message.content)) return "";
 	const parts: string[] = [];
-	for (const block of msg.content) {
-		if (
-			block &&
-			typeof block === "object" &&
-			(block as { type?: unknown }).type === "text" &&
-			typeof (block as { text?: unknown }).text === "string"
-		) {
-			const cleaned = normalizeQuoteText((block as { text: string }).text);
-			if (cleaned) parts.push(cleaned);
-		}
+	for (const block of message.content) {
+		const cleaned = extractTextBlockContent(block);
+		if (cleaned) parts.push(cleaned);
 	}
 	return parts.join("\n\n");
+}
+
+function collectBranchAssistantReplies(branch: readonly unknown[]): string[] {
+	const replies: string[] = [];
+	for (const rawEntry of branch) {
+		if (!isObjectRecord(rawEntry)) continue;
+		const candidate =
+			rawEntry.type === "message"
+				? rawEntry.message
+				: rawEntry.role === "assistant"
+					? rawEntry
+					: undefined;
+		const text = extractSingleAssistantMessageText(candidate);
+		if (text) replies.push(text);
+	}
+	return replies;
 }
 
 export function extractAssistantQuoteFromBranch(
 	branch: readonly unknown[],
 	rawArg: string,
 ): AssistantQuoteExtractionResult {
-	const replies: string[] = [];
-	for (const rawEntry of branch) {
-		if (!rawEntry || typeof rawEntry !== "object") continue;
-		const entry = rawEntry as { type?: unknown; message?: unknown; role?: unknown };
-		const candidate = entry.type === "message" ? entry.message : entry.role === "assistant" ? entry : undefined;
-		const text = extractSingleAssistantMessageText(candidate);
-		if (text) replies.push(text);
-	}
-
+	const replies = collectBranchAssistantReplies(branch);
 	if (replies.length === 0) {
-		return {
-			ok: false,
-			reason: "empty_history",
-			totalReplies: 0,
-		};
+		return { ok: false, reason: "empty_history", totalReplies: 0 };
 	}
 
 	const trimmedArg = rawArg.trim().toLowerCase();
-	let nthFromEnd = 1;
-	if (trimmedArg !== "" && trimmedArg !== "last") {
-		if (!/^\d+$/.test(trimmedArg)) {
-			return {
-				ok: false,
-				reason: "invalid_arg",
-				totalReplies: replies.length,
-			};
-		}
-		nthFromEnd = Number.parseInt(trimmedArg, 10);
-		if (!Number.isInteger(nthFromEnd) || nthFromEnd < 1) {
-			return {
-				ok: false,
-				reason: "invalid_arg",
-				totalReplies: replies.length,
-			};
-		}
-		if (nthFromEnd > replies.length) {
-			return {
-				ok: false,
-				reason: "out_of_range",
-				totalReplies: replies.length,
-				requested: nthFromEnd,
-			};
-		}
+	if (trimmedArg === "" || trimmedArg === "last") {
+		return {
+			ok: true,
+			text: replies[replies.length - 1]!,
+			nthFromEnd: 1,
+			sourceLabel: "reply -1",
+			totalReplies: replies.length,
+		};
 	}
 
-	const targetText = replies[replies.length - nthFromEnd]!;
+	if (!/^\d+$/.test(trimmedArg)) {
+		return { ok: false, reason: "invalid_arg", totalReplies: replies.length };
+	}
+	const nthFromEnd = Number.parseInt(trimmedArg, 10);
+	if (!Number.isInteger(nthFromEnd) || nthFromEnd < 1) {
+		return { ok: false, reason: "invalid_arg", totalReplies: replies.length };
+	}
+	if (nthFromEnd > replies.length) {
+		return {
+			ok: false,
+			reason: "out_of_range",
+			totalReplies: replies.length,
+			requested: nthFromEnd,
+		};
+	}
+
 	return {
 		ok: true,
-		text: targetText,
+		text: replies[replies.length - nthFromEnd]!,
 		nthFromEnd,
 		sourceLabel: `reply -${nthFromEnd}`,
 		totalReplies: replies.length,
@@ -183,25 +189,17 @@ export function editDraftQuote(
 	nextRawText: string,
 ): EditDraftQuoteResult {
 	const baseDraft = draftText ? registry.syncDraft(draftText) : draftText;
-	const active = listActiveDraftQuotes(registry, baseDraft);
-	const target = active.find((item) => item.number === quoteNumber);
+	const target = listActiveDraftQuotes(registry, baseDraft).find(
+		(item) => item.number === quoteNumber,
+	);
 	if (!target) {
-		return {
-			found: false,
-			removed: false,
-			draftText: baseDraft,
-		};
+		return { found: false, removed: false, draftText: baseDraft };
 	}
 
 	const normalizedNext = normalizeQuoteText(nextRawText);
 	if (!normalizedNext) {
 		const stripped = stripSpecificTokensFromDraft(baseDraft, [target.token]);
-		const synced = registry.syncDraft(stripped);
-		return {
-			found: true,
-			removed: true,
-			draftText: synced,
-		};
+		return { found: true, removed: true, draftText: registry.syncDraft(stripped) };
 	}
 
 	if (normalizedNext === target.entry.text) {
@@ -214,21 +212,20 @@ export function editDraftQuote(
 		};
 	}
 
-	const replaced = registry.replaceQuoteAtNumber(quoteNumber, normalizedNext, target.entry.sourceLabel);
+	const replaced = registry.replaceQuoteAtNumber(
+		quoteNumber,
+		normalizedNext,
+		target.entry.sourceLabel,
+	);
 	if (!replaced) {
-		return {
-			found: false,
-			removed: false,
-			draftText: baseDraft,
-		};
+		return { found: false, removed: false, draftText: baseDraft };
 	}
 
 	const nextDraft = baseDraft.split(target.token).join(replaced.token);
-	const synced = registry.syncDraft(nextDraft);
 	return {
 		found: true,
 		removed: false,
-		draftText: synced,
+		draftText: registry.syncDraft(nextDraft),
 		updatedToken: replaced.token,
 	};
 }
@@ -244,20 +241,14 @@ export function removeDraftQuote(
 	quoteNumber: number,
 ): RemoveDraftQuoteResult {
 	const baseDraft = draftText ? registry.syncDraft(draftText) : draftText;
-	const active = listActiveDraftQuotes(registry, baseDraft);
-	const target = active.find((item) => item.number === quoteNumber);
+	const target = listActiveDraftQuotes(registry, baseDraft).find(
+		(item) => item.number === quoteNumber,
+	);
 	if (!target) {
-		return {
-			removed: false,
-			draftText: baseDraft,
-		};
+		return { removed: false, draftText: baseDraft };
 	}
 	const stripped = stripSpecificTokensFromDraft(baseDraft, [target.token]);
-	const synced = registry.syncDraft(stripped);
-	return {
-		removed: true,
-		draftText: synced,
-	};
+	return { removed: true, draftText: registry.syncDraft(stripped) };
 }
 
 export interface ClearAllDraftQuotesResult {
@@ -272,91 +263,62 @@ export function clearAllDraftQuotes(
 	const baseDraft = draftText ? registry.syncDraft(draftText) : draftText;
 	const active = listActiveDraftQuotes(registry, baseDraft);
 	if (active.length === 0) {
-		return {
-			removedCount: 0,
-			draftText: baseDraft,
-		};
+		return { removedCount: 0, draftText: baseDraft };
 	}
 	const stripped = stripSpecificTokensFromDraft(
 		baseDraft,
 		active.map((item) => item.token),
 	);
-	const synced = registry.syncDraft(stripped);
-	return {
-		removedCount: active.length,
-		draftText: synced,
-	};
+	return { removedCount: active.length, draftText: registry.syncDraft(stripped) };
 }
 
-export interface SelectionQuotePopupAnchorParams {
-	readonly popupWidth: number;
-	readonly popupHeight: number;
-	readonly focusCol: number;
-	readonly focusRow: number;
-	readonly anchorCol?: number;
-	readonly anchorRow?: number;
-	readonly viewportTop: number;
-	readonly viewportBottom: number;
-	readonly stickyBottom?: number;
-	readonly termCols: number;
-	readonly rightReservedCols?: number;
-}
+export type QuotesUsageKey =
+	| "quotes.usage.remove"
+	| "quotes.usage.edit"
+	| "quotes.usage.quotes";
 
-export function computeSelectionQuotePopupAnchor(
-	params: SelectionQuotePopupAnchorParams,
-): { readonly col: number; readonly row: number } {
-	const popupWidth = Math.max(1, Math.floor(params.popupWidth));
-	const popupHeight = Math.max(1, Math.floor(params.popupHeight));
-	const termCols = Math.max(popupWidth, Math.floor(params.termCols));
-	const rightReserved = Math.max(0, Math.floor(params.rightReservedCols ?? 0));
+export type ParsedQuotesCommand =
+	| { readonly kind: "clear" }
+	| { readonly kind: "remove"; readonly quoteNumber: number }
+	| { readonly kind: "edit-inline"; readonly quoteNumber: number; readonly replacementText: string }
+	| { readonly kind: "edit-modal"; readonly quoteNumber: number }
+	| { readonly kind: "open"; readonly selectQuoteNumber?: number }
+	| { readonly kind: "list" }
+	| { readonly kind: "invalid"; readonly usageKey: QuotesUsageKey };
 
-	const maxRightEdge = Math.max(popupWidth, termCols - rightReserved);
-	const minCol = termCols > popupWidth + 1 ? 1 : 0;
-	const maxCol = Math.max(minCol, maxRightEdge - popupWidth);
-	const desiredCol = Math.floor(params.focusCol - popupWidth / 2);
-	const col = Math.max(minCol, Math.min(desiredCol, maxCol));
-
-	const stickyBottom = Math.max(params.viewportTop, Math.floor(params.stickyBottom ?? params.viewportTop));
-	const viewportBottom = Math.max(params.viewportTop + popupHeight, Math.floor(params.viewportBottom));
-	const minRow = viewportBottom - stickyBottom >= popupHeight ? stickyBottom : Math.max(0, params.viewportTop);
-	const maxRow = Math.max(minRow, viewportBottom - popupHeight);
-
-	const draggedUpward =
-		params.anchorRow !== undefined &&
-		(params.focusRow < params.anchorRow ||
-			(params.focusRow === params.anchorRow &&
-				params.anchorCol !== undefined &&
-				params.focusCol < params.anchorCol));
-
-	const rowAbove = params.focusRow - popupHeight;
-	const rowBelow = params.focusRow + 1;
-
-	let row: number;
-	if (draggedUpward) {
-		if (rowAbove >= minRow && rowAbove <= maxRow) {
-			row = rowAbove;
-		} else if (rowBelow >= minRow && rowBelow <= maxRow) {
-			row = rowBelow;
-		} else {
-			row = Math.max(minRow, Math.min(params.focusRow, maxRow));
-		}
-	} else {
-		if (rowBelow >= minRow && rowBelow <= maxRow) {
-			row = rowBelow;
-		} else if (rowAbove >= minRow && rowAbove <= maxRow) {
-			row = rowAbove;
-		} else {
-			row = Math.max(minRow, Math.min(params.focusRow, maxRow));
-		}
+function parseEditQuotesArgs(rest: string): ParsedQuotesCommand {
+	const tokenMatch = /^(\S+)(?:\s+([\s\S]+))?$/.exec(rest);
+	const quoteNumber = parseQuoteTargetNumber(tokenMatch?.[1]);
+	if (quoteNumber === undefined) {
+		return { kind: "invalid", usageKey: "quotes.usage.edit" };
 	}
+	return tokenMatch?.[2] !== undefined
+		? { kind: "edit-inline", quoteNumber, replacementText: tokenMatch[2] }
+		: { kind: "edit-modal", quoteNumber };
+}
 
-	/* В верхних строках (0..3) TuiAltScreen рисует правый верхний тост Copied! поверх оверлеев */
-	const flashSafeRightEdge =
-		row <= 3 && termCols >= popupWidth + 18
-			? Math.min(maxRightEdge, termCols - 15)
-			: maxRightEdge;
-	const effectiveMaxCol = Math.max(minCol, flashSafeRightEdge - popupWidth);
-	const safeCol = Math.max(minCol, Math.min(col, effectiveMaxCol));
+function parseOpenOrListQuotesArgs(sub: string, rest: string): ParsedQuotesCommand {
+	if (sub === "list") return { kind: "list" };
+	if (sub === "" || sub === "preview") return { kind: "open" };
+	const directQuoteNum = rest === "" ? parseQuoteTargetNumber(sub) : undefined;
+	return directQuoteNum !== undefined
+		? { kind: "open", selectQuoteNumber: directQuoteNum }
+		: { kind: "invalid", usageKey: "quotes.usage.quotes" };
+}
 
-	return { col: safeCol, row };
+export function parseQuotesCommand(rawArgs: string): ParsedQuotesCommand {
+	const trimmed = rawArgs.trim();
+	const firstSpace = trimmed.search(/\s/);
+	const sub = (firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace)).toLowerCase();
+	const rest = firstSpace === -1 ? "" : trimmed.slice(firstSpace).trim();
+
+	if (sub === "clear") return { kind: "clear" };
+	if (sub === "remove" || sub === "rm" || sub === "delete") {
+		const quoteNumber = parseQuoteTargetNumber(rest.split(/\s+/)[0]);
+		return quoteNumber !== undefined
+			? { kind: "remove", quoteNumber }
+			: { kind: "invalid", usageKey: "quotes.usage.remove" };
+	}
+	if (sub === "edit") return parseEditQuotesArgs(rest);
+	return parseOpenOrListQuotesArgs(sub, rest);
 }

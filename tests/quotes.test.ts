@@ -7,9 +7,15 @@ import {
 	extractAssistantQuoteFromBranch,
 	listActiveDraftQuotes,
 	normalizeQuoteText,
+	parseQuotesCommand,
 	parseQuoteTargetNumber,
 	removeDraftQuote,
 } from "../src/features/quotes/quote-model.ts";
+import {
+	clampQuotesListViewport,
+	recordQuoteEditSnapshot,
+} from "../src/features/quotes/quotes-modal-state.ts";
+import { resolveSelectionReleaseOutcome } from "../src/features/quotes/selection-core.ts";
 
 describe("Quotes pure domain & geometry seams", () => {
 	it("normalizes quote text, extracts nth-last assistant replies from branch history, and formats blank-line-padded Markdown blockquotes cleanly", () => {
@@ -335,6 +341,92 @@ describe("Quotes pure domain & geometry seams", () => {
 			kind: "quote",
 			number: 1,
 			token: "[❝ Quote #1 · 3 lines]",
+		});
+	});
+
+	it("parses /quotes subcommands, clamps modal list viewports, and classifies selection release regions cleanly", () => {
+		expect(parseQuotesCommand("")).toEqual({ kind: "open", selectQuoteNumber: undefined });
+		expect(parseQuotesCommand("preview")).toEqual({ kind: "open", selectQuoteNumber: undefined });
+		expect(parseQuotesCommand("#2")).toEqual({ kind: "open", selectQuoteNumber: 2 });
+		expect(parseQuotesCommand("list")).toEqual({ kind: "list" });
+		expect(parseQuotesCommand("clear")).toEqual({ kind: "clear" });
+		expect(parseQuotesCommand("rm q3")).toEqual({ kind: "remove", quoteNumber: 3 });
+		expect(parseQuotesCommand("remove bad")).toEqual({
+			kind: "invalid",
+			usageKey: "quotes.usage.remove",
+		});
+		expect(parseQuotesCommand("edit 2")).toEqual({ kind: "edit-modal", quoteNumber: 2 });
+		expect(parseQuotesCommand("edit #2 updated line 1\nline 2")).toEqual({
+			kind: "edit-inline",
+			quoteNumber: 2,
+			replacementText: "updated line 1\nline 2",
+		});
+		expect(parseQuotesCommand("unknown")).toEqual({
+			kind: "invalid",
+			usageKey: "quotes.usage.quotes",
+		});
+
+		expect(clampQuotesListViewport(9, 0, 8, 6)).toEqual({ selectedIdx: 7, scrollOffset: 2 });
+		expect(clampQuotesListViewport(1, 4, 8, 6)).toEqual({ selectedIdx: 1, scrollOffset: 1 });
+
+		const history = { undoStack: [] as string[], redoStack: ["stale"] };
+		recordQuoteEditSnapshot(history, "alpha", "alpha");
+		expect(history).toEqual({ undoStack: [], redoStack: ["stale"] });
+		recordQuoteEditSnapshot(history, "alpha", "beta");
+		expect(history).toEqual({ undoStack: ["alpha"], redoStack: [] });
+
+		/* Случайная протяжка из нижнего дока Composer в ленту чата подавляется */
+		const crossed = resolveSelectionReleaseOutcome({
+			selectedText: "leaked drag",
+			rawX: 20,
+			rawY: 10,
+			boundsStart: { row: 24, col: 4 },
+			boundsEnd: { row: 18, col: 12 },
+			trimmedFocusLineWidth: 12,
+			inModal: false,
+			inPrimaryScroll: false,
+			startedOnOverlay: false,
+			primaryScrollBox: { x: 0, y: 3, width: 100, height: 19 },
+			termRows: 30,
+			stickyVisibleHeight: 0,
+			railVisible: true,
+			copyOnSelect: false,
+		});
+		expect(crossed).toEqual({ kind: "hide" });
+
+		/* Выделение внутри Composer даёт copy-only якорь, а в основной ленте учитывает Sticky Prompt и Outline Rail */
+		const composerSel = resolveSelectionReleaseOutcome({
+			selectedText: "draft word",
+			rawX: 18,
+			rawY: 25,
+			boundsStart: { row: 25, col: 8 },
+			boundsEnd: { row: 25, col: 18 },
+			focusPoint: { row: 25, col: 25 },
+			trimmedFocusLineWidth: 14,
+			inModal: false,
+			inPrimaryScroll: false,
+			startedOnOverlay: false,
+			primaryScrollBox: { x: 0, y: 3, width: 100, height: 19 },
+			termRows: 30,
+			stickyVisibleHeight: 4,
+			railVisible: true,
+			copyOnSelect: false,
+		});
+		expect(composerSel).toEqual({
+			kind: "show",
+			selectedText: "draft word",
+			anchor: {
+				focusCol: 14,
+				focusRow: 25,
+				anchorCol: undefined,
+				anchorRow: undefined,
+				viewportTop: 0,
+				viewportBottom: 30,
+				stickyBottom: 0,
+				rightReservedCols: 1,
+				copyOnSelect: false,
+				copyOnly: true,
+			},
 		});
 	});
 });

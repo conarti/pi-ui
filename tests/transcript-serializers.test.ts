@@ -14,6 +14,14 @@ import {
 } from "../src/shared/markdown-serializers.ts";
 import { extractSkillInvocations, shortenSkillPath } from "../src/shared/skill-tags.ts";
 import { formatTurnTime } from "../src/shared/turn-index.ts";
+import {
+	classifyBlockActionMeta,
+	resolveMarkdownMouseOutcome,
+} from "../src/features/transcript/markdown-actions.ts";
+import {
+	extractAssistantThinkingRuns,
+	shouldRenderThinkingRun,
+} from "../src/features/transcript/thinking-core.ts";
 
 describe("formatTurnTime", () => {
 	const now = new Date(2026, 10, 26, 12, 0);
@@ -249,5 +257,124 @@ describe("link-targets (hidden URLs, file path:line[:col], and editor command bu
 			args: ["/repo/a.ts:10"],
 		});
 		expect(buildEditorOpenCommand("", "/repo/a.ts", { line: 10 })).toBeUndefined();
+	});
+});
+
+describe("transcript pure thinking & markdown action seams", () => {
+	it("groups contiguous thinking blocks into runs and gates redacted or hidden runs accurately", () => {
+		const runs = extractAssistantThinkingRuns([
+			{ type: "thinking", thinking: "Step A", redacted: false },
+			{ type: "thinking", thinking: "Step B", redacted: false },
+			{ type: "text", text: "Interim answer" },
+			{ type: "thinking", thinking: "", redacted: true },
+		]);
+		expect(runs).toHaveLength(2);
+		expect(runs[0]).toMatchObject({
+			runIndex: 0,
+			startIdx: 0,
+			endIdx: 2,
+			joinedText: "Step A\n\nStep B",
+			hasVisibleParts: true,
+			allRedacted: false,
+			hasSubsequentContent: true,
+		});
+		expect(runs[1]).toMatchObject({
+			runIndex: 1,
+			startIdx: 3,
+			endIdx: 4,
+			hasVisibleParts: false,
+			allRedacted: true,
+			hasSubsequentContent: false,
+		});
+
+		expect(
+			shouldRenderThinkingRun({
+				run: runs[1]!,
+				activelyThinkingNow: true,
+				isExpanded: false,
+				hideThinkingBlock: false,
+				hasOverride: false,
+				hiddenLabel: "Thinking...",
+			}),
+		).toBe(false);
+		expect(
+			shouldRenderThinkingRun({
+				run: runs[0]!,
+				activelyThinkingNow: false,
+				isExpanded: false,
+				hideThinkingBlock: true,
+				hasOverride: false,
+				hiddenLabel: "   ",
+			}),
+		).toBe(false);
+	});
+
+	it("classifies code/table/blockquote action zones and distinguishes plain vs modified link clicks", () => {
+		const inlineCode = classifyBlockActionMeta({ type: "code", lang: "", text: "npm test" }, 0, 60);
+		expect(inlineCode?.kind).toBe("code-inline-hover");
+
+		const fencedTs = classifyBlockActionMeta(
+			{ type: "code", lang: "ts", text: "const a = 1;" },
+			3,
+			60,
+		);
+		expect(fencedTs).toMatchObject({
+			kind: "code-footer",
+			lang: "ts",
+			actionOffset: 3,
+		});
+
+		const linkTarget = {
+			kind: "url" as const,
+			url: "https://pi.dev",
+			displayTarget: "https://pi.dev",
+			copyText: "https://pi.dev",
+		};
+		const plainClick = resolveMarkdownMouseOutcome({
+			event: {
+				type: "click",
+				button: "left",
+				shift: false,
+				alt: false,
+				ctrl: false,
+				x: 6,
+				y: 2,
+				screenX: 10,
+				screenY: 8,
+				width: 80,
+				height: 10,
+			},
+			zones: [],
+			linkHits: [{ y: 2, xStart: 4, xEnd: 12, fromOsc8: true, target: linkTarget }],
+			hoveredAction: null,
+			copiedAction: null,
+		});
+		expect(plainClick).toEqual({
+			kind: "toggle-link-popup",
+			target: linkTarget,
+			screenX: 10,
+			screenY: 8,
+		});
+
+		const modifiedClick = resolveMarkdownMouseOutcome({
+			event: {
+				type: "click",
+				button: "left",
+				shift: false,
+				alt: true,
+				ctrl: false,
+				x: 6,
+				y: 2,
+				screenX: 10,
+				screenY: 8,
+				width: 80,
+				height: 10,
+			},
+			zones: [],
+			linkHits: [{ y: 2, xStart: 4, xEnd: 12, fromOsc8: true, target: linkTarget }],
+			hoveredAction: null,
+			copiedAction: null,
+		});
+		expect(modifiedClick).toEqual({ kind: "open-link", target: linkTarget });
 	});
 });
