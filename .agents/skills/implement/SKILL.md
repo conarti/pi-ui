@@ -14,4 +14,4 @@ Run typechecking regularly, single test files regularly, and the full test suite
 
 Once done, call the Skill tool with "code-review" to review the work.
 
-Commit your work to the current branch.
+If the current branch is `main`, create and target an isolated Worktrunk worktree first (`wt switch -c <branch> --no-cd`). Commit your work to the worktree branch.

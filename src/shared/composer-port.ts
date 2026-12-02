@@ -95,20 +95,24 @@ export interface ComposerHooks<TEditor extends ComposerEditorPort = ComposerEdit
 
 const PRIMARY_HOOK_KEY = "__primary__";
 const COMPOSER_HOOKS_REGISTRY_KEY = Symbol.for("conarti.pi-ui.composer-hooks-registry.v1");
-const ACTIVE_COMPOSER_KEY = Symbol.for("conarti.pi-ui.active-composer.v1");
+const ACTIVE_COMPOSER_KEY = Symbol.for("conarti.pi-ui.active-composer.v2");
 
 function getComposerHooksRegistry(): Map<string, ComposerHooks> {
 	return getGlobalSlot(COMPOSER_HOOKS_REGISTRY_KEY, () => new Map<string, ComposerHooks>());
 }
 
+function getActiveComposerSlot(): { editor?: ComposerEditorPort } {
+	return getGlobalSlot(ACTIVE_COMPOSER_KEY, () => ({}));
+}
+
 export function getActiveComposerEditor<
 	TEditor extends ComposerEditorPort = ComposerEditorPort,
 >(): TEditor | undefined {
-	return Reflect.get(globalThis, ACTIVE_COMPOSER_KEY) as TEditor | undefined;
+	return getActiveComposerSlot().editor as TEditor | undefined;
 }
 
 export function setActiveComposerEditor(editor: ComposerEditorPort | undefined): void {
-	Reflect.set(globalThis, ACTIVE_COMPOSER_KEY, editor);
+	getActiveComposerSlot().editor = editor;
 }
 
 export function registerComposerHooks<TEditor extends ComposerEditorPort = ComposerEditorPort>(

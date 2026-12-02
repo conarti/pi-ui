@@ -19,11 +19,10 @@ const BANNED_FAKE_HOST_PATTERNS = [
 	},
 ];
 
-/* Только перечисленные граничные модули могут обращаться к node:fs (ADR-0008) */
-const ALLOWED_FS_SRC_FILES = [
+/* Только перечисленные граничные модули могут обращаться к node:fs и node:child_process (ADR-0008) */
+const ALLOWED_FS_ONLY_SRC_FILES = [
 	"src/features/prompt-chips/clipboard.ts",
 	"src/features/prompt-suggestion/supersede-external.ts",
-	"src/features/subagent/runner.ts",
 	"src/features/tool-calls/config.ts",
 	"src/features/tool-calls/runtime.ts",
 	"src/shared/atomic-config-file.ts",
@@ -31,6 +30,51 @@ const ALLOWED_FS_SRC_FILES = [
 	"src/shared/pi-ui-config.ts",
 	"src/shared/session-workflow.ts",
 	"src/shared/skill-tags.ts",
+];
+
+const ALLOWED_CHILD_PROCESS_ONLY_SRC_FILES = [
+	"src/features/chrome/header.ts",
+	"src/shared/host-runtime.ts",
+	"src/shared/runtime-hooks.ts",
+];
+
+const ALLOWED_FS_AND_CHILD_PROCESS_SRC_FILES = [
+	"src/features/subagent/runner.ts",
+];
+
+/* Замороженный список модулей с прямым доступом к globalThis; новые процессные слоты идут через getGlobalSlot() */
+const ALLOWED_GLOBAL_THIS_SRC_FILES = [
+	"src/shared/global-slot.ts",
+	"src/features/outline-rail/index.ts",
+	"src/features/plan-approval/approval-overlay.ts",
+	"src/features/prompt-suggestion/index.ts",
+	"src/features/quotes/supersede-quote-blocks.ts",
+	"src/features/silent-mode/activity.ts",
+	"src/features/silent-mode/silent-controller.ts",
+	"src/features/sticky-prompt/index.ts",
+	"src/features/subagent/capability-capture.ts",
+	"src/features/subagent/runner.ts",
+	"src/features/tool-calls/config.ts",
+	"src/features/tool-calls/custom.ts",
+	"src/features/tool-calls/nested.ts",
+	"src/features/tool-calls/runtime.ts",
+	"src/features/transcript/link-target-popup.ts",
+	"src/features/transcript/thinking-core.ts",
+	"src/features/transcript/user-prompt.ts",
+	"src/shared/animation-scheduler.ts",
+	"src/shared/ansi.ts",
+	"src/shared/extension-superseder.ts",
+	"src/shared/host-margins.ts",
+	"src/shared/host-runtime.ts",
+	"src/shared/i18n.ts",
+	"src/shared/keyboard-layout.ts",
+	"src/shared/modal-card.ts",
+	"src/shared/prompt-pill-registry.ts",
+	"src/shared/runtime-hooks.ts",
+	"src/shared/session-workflow.ts",
+	"src/shared/skill-tags.ts",
+	"src/shared/slot-arbitration.ts",
+	"src/shared/viewport-anchor.ts",
 ];
 
 const PURE_UNIT_TEST_FILES = [
@@ -51,6 +95,12 @@ const NODE_FS_PATHS = ["fs", "node:fs", "fs/promises", "node:fs/promises"].map((
 	name,
 	message:
 		"Do not import node:fs in UI render/component modules; route config/disk I/O through edge modules or loadPiUiUserConfig() (ADR-0008).",
+}));
+
+const NODE_CHILD_PROCESS_PATHS = ["child_process", "node:child_process"].map((name) => ({
+	name,
+	message:
+		"Do not import child_process in UI render/component modules; route subprocess spawns through edge runtime modules (ADR-0008).",
 }));
 
 const ratchetOverrides: NonNullable<OxlintConfig["overrides"]> = Object.entries(
@@ -211,13 +261,22 @@ export default defineConfig({
 					"error",
 					{ argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrorsIgnorePattern: "^_" },
 				],
+				"eslint/no-restricted-globals": [
+					"error",
+					{
+						name: "globalThis",
+						message:
+							"Use getGlobalSlot() from src/shared/global-slot.ts instead of direct globalThis slot access.",
+					},
+				],
 				"eslint/no-restricted-imports": [
 					"error",
 					{
-						paths: NODE_FS_PATHS,
+						paths: [...NODE_FS_PATHS, ...NODE_CHILD_PROCESS_PATHS],
 						patterns: BANNED_FAKE_HOST_PATTERNS,
 					},
 				],
+				"oxc/no-barrel-file": ["error", { threshold: 0 }],
 				"typescript/no-explicit-any": "error",
 				"pi-ui/no-double-cast": ["error", { maxPerFile: 0 }],
 				"pi-ui/no-host-backdoors": ["error", { mode: "src" }],
@@ -226,7 +285,31 @@ export default defineConfig({
 			},
 		},
 		{
-			files: ALLOWED_FS_SRC_FILES,
+			files: ALLOWED_FS_ONLY_SRC_FILES,
+			rules: {
+				"eslint/no-restricted-imports": [
+					"error",
+					{
+						paths: NODE_CHILD_PROCESS_PATHS,
+						patterns: BANNED_FAKE_HOST_PATTERNS,
+					},
+				],
+			},
+		},
+		{
+			files: ALLOWED_CHILD_PROCESS_ONLY_SRC_FILES,
+			rules: {
+				"eslint/no-restricted-imports": [
+					"error",
+					{
+						paths: NODE_FS_PATHS,
+						patterns: BANNED_FAKE_HOST_PATTERNS,
+					},
+				],
+			},
+		},
+		{
+			files: ALLOWED_FS_AND_CHILD_PROCESS_SRC_FILES,
 			rules: {
 				"eslint/no-restricted-imports": [
 					"error",
@@ -237,12 +320,18 @@ export default defineConfig({
 			},
 		},
 		{
+			files: ALLOWED_GLOBAL_THIS_SRC_FILES,
+			rules: {
+				"eslint/no-restricted-globals": "off",
+			},
+		},
+		{
 			files: ["src/index.ts"],
 			rules: {
 				"eslint/no-restricted-imports": [
 					"error",
 					{
-						paths: NODE_FS_PATHS,
+						paths: [...NODE_FS_PATHS, ...NODE_CHILD_PROCESS_PATHS],
 						patterns: [
 							...BANNED_FAKE_HOST_PATTERNS,
 							{

@@ -17,6 +17,7 @@ import {
 } from "../../shared/animation-scheduler.ts";
 import { fgRgb, getActiveGlobalTheme, isLightTheme, type HitBox } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	isSlotOwnedByPiUi,
@@ -241,13 +242,9 @@ interface ComposerWorkingState {
 }
 
 function getWorkingState(): ComposerWorkingState {
-	const g = globalThis as Record<symbol, ComposerWorkingState | undefined>;
-	if (!g[WORKING_CONTROLLER_KEY]) {
-		g[WORKING_CONTROLLER_KEY] = {
-			controller: new WorkingStatusController(),
-		};
-	}
-	return g[WORKING_CONTROLLER_KEY]!;
+	return getGlobalSlot(WORKING_CONTROLLER_KEY, () => ({
+		controller: new WorkingStatusController(),
+	}));
 }
 
 function getWorkingStatusController(): WorkingStatusController {

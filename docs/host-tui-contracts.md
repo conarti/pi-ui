@@ -77,7 +77,7 @@ Verified runtime behaviors in `@earendil-works/pi-tui` and `@earendil-works/pi-c
 - **Preserve `Component` and `string[]` reference identity (`===`)**:
   - `@earendil-works/pi-tui`'s `Container.renderChildLines` short-circuits $O(N)$ transcript line-array concatenation only when every child `Component` reference and its returned `string[]` reference stay identical across frames (`docs/adr/0008-referential-transcript-render-caching.md`).
   - Completed transcript components (`ToolGroupController`, `ResponseMetricsRowComponent`, `UserMessageComponent`, `SkillInvocationMessageComponent`, `Markdown.prototype.render`, `ThinkingBlock`) must return cached `Component` and `string[]` references keyed by `(width, theme, hover/copy/expanded, getPiUiConfigVersion(), registry.version)` and treat returned `string[]` arrays as immutable.
-  - Wrap synchronous TUI render passes in `withPiUiConfigRenderPass` (`src/shared/pi-ui-config.ts`) and never import `node:fs` inside UI render/component modules (enforced by `scripts/check-standards.mjs`).
+  - Wrap synchronous TUI render passes in `withPiUiConfigRenderPass` (`src/shared/pi-ui-config.ts`) and never import `node:fs` inside UI render/component modules.
 
 ## Extension lifecycle, self-rendered tools, interrupts, and print CLI
 
@@ -97,5 +97,3 @@ Verified runtime behaviors in `@earendil-works/pi-tui` and `@earendil-works/pi-c
 - **Real-host acquisition & test seam**:
   - `acquireHostRuntime(ctx)` acquires the live host TUI exclusively through Pi's `ctx.ui.custom` contract (no `setHostRuntimeAdapter` test-adapter seam in production code).
   - UI and extension integration tests boot real `InteractiveMode` + `createAgentSessionRuntime` + `registerFauxProvider` + `VirtualTerminal` (`tests/harness/interactive-harness.ts`) so `this.ui` `Proxy` wrapping, `createChatViewport` hierarchy, `ExtensionRunner` reserved-shortcut filtering, `switchTuiMode`, and `/reload` execute identically to live Pi.
-- **Mechanically banned patterns (`scripts/check-standards.mjs`)**:
-  - `npm run lint` enforces host `pi` version parity (`EXPECTED_PI_HOST_VERSION` in `scripts/resolve-host-pi.mjs`) and rejects `as unknown as TUI` / `.asTui()` casts, private `.overlayStack` or `.hasOverlayEntries` reads, non-standard `✕` close glyphs in `src/`, direct `.handleMouse(` / `.handleMouse?.(` calls in integration suites, and any reintroduction of deleted fake-host modules (`fake-tui`, `fake-theme`, `extension-harness`) or `setHostRuntimeAdapter` / `HostRuntimeAdapter`.

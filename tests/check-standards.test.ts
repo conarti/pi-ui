@@ -78,10 +78,18 @@ describe("static analysis and repository guardrails", () => {
 			);
 
 			writeFileSync(
+				join(tmpRoot, "src", "features", "alpha", "leaf.ts"),
+				"export const leafValue = 1;\n",
+				"utf8",
+			);
+
+			writeFileSync(
 				join(tmpRoot, "src", "features", "alpha", "index.ts"),
 				[
+					'import { execFileSync } from "node:child_process";',
 					'import { readFileSync } from "node:fs";',
 					'import { inner } from "../beta/internal.ts";',
+					'export * from "./leaf.ts";',
 					singleSlashComment,
 					tsIgnoreComment,
 					oxlintDisableComment,
@@ -90,8 +98,9 @@ describe("static analysis and repository guardrails", () => {
 					'const fakePi = { registerTool: (_cfg: unknown) => undefined };',
 					'fakePi.registerTool({ name: "custom_card", renderShell: "self" });',
 					"export function runAlpha(x: unknown): number {",
+					"\tconst slot = (globalThis as Record<string, unknown>).slot;",
 					"\tconst casted = (x as unknown) as { hasOverlayEntries?: boolean };",
-					"\ttry { inner(); void readFileSync; } catch {}",
+					"\ttry { inner(); void readFileSync; void execFileSync; void slot; } catch {}",
 					"\treturn casted.hasOverlayEntries ? 1 : 0;",
 					"}",
 				].join("\n"),
@@ -127,7 +136,9 @@ describe("static analysis and repository guardrails", () => {
 
 			expect(codes.has("boundaries(dependencies)")).toBe(true);
 			expect(codes.has("import(no-cycle)")).toBe(true);
+			expect(codes.has("oxc(no-barrel-file)")).toBe(true);
 			expect(codes.has("eslint(no-restricted-imports)")).toBe(true);
+			expect(codes.has("eslint(no-restricted-globals)")).toBe(true);
 			expect(codes.has("eslint(no-empty)")).toBe(true);
 			expect(codes.has("typescript(ban-ts-comment)")).toBe(true);
 			expect(codes.has("pi-ui(no-double-cast)")).toBe(true);
@@ -145,6 +156,8 @@ describe("static analysis and repository guardrails", () => {
 			expect(messages.some((m) => m.includes(".handleMouse(...)"))).toBe(true);
 			expect(messages.some((m) => m.includes("as unknown as TUI"))).toBe(true);
 			expect(messages.some((m) => m.includes('exposure: "model-only"'))).toBe(true);
+			expect(messages.some((m) => m.includes("child_process"))).toBe(true);
+			expect(messages.some((m) => m.includes("getGlobalSlot()"))).toBe(true);
 		} finally {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
@@ -487,6 +500,65 @@ describe("static analysis and repository guardrails", () => {
 					prTitle: "feat(ui): new feature",
 				}).some((e) => e.includes("tests/sample.test.ts:3:")),
 			).toBe(true);
+		} finally {
+			rmSync(tmpRepo, { recursive: true, force: true });
+		}
+	});
+
+	it("blocks direct commits onto main in .githooks/pre-commit unless bypassed or on a worktree branch", () => {
+		const tmpRepo = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-precommit-main-"));
+		const fakeBin = join(tmpRepo, "fake-bin");
+		try {
+			mkdirSync(fakeBin, { recursive: true });
+			writeFileSync(join(fakeBin, "npm"), "#!/usr/bin/env sh\nexit 0\n", {
+				encoding: "utf8",
+				mode: 0o755,
+			});
+			execFileSync("git", ["init", "-b", "main"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["config", "user.email", "test@example.com"], {
+				cwd: tmpRepo,
+				stdio: "ignore",
+			});
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo, stdio: "ignore" });
+
+			const hookPath = join(ROOT_DIR, ".githooks", "pre-commit");
+			const envBase = {
+				...process.env,
+				PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+				ALLOW_MAIN_COMMIT: "",
+			};
+
+			const blocked = spawnSync("sh", [hookPath], {
+				cwd: tmpRepo,
+				encoding: "utf8",
+				env: envBase,
+			});
+			expect(blocked.status).not.toBe(0);
+			expect(`${blocked.stdout ?? ""}\n${blocked.stderr ?? ""}`).toContain("wt switch -c");
+
+			const bypassed = spawnSync("sh", [hookPath], {
+				cwd: tmpRepo,
+				encoding: "utf8",
+				env: { ...envBase, ALLOW_MAIN_COMMIT: "1" },
+			});
+			expect(bypassed.status).toBe(0);
+
+			writeFileSync(join(tmpRepo, ".git", "MERGE_HEAD"), "0000000000000000000000000000000000000000\n", "utf8");
+			const duringMerge = spawnSync("sh", [hookPath], {
+				cwd: tmpRepo,
+				encoding: "utf8",
+				env: envBase,
+			});
+			expect(duringMerge.status).toBe(0);
+			rmSync(join(tmpRepo, ".git", "MERGE_HEAD"), { force: true });
+
+			execFileSync("git", ["checkout", "-b", "feat/sample"], { cwd: tmpRepo, stdio: "ignore" });
+			const onBranch = spawnSync("sh", [hookPath], {
+				cwd: tmpRepo,
+				encoding: "utf8",
+				env: envBase,
+			});
+			expect(onBranch.status).toBe(0);
 		} finally {
 			rmSync(tmpRepo, { recursive: true, force: true });
 		}

@@ -9,6 +9,7 @@ import {
 	registerComposerHooks,
 	type ComposerEditorPort,
 } from "../../shared/composer-port.ts";
+import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { installClickedHoverPopupDismissHooks } from "../../shared/host-runtime.ts";
 import {
 	getPromptPillFormatter,
@@ -52,17 +53,18 @@ export {
 };
 
 type QuoteChipEditHandler = (ctx: ExtensionContext, quoteNumber: number) => void;
-const QUOTE_CHIP_EDIT_HANDLER_KEY = Symbol.for("conarti.pi-ui.quote-chip-edit-handler.v1");
+const QUOTE_CHIP_EDIT_HANDLER_KEY = Symbol.for("conarti.pi-ui.quote-chip-edit-handler.v2");
+
+function getQuoteChipEditSlot(): { handler?: QuoteChipEditHandler } {
+	return getGlobalSlot(QUOTE_CHIP_EDIT_HANDLER_KEY, () => ({}));
+}
 
 export function registerQuoteChipEditHandler(handler: QuoteChipEditHandler | undefined): void {
-	(globalThis as Record<symbol, QuoteChipEditHandler | undefined>)[QUOTE_CHIP_EDIT_HANDLER_KEY] =
-		handler;
+	getQuoteChipEditSlot().handler = handler;
 }
 
 function invokeQuoteChipEditHandler(ctx: ExtensionContext, quoteNumber: number): void {
-	(globalThis as Record<symbol, QuoteChipEditHandler | undefined>)[
-		QUOTE_CHIP_EDIT_HANDLER_KEY
-	]?.(ctx, quoteNumber);
+	getQuoteChipEditSlot().handler?.(ctx, quoteNumber);
 }
 
 export function insertQuoteChipInComposer(
