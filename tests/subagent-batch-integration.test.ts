@@ -584,7 +584,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 			projectTrusted: true,
 			models: TEST_MODELS,
 			responses: [
-				/* Invalid task inside promoted mixed batch fails fast before spawning */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", {
 						tasks: [
@@ -593,7 +592,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 						],
 					}),
 				]),
-				/* Mixed batch with omitted run_in_background -> promoted to detached background */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", {
 						tasks: [
@@ -603,9 +601,7 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 					}),
 				]),
 				fauxAssistantMessage([fauxText("Detached mixed batch launched; awaiting wakeup.")]),
-				/* Automatic followUp wakeup Turn when mixed batch finishes */
 				fauxAssistantMessage([fauxText("Synthesized mixed background batch results.")]),
-				/* Explicit run_in_background: false -> runs entire mixed batch synchronously */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", {
 						run_in_background: false,
@@ -633,7 +629,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 
 		const initialToolResults = harness.session.messages.filter((m) => m.role === "toolResult");
 		expect(initialToolResults).toHaveLength(2);
-		/* Invalid promoted batch failed synchronously without spawning explorer */
 		expect(initialToolResults[0]?.isError).toBe(true);
 		expect(spawnCount).toBe(2);
 
@@ -662,7 +657,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 			);
 		}, 4_000);
 
-		/* Release gate -> single automatic followUp wakeup summarizes both tasks */
 		const callsBeforeWakeup = harness.calls.length;
 		writeFileSync(gate1, "go", "utf8");
 		await waitForCondition(
@@ -683,7 +677,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 		expect(wakeupContext).toContain("Quick output 1");
 		expect(wakeupContext).toContain("Batch result from slot 2");
 
-		/* Explicit run_in_background: false runs the entire mixed batch synchronously */
 		const callsBeforeSync = harness.calls.length;
 		await harness.prompt("run mixed batch synchronously");
 		expect(harness.calls.length).toBe(callsBeforeSync + 2);

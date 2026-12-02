@@ -208,35 +208,30 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			await flushUi(harness);
 		};
 
-		/* 120s -> 60s */
 		await openAndTriggerAutoDetach("Subagent Auto-detach: 120s (cycle)");
 		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(60);
 		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toMatchObject({
 			subagentAutoDetachSec: 60,
 		});
 
-		/* 60s -> 300s */
 		await openAndTriggerAutoDetach("Subagent Auto-detach: 60s (cycle)");
 		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(300);
 		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toMatchObject({
 			subagentAutoDetachSec: 300,
 		});
 
-		/* 300s -> Off (0) */
 		await openAndTriggerAutoDetach("Subagent Auto-detach: 300s (cycle)");
 		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(0);
 		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toMatchObject({
 			subagentAutoDetachSec: 0,
 		});
 
-		/* Off -> 120s */
 		await openAndTriggerAutoDetach("Subagent Auto-detach: Off (cycle)");
 		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(120);
 		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toMatchObject({
 			subagentAutoDetachSec: 120,
 		});
 
-		/* Custom manual integer in pi-ui.json displays accurately and wraps to 120s on cycle */
 		writeFileSync(
 			getPiUiConfigPath(),
 			`${JSON.stringify({ subagentAutoDetachSec: 45 }, null, 2)}\n`,
@@ -386,7 +381,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		});
 		disposables.push(harness);
 
-		/* 1. Single synchronous call exceeds soft-deadline and auto-detaches live without restarting child */
 		await harness.prompt("start long single");
 		expect(harness.session.isStreaming).toBe(false);
 		expect(spawnCount).toBe(1);
@@ -409,20 +403,17 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		expect(singleDetails.status).toBe("running");
 		expect(typeof singleDetails.runId).toBe("string");
 		expect(typeof singleDetails.outputPath).toBe("string");
-		/* Prior foreground progress is already flushed to outputPath at handoff */
 		await waitForCondition(
 			() => readFileSync(singleDetails.outputPath!, "utf8").includes("fg-before-detach-1.ts"),
 			2_000,
 		);
 
-		/* Transcript card transitioned in place with [Background] and [Stop] and zero duplicate cards */
 		harness.flushFrame(true);
 		const promotedSingleScreen = harness.screen().text();
 		expect(promotedSingleScreen).toContain("[Background]");
 		expect(promotedSingleScreen).toContain("[Stop]");
 		expect(promotedSingleScreen.split("Subagent · explorer").length - 1).toBe(1);
 
-		/* Post-handoff step streams to live card and outputPath on the same child PID */
 		writeFileSync(singleStepGate, "ok", "utf8");
 		await waitForCondition(() => {
 			harness.flushFrame(true);
@@ -436,7 +427,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			initialPid,
 		);
 
-		/* Natural >100k completion writes full output to background outputPath and delivers single followUp */
 		const callsBeforeSingleWakeup = harness.calls.length;
 		writeFileSync(singleFinishGate, "done", "utf8");
 		await waitForCondition(
@@ -460,7 +450,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		expect(wakeupsAfterSingle[0]!.content).toContain(singleDetails.outputPath!);
 		expect(wakeupsAfterSingle[0]!.content).toContain("<persisted-output>");
 
-		/* 2. Synchronous tasks[] batch exceeding soft-deadline auto-detaches live as one runId without restarting */
 		await harness.prompt("start long batch");
 		expect(harness.session.isStreaming).toBe(false);
 		expect(spawnCount).toBe(3);
@@ -545,7 +534,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			spawn(request: SubagentSpawnRequest) {
 				spawnSeq += 1;
 				const idx = spawnSeq;
-				/* Spawn 1: explicit run_in_background: false gated; Spawn 2: subagentAutoDetachSec=0 slow sync (190ms); Spawns 3..7: 4 explicit + 1 promoted */
 				const isOverrideRun = idx === 1;
 				const isDisabledSlowSync = idx === 2;
 				return spawn(process.execPath, [scriptPath, ...request.args], {
@@ -567,7 +555,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			agentDir,
 			models: TEST_MODELS,
 			responses: [
-				/* 1. Explicit run_in_background: false overrides background: true to start sync, then auto-detaches at deadline */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", {
 						task: "Explicit false override exceeding deadline",
@@ -577,7 +564,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 				]),
 				fauxAssistantMessage([fauxText("Explicit false call auto-detached.")]),
 				fauxAssistantMessage([fauxText("Explicit false wakeup handled.")]),
-				/* 2. With subagentAutoDetachSec: 0, 190ms sync call (> 90ms autoDetachMs) waits until completion */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", {
 						task: "Slow synchronous call with auto-detach off",
@@ -585,7 +571,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 					}),
 				]),
 				fauxAssistantMessage([fauxText("Completed synchronously with auto-detach off.")]),
-				/* 3. Fill 4/4 explicit background slots, verify 5th explicit fails, then verify 5th sync auto-detaches over cap */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", { task: "Cap 1", run_in_background: true }),
 					fauxToolCall("subagent", { task: "Cap 2", run_in_background: true }),
@@ -610,7 +595,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		});
 		disposables.push(harness);
 
-		/* Configure 60s so we can verify the formatted soft-deadline message uses the configured value */
 		updatePiUiUserConfig({ subagentAutoDetachSec: 60 });
 		await harness.prompt("run explicit false override");
 		const firstToolRes = harness.session.messages.find((m) => m.role === "toolResult")!;
@@ -619,7 +603,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		);
 		expect((firstToolRes.details as { background?: boolean }).background).toBe(true);
 
-		/* Release override run so 0 active runs remain before next check */
 		const callsBeforeWake = harness.calls.length;
 		writeFileSync(finishOverrideGate, "done", "utf8");
 		await waitForCondition(
@@ -627,7 +610,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			5_000,
 		);
 
-		/* Disable auto-detach (0 = Off): 190ms run waits synchronously without detaching */
 		updatePiUiUserConfig({ subagentAutoDetachSec: 0 });
 		await harness.prompt("run with auto-detach off");
 		const toolResultsAfterOff = harness.session.messages.filter((m) => m.role === "toolResult");
@@ -636,24 +618,36 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		expect((disabledRes.details as { background?: boolean }).background).toBeUndefined();
 		expect((disabledRes.details as { outputPath?: string }).outputPath).toBeUndefined();
 
-		/* Re-enable auto-detach (120s) and test 5th auto-detached admission at 4/4 active explicit runs */
 		updatePiUiUserConfig({ subagentAutoDetachSec: 120 });
 		await harness.prompt("test 4/4 cap vs 5th auto-detach");
 		const allResults = harness.session.messages.filter((m) => m.role === "toolResult");
-		/* Indices: 0=override, 1=off, 2..5=Cap 1..4, 6=Explicit 5th blocked, 7=Sync 5th promoted, 8=list, 9=Explicit 6th blocked */
-		expect(allResults[2]?.isError).not.toBe(true);
-		expect(allResults[5]?.isError).not.toBe(true);
-		expect(allResults[6]?.isError).toBe(true);
-		expect(contentText(allResults[6]!.content)).toContain("Maximum of 4 concurrent background");
+		const [
+			,
+			,
+			cap1Res,
+			,
+			,
+			cap4Res,
+			blocked5thRes,
+			promoted5thRes,
+			listRes,
+			blocked6thRes,
+		] = allResults;
+		expect(cap1Res?.isError).not.toBe(true);
+		expect(cap4Res?.isError).not.toBe(true);
+		expect(blocked5thRes?.isError).toBe(true);
+		expect(contentText(blocked5thRes!.content)).toContain("Maximum of 4 concurrent background");
 
-		expect(allResults[7]?.isError).not.toBe(true);
-		expect((allResults[7]!.details as { background?: boolean }).background).toBe(true);
-		expect(contentText(allResults[7]!.content)).toContain("exceeded the 120s foreground soft-deadline");
+		expect(promoted5thRes?.isError).not.toBe(true);
+		expect((promoted5thRes!.details as { background?: boolean }).background).toBe(true);
+		expect(contentText(promoted5thRes!.content)).toContain(
+			"exceeded the 120s foreground soft-deadline",
+		);
 
-		expect(contentText(allResults[8]!.content)).toContain("Background Subagent runs (6):");
-		const runningMatches = contentText(allResults[8]!.content).match(/status: `running`/gu) ?? [];
+		expect(contentText(listRes!.content)).toContain("Background Subagent runs (6):");
+		const runningMatches = contentText(listRes!.content).match(/status: `running`/gu) ?? [];
 		expect(runningMatches).toHaveLength(5);
-		expect(allResults[9]?.isError).toBe(true);
+		expect(blocked6thRes?.isError).toBe(true);
 	});
 
 	it("aborts child on parent Turn interrupt before handoff, keeps promoted child alive on interrupt after handoff, and terminates cleanly on [Stop], cancel, session switch, and shutdown", async () => {
@@ -724,22 +718,18 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 				},
 			],
 			responses: [
-				/* 1. Sync run interrupted BEFORE soft-deadline */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", { task: "Abort before handoff", agent: "explorer" }),
 				]),
-				/* 2. Sync run auto-detaches, then SAME parent Turn hangs in hang_after_detach and gets Ctrl+C'd */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", { task: "Survive same-turn abort", agent: "explorer" }),
 				]),
 				fauxAssistantMessage([fauxToolCall("hang_after_detach", {})]),
 				fauxAssistantMessage([fauxText("Promoted run 2 woke session after parent Turn abort.")]),
-				/* 3. Sync run auto-detaches, then stopped via [Stop] click on VirtualTerminal */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", { task: "Stop via card button", agent: "explorer" }),
 				]),
 				fauxAssistantMessage([fauxText("Run 3 auto-detached for card stop test.")]),
-				/* 4. Sync run auto-detaches, then cancelled via action: "cancel" */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", { task: "Cancel via model", agent: "explorer" }),
 				]),
@@ -752,7 +742,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 					]);
 				},
 				fauxAssistantMessage([fauxText("Cancelled promoted run 4 cleanly.")]),
-				/* 5. Sync run auto-detaches, then terminated by session switch */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", { task: "Switch cleanup run", agent: "explorer" }),
 				]),
@@ -761,7 +750,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		});
 		disposables.push(harness);
 
-		/* 1. Interrupt parent Turn BEFORE handoff -> kills child 1, registers 0 background runs */
 		const turn1 = harness.submitInput("start pre-handoff abort");
 		await waitForCondition(() => startedFiles.length === 1 && existsSync(startedFiles[0]!), 4_000);
 		await harness.pressKey("\x03");
@@ -769,7 +757,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		await harness.waitForIdle();
 		await waitForCondition(() => existsSync(sigFiles[0]!) && procs[0]?.exitCode !== null, 4_000);
 
-		/* 2. Interrupt SAME parent Turn AFTER handoff -> promoted child 2 keeps running and wakes session on finish */
 		autoDetachWindowMs = 90;
 		const turn2 = harness.submitInput("start post-handoff same-turn abort");
 		await waitForCondition(() => hangFgStarted, 4_000);
@@ -778,7 +765,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		await harness.pressKey("\x03");
 		await turn2;
 		await harness.waitForIdle();
-		/* Child 2 must still be alive after parent Turn abort! */
 		expect(procs[1]?.exitCode).toBeNull();
 		expect(existsSync(sigFiles[1]!)).toBe(false);
 
@@ -796,7 +782,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			5_000,
 		);
 
-		/* 3. Click [Stop] on promoted card -> kills child 3 without unsolicited wakeup Turn */
 		await harness.prompt("start run 3 for card stop button");
 		expect(procs).toHaveLength(3);
 		expect(procs[2]?.exitCode).toBeNull();
@@ -813,7 +798,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		await new Promise<void>((r) => setTimeout(r, 60));
 		expect(harness.calls.length).toBe(callsBeforeStop);
 
-		/* 4. Model action: "cancel" on promoted run 4 -> kills child 4 with zero extra wakeup */
 		const wakeupsBeforeRun4 = harness.session.messages.filter(
 			(m) =>
 				(m as { role: string; customType?: string }).role === "custom" &&
@@ -828,14 +812,12 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		).length;
 		expect(wakeupsAfterRun4).toBe(wakeupsBeforeRun4);
 
-		/* 5. Session switch terminates promoted run 5 */
 		await harness.prompt("start run 5 before switch");
 		expect(procs[4]?.exitCode).toBeNull();
 		const switchRes = await harness.runtimeHost.newSession();
 		expect(switchRes.cancelled).toBe(false);
 		await waitForCondition(() => existsSync(sigFiles[4]!) && procs[4]?.exitCode !== null, 4_000);
 
-		/* 6. session_shutdown (dispose) terminates promoted run 6 in the new session */
 		harness.appendResponses([
 			fauxAssistantMessage([
 				fauxToolCall("subagent", { task: "Shutdown promoted run", agent: "explorer" }),
@@ -856,8 +838,7 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		const agentDir = allocateTempDir("pi-auto-detach-race-agent-");
 		const scriptPath = createAutoDetachChildScript(dir);
 		const abortRaceFinishGate = join(dir, "abort-race-finish.flag");
-		/* Delays straddle the 45ms autoDetachMs boundary closely to exercise settlement vs timer races */
-		const delays = [35, 42, 45, 48, 55];
+		const boundaryRaceDelays = [35, 42, 45, 48, 55];
 		const abortDelays = [40, 45, 50];
 		let callIdx = 0;
 
@@ -865,8 +846,8 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			killEscalationMs: 60,
 			autoDetachMs: 45,
 			spawn(request: SubagentSpawnRequest) {
-				const isAbortPhase = callIdx >= delays.length;
-				const delay = delays[callIdx % delays.length] ?? 45;
+				const isAbortPhase = callIdx >= boundaryRaceDelays.length;
+				const delay = boundaryRaceDelays[callIdx % boundaryRaceDelays.length] ?? 45;
 				callIdx += 1;
 				return spawn(process.execPath, [scriptPath, ...request.args], {
 					cwd: request.cwd,
@@ -901,14 +882,13 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		});
 		disposables.push(harness);
 
-		for (let i = 0; i < delays.length; i += 1) {
+		for (let i = 0; i < boundaryRaceDelays.length; i += 1) {
 			await waitForCondition(() => !harness.session.isStreaming, 4_000);
 			await harness.prompt(`race iteration ${i + 1}`);
 			await new Promise<void>((r) => setTimeout(r, 90));
 			await waitForCondition(() => !harness.session.isStreaming, 4_000);
 		}
 
-		/* Exercise parent Turn abort racing against the 45ms soft-deadline boundary */
 		for (let j = 0; j < abortDelays.length; j += 1) {
 			await waitForCondition(() => !harness.session.isStreaming, 4_000);
 			const turn = harness.submitInput(`race iteration abort-${j + 1}`);
@@ -918,13 +898,12 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			await harness.waitForIdle();
 		}
 
-		/* Release any abort-race runs that promoted before Ctrl+C so they settle naturally */
 		writeFileSync(abortRaceFinishGate, "done", "utf8");
 		await new Promise<void>((r) => setTimeout(r, 120));
 		await waitForCondition(() => !harness.session.isStreaming, 4_000);
 
 		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
-		expect(toolResults).toHaveLength(delays.length + abortDelays.length);
+		expect(toolResults).toHaveLength(boundaryRaceDelays.length + abortDelays.length);
 
 		const wakeups = harness.session.messages.filter(
 			(m): m is typeof m & { role: "custom"; customType: string; content: string; details?: { runId?: string } } =>
@@ -952,7 +931,6 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			}
 		}
 
-		/* Every detached runId must have delivered exactly 1 wakeup, and non-detached runs delivered 0 */
 		const wakeupRunIds = wakeups.map((w) => w.details?.runId);
 		expect(new Set(wakeupRunIds).size).toBe(wakeups.length);
 		expect(wakeupRunIds.sort()).toEqual(detachedRunIds.sort());

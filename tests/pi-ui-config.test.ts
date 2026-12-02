@@ -212,18 +212,15 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 		const v1 = getPiUiConfigVersion();
 		expect(v1).toBeGreaterThan(v0);
 
-		/* Updating with the identical value keeps configVersion stable */
 		updatePiUiUserConfig({ subagentAutoDetachSec: 60 });
 		expect(getPiUiConfigVersion()).toBe(v1);
 
-		/* Updating to 0 (disabled) persists and bumps configVersion */
 		const updatedOff = updatePiUiUserConfig({ subagentAutoDetachSec: 0 });
 		expect(updatedOff.subagentAutoDetachSec).toBe(0);
 		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(0);
 		const v2 = getPiUiConfigVersion();
 		expect(v2).toBeGreaterThan(v1);
 
-		/* Invalid patch values do not corrupt persisted valid setting */
 		const afterInvalid = updatePiUiUserConfig({ subagentAutoDetachSec: -5 });
 		expect(afterInvalid.subagentAutoDetachSec).toBe(0);
 		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toEqual({

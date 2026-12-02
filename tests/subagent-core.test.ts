@@ -2130,11 +2130,9 @@ describe("Subagent pure core — background input normalization and prompt guida
 		const r4 = register("Explicit 4");
 		expect(r1.ok && r2.ok && r3.ok && r4.ok).toBe(true);
 
-		/* Explicit 5th launch is still blocked at 4/4 */
 		const explicit5 = register("Explicit 5");
 		expect(explicit5.ok).toBe(false);
 
-		/* Auto-detach handoff with allowOverCap: true succeeds as 5th active run and flushes prior progress */
 		const promotedStartedAt = 1_000_000;
 		const promoted = register("Auto-detached 5", {
 			allowOverCap: true,
@@ -2146,10 +2144,8 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(files.get(promoted.outputPath)).toContain("read README.md");
 		expect(files.get(promoted.outputPath)).toContain("Partial foreground notes");
 
-		/* Subsequent explicit launch is still blocked while 5 active runs are in flight */
 		expect(register("Explicit 6").ok).toBe(false);
 
-		/* Original foreground startedAt is preserved in status and list elapsed reporting */
 		const statusAt150s = getBackgroundStatusResult(promoted.runId, promotedStartedAt + 150_000);
 		expect(statusAt150s.ok).toBe(true);
 		if (statusAt150s.ok) {
@@ -2253,7 +2249,6 @@ describe("Subagent pure core — background input normalization and prompt guida
 			totalOutputChars: 0,
 		};
 
-		/* 1. Foreground partial render has neither [Background] nor [Stop] */
 		const singleState: SubagentCardState = {};
 		const singleCall = createSubagentCallComponent(
 			{ task: fgSingle.task, agent: "explorer", run_in_background: false },
@@ -2273,7 +2268,6 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(fgPlain).not.toContain("[Stop]");
 		expect(fgPlain).toContain("read src/index.ts");
 
-		/* 2. Soft-deadline handoff promotes the same cardState in place to a live background card */
 		const promotedSingle = launchBackgroundRunInRegistry({
 			initialDetails: fgSingle,
 			controller: new AbortController(),
@@ -2305,7 +2299,6 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(promotedPlain).toContain("[Background]");
 		expect(promotedPlain).toContain("[Stop]");
 
-		/* 3. Live progress updates fire invalidate() on the promoted card */
 		updateBackgroundRunProgress(promotedSingle.runId, {
 			...fgSingle,
 			turns: 2,
@@ -2324,7 +2317,6 @@ describe("Subagent pure core — background input normalization and prompt guida
 				.join("\n"),
 		).toContain("grep autoDetach");
 
-		/* 4. Failure settlement keeps header + body ADR-0008 cache-stable on first and second frame */
 		failBackgroundRunUnexpectedly(promotedSingle.runId, new Error("child crashed"));
 		expect(singleInvalidations).toBe(2);
 		const callFailFrameA = singleCall.render(100);
@@ -2339,7 +2331,6 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(failPlain).not.toContain("[Stop]");
 		expect(failPlain).toContain("child crashed");
 
-		/* 5. Batch foreground card also promotes in place with [Background] and [Stop] */
 		const batchTask: SubagentBatchItemDetails = {
 			index: 0,
 			roleLabel: "explorer",

@@ -57,6 +57,31 @@ function formatSubagentAutoDetachValue(sec: number): string {
 	return sec <= 0 ? t("palette.value.off") : `${sec}s`;
 }
 
+interface CycleConfigPresetOptions<K extends keyof PiUiUserConfig, V extends PiUiUserConfig[K]> {
+	readonly ctx: ExtensionContext;
+	readonly key: K;
+	readonly presets: readonly V[];
+	readonly settingLabel: string;
+	readonly formatValue?: (value: V) => string;
+	readonly onApplied?: (value: V) => void;
+}
+
+function cycleConfigPreset<K extends keyof PiUiUserConfig, V extends PiUiUserConfig[K]>(
+	options: CycleConfigPresetOptions<K, V>,
+): void {
+	const cur = loadPiUiUserConfig()[options.key];
+	const idx = options.presets.findIndex((preset) => preset === cur);
+	const next = options.presets[(idx + 1) % options.presets.length]!;
+	updatePiUiUserConfig({ [options.key]: next } as Partial<PiUiUserConfig>);
+	options.onApplied?.(next);
+	requestRender();
+	const displayValue = options.formatValue ? options.formatValue(next) : String(next);
+	options.ctx.ui.notify(
+		t("config.updated", { setting: options.settingLabel, value: displayValue }),
+		"info",
+	);
+}
+
 function buildModeAndContextItems(pi: ExtensionAPI, ctx: ExtensionContext): PaletteItem[] {
 	const wf = getSessionWorkflow();
 	return [
@@ -174,15 +199,14 @@ function buildInterfaceAndCoreSettingItems(
 			label: t("palette.item.densityCycle", { current: userCfg.toolDensity }),
 			hint: "/density",
 			keywords: "tool density balanced compact grouped diff-focus detailed",
-			run: () => {
-				const cur = loadPiUiUserConfig().toolDensity;
-				const idx = TOOL_DENSITY_PRESETS.indexOf(cur);
-				const next = TOOL_DENSITY_PRESETS[(idx + 1) % TOOL_DENSITY_PRESETS.length]!;
-				updatePiUiUserConfig({ toolDensity: next });
-				notifyLiveToolDensityChange(next);
-				requestRender();
-				ctx.ui.notify(t("config.updated", { setting: "Tool Density", value: next }), "info");
-			},
+			run: () =>
+				cycleConfigPreset({
+					ctx,
+					key: "toolDensity",
+					presets: TOOL_DENSITY_PRESETS,
+					settingLabel: "Tool Density",
+					onApplied: notifyLiveToolDensityChange,
+				}),
 		},
 		{
 			id: "toggle-prompt-suggestions",
@@ -294,14 +318,13 @@ function buildDisplaySettingItems(
 			icon: "🕒",
 			label: t("palette.item.timestampsCycle", { current: userCfg.timestamps }),
 			keywords: "timestamps datetime time off",
-			run: () => {
-				const cur = loadPiUiUserConfig().timestamps;
-				const idx = TIMESTAMP_DISPLAY_MODES.indexOf(cur);
-				const next = TIMESTAMP_DISPLAY_MODES[(idx + 1) % TIMESTAMP_DISPLAY_MODES.length]!;
-				updatePiUiUserConfig({ timestamps: next });
-				requestRender();
-				ctx.ui.notify(t("config.updated", { setting: "Timestamps", value: next }), "info");
-			},
+			run: () =>
+				cycleConfigPreset({
+					ctx,
+					key: "timestamps",
+					presets: TIMESTAMP_DISPLAY_MODES,
+					settingLabel: "Timestamps",
+				}),
 		},
 		{
 			id: "toggle-outline-timestamps",
@@ -379,38 +402,19 @@ function buildExecutionSettingItems(
 				current: formatSubagentAutoDetachValue(userCfg.subagentAutoDetachSec),
 			}),
 			keywords: "subagent auto detach background timeout deadline 120s 60s 300s off",
-			run: () => {
-				const cur = loadPiUiUserConfig().subagentAutoDetachSec;
-				const idx = SUBAGENT_AUTO_DETACH_PRESETS.indexOf(
-					cur as (typeof SUBAGENT_AUTO_DETACH_PRESETS)[number],
-				);
-				const next =
-					SUBAGENT_AUTO_DETACH_PRESETS[(idx + 1) % SUBAGENT_AUTO_DETACH_PRESETS.length]!;
-				updatePiUiUserConfig({ subagentAutoDetachSec: next });
-				requestRender();
-				ctx.ui.notify(
-					t("config.updated", {
-						setting: "Subagent Auto-detach",
-						value: formatSubagentAutoDetachValue(next),
-					}),
-					"info",
-				);
-			},
+			run: () =>
+				cycleConfigPreset({
+					ctx,
+					key: "subagentAutoDetachSec",
+					presets: SUBAGENT_AUTO_DETACH_PRESETS,
+					settingLabel: "Subagent Auto-detach",
+					formatValue: formatSubagentAutoDetachValue,
+				}),
 		},
 	];
 }
 
-function buildModelViewThemeSessionItems(
-	pi: ExtensionAPI,
-	ctx: ExtensionContext,
-): PaletteItem[] {
-	const runAction = (actionId: string): void => {
-		runAppAction(actionId);
-	};
-	const applyTheme = (id: string, name: string): void => {
-		ctx.ui.setTheme(id);
-		ctx.ui.notify(t("palette.themeApplied", { name }), "info");
-	};
+function buildModelAndViewItems(pi: ExtensionAPI, ctx: ExtensionContext): PaletteItem[] {
 	return [
 		{
 			id: "model-select",
@@ -421,7 +425,9 @@ function buildModelViewThemeSessionItems(
 			}),
 			hint: "Ctrl+L",
 			keywords: "model select provider",
-			run: () => runAction("app.model.select"),
+			run: () => {
+				runAppAction("app.model.select");
+			},
 		},
 		{
 			id: "thinking-cycle",
@@ -430,7 +436,9 @@ function buildModelViewThemeSessionItems(
 			label: t("palette.item.thinkingCycle", { level: pi.getThinkingLevel() }),
 			hint: "Alt+T",
 			keywords: "thinking reasoning effort level",
-			run: () => runAction("app.thinking.cycle"),
+			run: () => {
+				runAppAction("app.thinking.cycle");
+			},
 		},
 		{
 			id: "thinking-toggle",
@@ -439,7 +447,9 @@ function buildModelViewThemeSessionItems(
 			label: t("palette.item.thinkingToggle"),
 			hint: "Ctrl+T",
 			keywords: "thinking toggle hide show",
-			run: () => runAction("app.thinking.toggle"),
+			run: () => {
+				runAppAction("app.thinking.toggle");
+			},
 		},
 		{
 			id: "tools-toggle",
@@ -448,8 +458,19 @@ function buildModelViewThemeSessionItems(
 			label: t("palette.item.toolsToggle"),
 			hint: "Ctrl+O",
 			keywords: "tools expand collapse output",
-			run: () => runAction("app.tools.expand"),
+			run: () => {
+				runAppAction("app.tools.expand");
+			},
 		},
+	];
+}
+
+function buildThemeAndSessionItems(ctx: ExtensionContext): PaletteItem[] {
+	const applyTheme = (id: string, name: string): void => {
+		ctx.ui.setTheme(id);
+		ctx.ui.notify(t("palette.themeApplied", { name }), "info");
+	};
+	return [
 		{
 			id: "theme-one-blue",
 			group: t("palette.group.theme"),
@@ -489,7 +510,9 @@ function buildModelViewThemeSessionItems(
 			label: t("palette.item.sessionNew"),
 			hint: "Ctrl+N",
 			keywords: "new clear session",
-			run: () => runAction("app.session.new"),
+			run: () => {
+				runAppAction("app.session.new");
+			},
 		},
 		{
 			id: "session-resume",
@@ -498,7 +521,9 @@ function buildModelViewThemeSessionItems(
 			label: t("palette.item.sessionResume"),
 			hint: "Ctrl+R",
 			keywords: "resume history sessions",
-			run: () => runAction("app.session.resume"),
+			run: () => {
+				runAppAction("app.session.resume");
+			},
 		},
 		{
 			id: "session-tree",
@@ -507,7 +532,9 @@ function buildModelViewThemeSessionItems(
 			label: t("palette.item.sessionTree"),
 			hint: "Ctrl+Alt+T",
 			keywords: "tree branches session",
-			run: () => runAction("app.session.tree"),
+			run: () => {
+				runAppAction("app.session.tree");
+			},
 		},
 		{
 			id: "session-fork",
@@ -516,7 +543,9 @@ function buildModelViewThemeSessionItems(
 			label: t("palette.item.sessionFork"),
 			hint: "Ctrl+Alt+F",
 			keywords: "fork branch session",
-			run: () => runAction("app.session.fork"),
+			run: () => {
+				runAppAction("app.session.fork");
+			},
 		},
 	];
 }
@@ -552,7 +581,8 @@ export function buildCommandPaletteItems(
 		...buildInterfaceAndCoreSettingItems(ctx, userCfg),
 		...buildDisplaySettingItems(ctx, userCfg),
 		...buildExecutionSettingItems(ctx, userCfg),
-		...buildModelViewThemeSessionItems(pi, ctx),
+		...buildModelAndViewItems(pi, ctx),
+		...buildThemeAndSessionItems(ctx),
 		...buildExternalCommandItems(pi, ctx),
 	];
 }

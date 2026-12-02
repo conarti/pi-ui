@@ -877,7 +877,6 @@ describe("Subagent background execution integration — run_in_background, live 
 						stdio: ["ignore", "pipe", "pipe"],
 					});
 				}
-				/* Second spawn (explicit run_in_background: false): release gate right away so sync run settles */
 				writeFileSync(finishGate2, "done", "utf8");
 				return spawn(process.execPath, [scriptPath, ...request.args], {
 					cwd: request.cwd,
@@ -897,7 +896,6 @@ describe("Subagent background execution integration — run_in_background, live 
 			projectTrusted: true,
 			models: TEST_MODELS,
 			responses: [
-				/* Turn 1: omit run_in_background -> background: true profile launches detached */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", {
 						task: "Review architecture changes",
@@ -905,9 +903,7 @@ describe("Subagent background execution integration — run_in_background, live 
 					}),
 				]),
 				fauxAssistantMessage([fauxText("Detached review started; ending Turn cleanly.")]),
-				/* Automatic followUp wakeup Turn when slot 1 finishes */
 				fauxAssistantMessage([fauxText("Received detached review findings.")]),
-				/* Turn 3: explicit run_in_background: false -> runs synchronously inline */
 				fauxAssistantMessage([
 					fauxToolCall("subagent", {
 						task: "Quick targeted check",
@@ -920,7 +916,6 @@ describe("Subagent background execution integration — run_in_background, live 
 		});
 		disposables.push(harness);
 
-		/* Turn 1 resolves immediately while gated child 1 is still running */
 		const turn1Promise = harness.prompt("review the branch");
 		await waitForCondition(() => existsSync(startedFile1), 4_000);
 		try {
@@ -947,7 +942,6 @@ describe("Subagent background execution integration — run_in_background, live 
 			return txt.includes("[Background]") && txt.includes("[Stop]");
 		}, 4_000);
 
-		/* Finish gated child 1 -> triggers automatic followUp wakeup */
 		const callsBeforeWakeup = harness.calls.length;
 		writeFileSync(finishGate1, "done", "utf8");
 		await waitForCondition(
@@ -962,7 +956,6 @@ describe("Subagent background execution integration — run_in_background, live 
 			5_000,
 		);
 
-		/* Explicit run_in_background: false overrides background: true and runs synchronously */
 		const callsBeforeSync = harness.calls.length;
 		await harness.prompt("run quick check synchronously");
 		expect(harness.calls.length).toBe(callsBeforeSync + 2);
