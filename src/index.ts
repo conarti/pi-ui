@@ -70,7 +70,12 @@ import {
 	requestRender,
 	resetSessionActionBus,
 } from "./shared/ui-action-bridge.ts";
-import { setActiveTurnIndex, TranscriptTurnIndex } from "./shared/turn-index.ts";
+import {
+	createTurnSession,
+	setActiveTurnSession,
+	type TurnSession,
+} from "./shared/turn-session.ts";
+import { createTurnViewport } from "./shared/turn-viewport.ts";
 
 function registerUnifiedConfigCommands(pi: ExtensionAPI): void {
 	const toggleChoices = ["on", "off", "status"] as const;
@@ -176,33 +181,28 @@ function mountFullscreenViewportSlots(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	hostRuntime: Awaited<ReturnType<typeof acquireHostRuntime>>,
+	turnSession: TurnSession,
 	onActiveStickyBarChange: (bar: StickyPromptBar | undefined) => void,
 ): (() => void) | undefined {
 	return hostRuntime?.mountViewportSlots((shell) => {
-		const turnIndex = new TranscriptTurnIndex({
-			shell,
-			getBranch: () => ctx.sessionManager.getBranch(),
-			reconstructPrompt: reconstructTurnPromptText,
-			getReconstructVersion: () => getActivePromptChipRegistry().version,
-			getTimestampFormat: () => loadPiUiUserConfig().timestamps,
-			getConfigVersion: getPiUiConfigVersion,
-			getRenderPassId: getPiUiRenderPassId,
-			cwd: ctx.cwd,
+		const turnViewport = createTurnViewport({
+			session: turnSession,
+			scroll: shell.scroll,
+			getViewportWidth: () => shell.tui.terminal?.columns ?? 80,
+			requestRender: () => shell.requestRender(),
 		});
-		setActiveTurnIndex(turnIndex);
 
-		const stickyBar = new StickyPromptBar(shell, turnIndex, getStickyConfig());
+		const stickyBar = new StickyPromptBar(shell, turnViewport, getStickyConfig());
 		onActiveStickyBarChange(stickyBar);
 
 		const origStickyDispose = stickyBar.dispose.bind(stickyBar);
 		stickyBar.dispose = () => {
 			onActiveStickyBarChange(undefined);
-			setActiveTurnIndex(undefined);
 			origStickyDispose();
 		};
 
 		const pinnedHeader = createPinnedSessionHeaderSlot(pi, ctx);
-		const outlineRail = createOutlineRailSlot(ctx, shell, turnIndex);
+		const outlineRail = createOutlineRailSlot(ctx, shell, turnViewport);
 
 		return {
 			pinnedHeader,
@@ -250,6 +250,7 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 	}
 
 	/* 6. Оболочка fullscreen viewport: StickyPromptBar (сверху) и OutlineRail (справа) */
+	let activeTurnSession: TurnSession | undefined;
 	let activeStickyBar: StickyPromptBar | undefined;
 	let disposeShell: (() => void) | undefined;
 	let unsubscribeStickyKey: (() => void) | undefined;
@@ -260,13 +261,23 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 
 	const refreshViewport = () => requestRender();
 	const resetViewport = () => {
+		activeTurnSession?.clearPendingUserMessage();
+		activeTurnSession?.invalidate();
 		activeStickyBar?.reset();
 		refreshViewport();
 	};
 
-	pi.on("message_start", refreshViewport);
+	pi.on("message_start", (event) => {
+		activeTurnSession?.recordPendingUserMessage(event.message);
+		refreshViewport();
+	});
 	pi.on("message_update", refreshViewport);
-	pi.on("message_end", refreshViewport);
+	pi.on("message_end", (event) => {
+		if (event.message.role === "user") {
+			activeTurnSession?.clearPendingUserMessage();
+		}
+		refreshViewport();
+	});
 	pi.on("agent_end", refreshViewport);
 	pi.on("session_tree", resetViewport);
 	pi.on("session_compact", resetViewport);
@@ -277,6 +288,18 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		disposeShell?.();
 		disposeShell = undefined;
 		activeStickyBar = undefined;
+		activeTurnSession?.dispose();
+		activeTurnSession = createTurnSession({
+			getBranch: () => ctx.sessionManager.getBranch(),
+			getChatRoot: () => getActiveHostRuntime()?.chatContainer,
+			reconstructPrompt: reconstructTurnPromptText,
+			getReconstructVersion: () => getActivePromptChipRegistry().version,
+			getTimestampFormat: () => loadPiUiUserConfig().timestamps,
+			getConfigVersion: getPiUiConfigVersion,
+			getRenderPassId: getPiUiRenderPassId,
+			cwd: ctx.cwd,
+		});
+		setActiveTurnSession(activeTurnSession);
 
 		const wf = getSessionWorkflow();
 		const entries = ctx.sessionManager.getEntries?.() ?? [];
@@ -300,7 +323,7 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 
 		const hostRuntime = await acquireHostRuntime(ctx);
 		if (ctx.mode === "tui" && ctx.hasUI) unsubscribeStickyKey = bindStickyExpandKey(ctx);
-		disposeShell = mountFullscreenViewportSlots(pi, ctx, hostRuntime, (bar) => {
+		disposeShell = mountFullscreenViewportSlots(pi, ctx, hostRuntime, activeTurnSession, (bar) => {
 			if (bar || activeStickyBar) activeStickyBar = bar;
 		});
 	});
@@ -308,7 +331,9 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", () => {
 		unsubscribeHoverEscape?.();
 		unsubscribeHoverEscape = undefined;
-		setActiveTurnIndex(undefined);
+		activeTurnSession?.dispose();
+		activeTurnSession = undefined;
+		setActiveTurnSession(undefined);
 		closeActiveComposerPopover();
 		resetMidTurnQueueUi();
 		disposeShortcutsBar();

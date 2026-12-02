@@ -25,7 +25,7 @@ import {
 	stripInlineImageSequences,
 } from "../src/shared/fullscreen-layout.ts";
 import { computeOuterCanvasMargin, OUTER_CANVAS_MARGIN } from "../src/shared/host-margins.ts";
-import { selectStickyTurn, type IndexedTurn } from "../src/shared/turn-index.ts";
+import { selectStickyTurn, type IndexedTurn } from "../src/shared/turn-viewport.ts";
 import { loadPackageThemes } from "./harness/index.ts";
 
 function makeIndexedTurn(
@@ -42,6 +42,7 @@ function makeIndexedTurn(
 		title: `Turn ${ordinal}`,
 		prompt: `Turn ${ordinal}`,
 		reconstructedPrompt: `Turn ${ordinal}`,
+		userBodyText: `Turn ${ordinal}`,
 		skills: [],
 		previewText: `Turn ${ordinal}`,
 		formattedTime: `10:0${ordinal}`,

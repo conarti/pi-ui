@@ -12,7 +12,7 @@ import {
 	type FramedHoverPopupSpec,
 } from "../../shared/hover-popup.ts";
 import { t } from "../../shared/i18n.ts";
-import type { ParsedSkillInvocation } from "../../shared/turn-index.ts";
+import type { ParsedSkillInvocation } from "../../shared/turn-skill-format.ts";
 import { loadSkillDocumentBody } from "./skill-document-loader.ts";
 
 function buildSkillContentRows(

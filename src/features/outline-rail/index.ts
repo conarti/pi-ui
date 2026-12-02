@@ -7,7 +7,7 @@ import { createHoverPopupController } from "../../shared/hover-popup.ts";
 import { t } from "../../shared/i18n.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { loadPiUiUserConfig, updatePiUiUserConfig } from "../../shared/pi-ui-config.ts";
-import type { IndexedTurn, TranscriptTurnIndex } from "../../shared/turn-index.ts";
+import type { IndexedTurn, TurnViewport } from "../../shared/turn-viewport.ts";
 import {
 	OutlinePreviewPopup,
 	OutlineRailComponent,
@@ -29,7 +29,7 @@ export function getOutlineSettings(): OutlineSettings {
 export function createOutlineRailSlot(
 	_ctx: ExtensionContext,
 	shell: FullscreenShellContext,
-	turnIndex: TranscriptTurnIndex,
+	turnIndex: TurnViewport,
 ): OutlineRailComponent & { dispose(): void } {
 	const settings = getOutlineSettings();
 	const popup = new OutlinePreviewPopup(shell.theme);

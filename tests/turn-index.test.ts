@@ -9,7 +9,8 @@ import type { OutlineRailComponent } from "../src/features/outline-rail/rail-vie
 import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
-import { TranscriptTurnIndex } from "../src/shared/turn-index.ts";
+import { createTurnSession } from "../src/shared/turn-session.ts";
+import { createTurnViewport } from "../src/shared/turn-viewport.ts";
 import { reconstructTurnPromptText } from "../src/features/prompt-chips/index.ts";
 import {
 	createInteractiveHarness,
@@ -623,25 +624,27 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 			await harness.waitForIdle();
 
 			const rt = getActiveHostRuntime()!;
-			const preHydrationIndex = new TranscriptTurnIndex({
-				shell: {
-					tui: rt.tui,
-					scroll: rt.scroll!,
-					theme: () => rt.theme(),
-					keybindings: rt.keybindings!,
-					requestRender: () => rt.requestRender(),
-				},
+			const preHydrationSession = createTurnSession({
 				getBranch: () => [],
+				getChatRoot: () => rt.chatContainer,
 				reconstructPrompt: reconstructTurnPromptText,
 				cwd: tmpCwd,
 			});
+			const preHydrationViewport = createTurnViewport({
+				session: preHydrationSession,
+				scroll: rt.scroll!,
+				getViewportWidth: () => rt.tui.terminal?.columns ?? 110,
+				requestRender: () => rt.requestRender(),
+			});
 
-			const mountedTurns = preHydrationIndex.getTurns(110);
+			const mountedTurns = preHydrationViewport.getTurns(110);
 			expect(mountedTurns).toHaveLength(1);
 			expect(mountedTurns[0]!.skills.map((s) => s.name)).toEqual(["mounted-skill"]);
+			expect(mountedTurns[0]!.userBodyText).toBe("inspect mounted turn");
 			expect(mountedTurns[0]!.reconstructedPrompt).toBe("/mounted-skill · inspect mounted turn");
 			expect(mountedTurns[0]!.previewText).toBe("/mounted-skill · inspect mounted turn");
 			expect(mountedTurns[0]!.title).toBe("/mounted-skill · inspect mounted turn");
+			preHydrationSession.dispose();
 		} finally {
 			rmSync(tmpCwd, { recursive: true, force: true });
 		}

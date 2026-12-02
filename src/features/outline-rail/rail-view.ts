@@ -19,7 +19,8 @@ import {
 } from "../../shared/hover-popup.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
-import { sanitizeTurnText, type IndexedTurn, type TranscriptTurnIndex } from "../../shared/turn-index.ts";
+import { sanitizeTurnText } from "../../shared/turn-skill-format.ts";
+import type { IndexedTurn, TurnViewport } from "../../shared/turn-viewport.ts";
 
 export const RAIL_WIDTH = 2;
 export const MIN_TERMINAL_WIDTH_FOR_RAIL = 24;
@@ -213,7 +214,7 @@ export class OutlineRailComponent implements Component {
 		private readonly tui: TUI,
 		private readonly scroll: ScrollView,
 		private readonly getTheme: () => Theme,
-		private readonly turnIndex: TranscriptTurnIndex,
+		private readonly turnIndex: TurnViewport,
 		private readonly isEnabled: () => boolean,
 		private readonly onHoverChange: (
 			hit: RailHit | undefined,

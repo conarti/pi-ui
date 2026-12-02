@@ -6,7 +6,7 @@ import {
 	selectStickyTurn,
 	type IndexedTurn,
 	type StickyDisplayMode,
-} from "../../shared/turn-index.ts";
+} from "../../shared/turn-viewport.ts";
 import type { PromptPillHitTarget } from "../transcript/index.ts";
 
 export const STICKY_COLLAPSED_MAX_CONTENT_LINES = 3;

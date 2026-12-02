@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import type { ParsedSkillInvocation } from "../../shared/turn-index.ts";
+import type { ParsedSkillInvocation } from "../../shared/turn-skill-format.ts";
 
 interface CachedSkillDocument {
 	readonly mtimeMs: number;

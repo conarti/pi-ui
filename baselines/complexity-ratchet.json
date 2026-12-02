@@ -228,9 +228,6 @@
 	"src/features/transcript/thinking-core.ts": {
 		"maxCyrillicComments": 3
 	},
-	"src/features/transcript/user-prompt.ts": {
-		"maxCyrillicComments": 2
-	},
 	"src/index.ts": {
 		"maxLinesPerFunction": 143,
 		"maxCyrillicComments": 9
@@ -324,13 +321,6 @@
 		"maxLongLines": 1
 	},
 	"src/shared/theme-contrast.ts": {
-		"maxCyrillicComments": 2
-	},
-	"src/shared/turn-index.ts": {
-		"allowLegacyExplicitAny": true,
-		"complexity": 26,
-		"maxLinesPerFunction": 126,
-		"maxDoubleCasts": 5,
 		"maxCyrillicComments": 2
 	},
 	"src/shared/viewport-anchor.ts": {

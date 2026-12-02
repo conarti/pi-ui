@@ -14,7 +14,7 @@ import {
 	renderStyledSkillChip,
 	sanitizeTurnText,
 	type ParsedSkillInvocation,
-} from "../../shared/turn-index.ts";
+} from "../../shared/turn-skill-format.ts";
 import { getPromptPillFormatter, type PromptPillDescriptor } from "../prompt-chips/index.ts";
 import { toggleSkillPreviewPopup } from "./skill-popup.ts";
 
@@ -45,7 +45,7 @@ export interface RenderUserPromptCardOptions {
 	readonly messageId?: string;
 	readonly timestamp?: number | string;
 	readonly skills?: readonly ParsedSkillInvocation[];
-	readonly reconstructedPrompt?: string;
+	readonly userBodyText?: string;
 }
 
 export interface RenderedUserPromptCard {
@@ -263,23 +263,16 @@ function resolveCardSkillsAndBody(
 					: cleanRaw;
 			return { skills: options.skills, userText };
 		}
-		const canonical =
-			options.reconstructedPrompt !== undefined
-				? sanitizeTurnText(options.reconstructedPrompt).replace(/\t/g, "  ").trim()
+		if (options.userBodyText !== undefined) {
+			return {
+				skills: options.skills,
+				userText: sanitizeTurnText(options.userBodyText).replace(/\t/g, "  ").trim(),
+			};
+		}
+		const fallbackText =
+			options.skills.length > 0 && cleanRaw.includes("<skill")
+				? extractSkillInvocations(cleanRaw).userText
 				: cleanRaw;
-		if (options.skills.length === 0) {
-			return { skills: options.skills, userText: canonical };
-		}
-		const shortPrefix = options.skills.map((s) => `/${s.name}`).join(" ");
-		if (canonical === shortPrefix) {
-			return { skills: options.skills, userText: "" };
-		}
-		if (canonical.startsWith(`${shortPrefix} · `)) {
-			return { skills: options.skills, userText: canonical.slice(shortPrefix.length + 3) };
-		}
-		const fallbackText = canonical.includes("<skill")
-			? extractSkillInvocations(canonical).userText
-			: canonical;
 		return { skills: options.skills, userText: fallbackText };
 	}
 	const cwd = getActiveHostRuntime()?.ctx?.cwd ?? process.cwd();

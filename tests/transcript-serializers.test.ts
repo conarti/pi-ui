@@ -12,13 +12,13 @@ import {
 	stripBlockquoteMarkers,
 	type MarkdownTableToken,
 } from "../src/shared/markdown-serializers.ts";
+import { projectBranchTurns } from "../src/shared/turn-session.ts";
 import {
 	extractSkillInvocations,
 	formatTranscriptTimestamp,
 	formatTurnTime,
-	projectBranchTurns,
 	shortenSkillPath,
-} from "../src/shared/turn-index.ts";
+} from "../src/shared/turn-skill-format.ts";
 import {
 	classifyBlockActionMeta,
 	resolveMarkdownMouseOutcome,
@@ -135,16 +135,17 @@ describe("projectBranchTurns (canonical Turn projection)", () => {
 			now,
 			reconstructPrompt: (raw, opts) => {
 				reconstructCalls.push({ raw, id: opts?.messageId, cwd: opts?.cwd });
-				return "/tdd · [📋 Pasted #1 · 5 lines]";
+				return "[📋 Pasted #1 · 5 lines]";
 			},
 		});
 
 		expect(turns).toHaveLength(1);
 		expect(reconstructCalls).toHaveLength(1);
-		expect(reconstructCalls[0]).toMatchObject({ id: "u1", cwd: "/repo" });
+		expect(reconstructCalls[0]).toMatchObject({ raw: "Expanded paste body", id: "u1", cwd: "/repo" });
 		expect(turns[0]).toMatchObject({
 			id: "u1",
 			ordinal: 1,
+			userBodyText: "[📋 Pasted #1 · 5 lines]",
 			reconstructedPrompt: "/tdd · [📋 Pasted #1 · 5 lines]",
 			previewText: "/tdd · [📋 Pasted #1 · 5 lines]",
 			title: "/tdd · [📋 Pasted #1 · 5 lines]",
