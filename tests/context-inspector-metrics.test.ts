@@ -934,4 +934,192 @@ export default function (pi) {
 		expect(statsText).toMatch(/gemini-4-neon \(high\)\s+2\b/u);
 		await harness.pressKey("\x1b");
 	});
+
+	it("restores both intermediate streamed toolUse rows and final metrics live via /metrics on when a session starts with responseMetrics = false, without blank spacers while off", async () => {
+		const projDir = allocateTempDir("pi-ui-metrics-live-on-");
+		const agentDir = allocateTempDir("pi-ui-metrics-live-on-agent-");
+		writeFileSync(join(projDir, "a.txt"), "alpha\n", "utf8");
+		writeFileSync(join(projDir, "b.txt"), "beta\n", "utf8");
+		writeFileSync(
+			join(agentDir, "pi-ui.json"),
+			`${JSON.stringify({ toolDensity: "diff-focus", responseMetrics: false, timestamps: "off" })}\n`,
+			"utf8",
+		);
+
+		const t0 = new Date(2026, 11, 2, 6, 20, 0).getTime();
+		const entries: unknown[] = [
+			makeUserEntry("u-live-on", null, "Inspect files", t0),
+			{
+				type: "message",
+				id: "a-buf-off",
+				parentId: "u-live-on",
+				timestamp: new Date(t0 + 2_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-neon",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "tc-off-1", name: "read", arguments: { path: "a.txt" } }],
+					usage: { input: 1_000, cacheRead: 4_000, cacheWrite: 0, output: 120, reasoning: 30, totalTokens: 5_120 },
+					timestamp: t0 + 50,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-buf-off",
+				parentId: "a-buf-off",
+				timestamp: new Date(t0 + 2_010).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-off-1",
+					toolName: "read",
+					content: [{ type: "text", text: "alpha\n" }],
+					isError: false,
+					timestamp: t0 + 2_010,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-buf-off",
+				parentId: "tr-buf-off",
+				timestamp: new Date(t0 + 2_020).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 50,
+					firstContentAt: t0 + 2_000,
+					lastContentAt: t0 + 2_000,
+					completedAt: t0 + 2_000,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 1,
+					outputTokens: 120,
+					reasoningTokens: 30,
+					model: "gemini-4-neon",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "message",
+				id: "a-stream-off",
+				parentId: "m-buf-off",
+				timestamp: new Date(t0 + 6_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-neon",
+					stopReason: "toolUse",
+					content: [
+						{ type: "thinking", thinking: "Checking b.txt next." },
+						{ type: "toolCall", id: "tc-off-2", name: "read", arguments: { path: "b.txt" } },
+					],
+					usage: { input: 1_000, cacheRead: 5_000, cacheWrite: 0, output: 400, reasoning: 200, totalTokens: 6_400 },
+					timestamp: t0 + 2_100,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-stream-off",
+				parentId: "a-stream-off",
+				timestamp: new Date(t0 + 6_010).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-off-2",
+					toolName: "read",
+					content: [{ type: "text", text: "beta\n" }],
+					isError: false,
+					timestamp: t0 + 6_010,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-stream-off",
+				parentId: "tr-stream-off",
+				timestamp: new Date(t0 + 6_020).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 2_100,
+					firstContentAt: t0 + 3_000,
+					lastContentAt: t0 + 6_000,
+					completedAt: t0 + 6_000,
+					streamedThinkingChars: 240,
+					streamDeltaCount: 70,
+					outputTokens: 400,
+					reasoningTokens: 200,
+					model: "gemini-4-neon",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "message",
+				id: "a-final-off",
+				parentId: "m-stream-off",
+				timestamp: new Date(t0 + 10_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-neon",
+					stopReason: "stop",
+					content: [{ type: "text", text: "Both files checked." }],
+					usage: { input: 1_000, cacheRead: 6_000, cacheWrite: 0, output: 200, reasoning: 0, totalTokens: 7_200 },
+					timestamp: t0 + 6_100,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-final-off",
+				parentId: "a-final-off",
+				timestamp: new Date(t0 + 10_010).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 6_100,
+					firstContentAt: t0 + 8_000,
+					firstTextAt: t0 + 8_000,
+					lastContentAt: t0 + 10_000,
+					completedAt: t0 + 10_000,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 90,
+					timeSinceUserMs: 10_000,
+					outputTokens: 200,
+					reasoningTokens: 0,
+					model: "gemini-4-neon",
+					thinkingLevel: "high",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			agentDir,
+			width: 104,
+			height: 30,
+			initialEntries: entries as never,
+		});
+
+		const offScreen = harness.screen();
+		expect(offScreen.text()).not.toContain("tok/s");
+		expect(offScreen.text()).not.toContain("Worked for");
+		const readHitOff = offScreen.findText("2 files")!;
+		const finalHitOff = offScreen.findText("Both files checked.")!;
+		expect(readHitOff).toBeDefined();
+		expect(finalHitOff).toBeDefined();
+		/* Пока responseMetrics = false, скрытая промежуточная строка не оставляет лишнего пустого spacer */
+		expect(finalHitOff.row - readHitOff.row).toBe(2);
+
+		await harness.submitInput("/metrics on");
+		const onScreen = harness.screen();
+		expect(onScreen.text()).not.toContain("ttft 2s");
+		expect(onScreen.text()).toContain("ttft 0.9s · 133.3 tok/s");
+		expect(onScreen.text()).toContain("Worked for 10s · ttft 1.9s · 100 tok/s");
+
+		await harness.submitInput("/metrics off");
+		const offAgain = harness.screen();
+		expect(offAgain.text()).not.toContain("tok/s");
+		expect(offAgain.text()).not.toContain("Worked for");
+		const readHitOffAgain = offAgain.findText("2 files")!;
+		const finalHitOffAgain = offAgain.findText("Both files checked.")!;
+		expect(finalHitOffAgain.row - readHitOffAgain.row).toBe(2);
+	});
 });

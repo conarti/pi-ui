@@ -1,4 +1,4 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import { InteractiveMode, type Theme } from "@earendil-works/pi-coding-agent";
 import {
 	truncateToWidth,
 	visibleWidth,
@@ -12,7 +12,7 @@ import { markSelfMarginedComponent } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
-import { claimHover } from "../../shared/runtime-hooks.ts";
+import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
@@ -22,10 +22,64 @@ import {
 	formatMetricsRate,
 	isDisplayableToolStepMetrics,
 	isValidMs,
+	LEGACY_STAMP_ENTRY_TYPE,
+	METRICS_ENTRY_TYPE,
 	type ResponseMetricsData,
 } from "./telemetry.ts";
 
 const EMPTY_LINES: string[] = [];
+
+/**
+ * Скрывает ведущий `Spacer(1)` у `CustomEntryComponent`, когда вложенная строка
+ * `ResponseMetricsRowComponent` возвращает пустой массив (например при `responseMetrics: false`),
+ * сохраняя узел в `chatContainer` для мгновенного восстановления через `/metrics on`.
+ */
+export function installEmptyMetricsCustomEntryCollapse(): void {
+	const modeProto = (InteractiveMode as { prototype?: object } | undefined)?.prototype;
+	if (!modeProto) return;
+
+	hookMethod(
+		modeProto,
+		"addCustomEntryToChat",
+		"contextInspector.attachEmptyMetricsCollapse",
+		(self, args, original) => {
+			const result = original.apply(self, args);
+			const entry = args[0] as { readonly customType?: unknown } | undefined;
+			if (entry?.customType !== METRICS_ENTRY_TYPE && entry?.customType !== LEGACY_STAMP_ENTRY_TYPE) {
+				return result;
+			}
+			const chatContainer = (self as { readonly chatContainer?: { readonly children?: readonly unknown[] } })
+				.chatContainer;
+			const children = chatContainer?.children;
+			if (!Array.isArray(children)) return result;
+			for (let i = children.length - 1; i >= 0; i -= 1) {
+				const child = children[i];
+				if (!child || typeof child !== "object") continue;
+				if ((child as { readonly entry?: unknown }).entry !== entry) continue;
+				const proto = Object.getPrototypeOf(child) as object | null;
+				if (proto) {
+					hookMethod(
+						proto,
+						"render",
+						"contextInspector.collapseEmptyMetricsRow",
+						(comp, renderArgs, origRender) => {
+							const inner = (comp as { readonly customComponent?: unknown }).customComponent;
+							if (inner instanceof ResponseMetricsRowComponent) {
+								const width = typeof renderArgs[0] === "number" ? renderArgs[0] : 0;
+								if (inner.render(width).length === 0) {
+									return EMPTY_LINES;
+								}
+							}
+							return origRender.apply(comp, renderArgs);
+						},
+					);
+				}
+				break;
+			}
+			return result;
+		},
+	);
+}
 
 export class ResponseMetricsRowComponent implements Component {
 	private hovered = false;

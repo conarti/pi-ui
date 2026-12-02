@@ -30,7 +30,10 @@ import { createModalCard, openModalCard, type ModalActionPill } from "../../shar
 import { loadPiUiUserConfig, updatePiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover, copyToClipboard } from "../../shared/runtime-hooks.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { ResponseMetricsRowComponent } from "./metrics-row.ts";
+import {
+	installEmptyMetricsCustomEntryCollapse,
+	ResponseMetricsRowComponent,
+} from "./metrics-row.ts";
 import {
 	installLegacyMetricsAndWorkingSuperseder,
 	markOwnedEntryRenderer,
@@ -40,7 +43,6 @@ import {
 	buildSessionUsageMarkdownTable,
 	elapsedSinceLastUser,
 	extractAssistantUsage,
-	formatCompletionTimestamp,
 	formatIntegerCount,
 	formatMetricsDuration,
 	formatMetricsRate,
@@ -732,6 +734,7 @@ export async function showContextInspector(
 
 export function registerContextInspectorFeature(pi: ExtensionAPI): void {
 	installLegacyMetricsAndWorkingSuperseder();
+	installEmptyMetricsCustomEntryCollapse();
 
 	let activeCtx: ExtensionContext | undefined;
 	let tuiActive = false;
@@ -754,12 +757,7 @@ export function registerContextInspectorFeature(pi: ExtensionAPI): void {
 			data: ResponseMetricsData,
 			theme: Theme,
 		): ResponseMetricsRowComponent | undefined => {
-			const cfg = loadPiUiUserConfig();
-			if (data.stopReason === "toolUse") {
-				if (!cfg.responseMetrics || !isDisplayableToolStepMetrics(data)) {
-					return undefined;
-				}
-			} else if (!cfg.responseMetrics && !formatCompletionTimestamp(data.completedAt, cfg.timestamps)) {
+			if (data.stopReason === "toolUse" && !isDisplayableToolStepMetrics(data)) {
 				return undefined;
 			}
 			const existing = metricsRowCache.get(entry);

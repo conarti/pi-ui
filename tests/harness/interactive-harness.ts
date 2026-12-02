@@ -572,6 +572,80 @@ export interface InteractiveHarness {
 	flush(): Promise<void>;
 }
 
+interface HarnessEnvLease {
+	readonly id: symbol;
+	readonly agentDir: string;
+	readonly trueColorValue: string | undefined;
+}
+
+const activeHarnessEnvStack: HarnessEnvLease[] = [];
+let baselineAgentDirEnv: string | undefined;
+let baselineOfflineEnv: string | undefined;
+let baselineTrueColorEnv: string | undefined;
+
+function restoreEnvVar(key: string, value: string | undefined): void {
+	if (value === undefined) {
+		delete process.env[key];
+	} else {
+		process.env[key] = value;
+	}
+}
+
+function acquireHarnessEnvLease(agentDir: string, trueColor: boolean | undefined): () => void {
+	if (activeHarnessEnvStack.length === 0) {
+		baselineAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
+		baselineOfflineEnv = process.env.PI_OFFLINE;
+		baselineTrueColorEnv = process.env.PI_TRUE_COLOR;
+	}
+	const trueColorValue = trueColor === undefined ? undefined : trueColor ? "1" : "0";
+	const lease: HarnessEnvLease = { id: Symbol("harness-env"), agentDir, trueColorValue };
+	activeHarnessEnvStack.push(lease);
+
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	process.env.PI_OFFLINE = "1";
+	if (trueColorValue !== undefined) {
+		process.env.PI_TRUE_COLOR = trueColorValue;
+		setCapabilityOverrides({ trueColor });
+		resetCapabilitiesCache();
+	}
+
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		const idx = activeHarnessEnvStack.indexOf(lease);
+		if (idx !== -1) {
+			activeHarnessEnvStack.splice(idx, 1);
+		}
+		const currentTop = activeHarnessEnvStack[activeHarnessEnvStack.length - 1];
+		if (currentTop) {
+			/* Передаём владение новому верхнему harness только если env всё ещё указывает на наш agentDir */
+			if (process.env.PI_CODING_AGENT_DIR === agentDir) {
+				process.env.PI_CODING_AGENT_DIR = currentTop.agentDir;
+			}
+			if (trueColorValue !== undefined && process.env.PI_TRUE_COLOR === trueColorValue) {
+				restoreEnvVar("PI_TRUE_COLOR", currentTop.trueColorValue ?? baselineTrueColorEnv);
+				setCapabilityOverrides(
+					currentTop.trueColorValue === undefined
+						? {}
+						: { trueColor: currentTop.trueColorValue === "1" },
+				);
+				resetCapabilitiesCache();
+			}
+			return;
+		}
+		if (process.env.PI_CODING_AGENT_DIR === agentDir) {
+			restoreEnvVar("PI_CODING_AGENT_DIR", baselineAgentDirEnv);
+		}
+		restoreEnvVar("PI_OFFLINE", baselineOfflineEnv);
+		if (trueColorValue !== undefined) {
+			restoreEnvVar("PI_TRUE_COLOR", baselineTrueColorEnv);
+			setCapabilityOverrides({});
+			resetCapabilitiesCache();
+		}
+	};
+}
+
 /**
  * Поднимает реальный `InteractiveMode` хоста Pi поверх четырёх граничных портов (ADR-0006):
  * виртуального `Terminal`, детерминированного `fauxProvider`, изолированных `cwd`/`agentDir` и буфера обмена.
@@ -587,16 +661,7 @@ export async function createInteractiveHarness(
 	mkdirSync(agentDir, { recursive: true });
 	seedManagedToolBinaries(agentDir);
 
-	const prevAgentDirEnv = process.env.PI_CODING_AGENT_DIR;
-	const prevOfflineEnv = process.env.PI_OFFLINE;
-	const prevTrueColorEnv = process.env.PI_TRUE_COLOR;
-	process.env.PI_CODING_AGENT_DIR = agentDir;
-	process.env.PI_OFFLINE = "1";
-	if (options?.trueColor !== undefined) {
-		process.env.PI_TRUE_COLOR = options.trueColor ? "1" : "0";
-		setCapabilityOverrides({ trueColor: options.trueColor });
-		resetCapabilitiesCache();
-	}
+	const releaseEnvLease = acquireHarnessEnvLease(agentDir, options?.trueColor);
 
 	const resolvedThemeName =
 		options?.theme === "light"
@@ -1403,28 +1468,10 @@ export async function createInteractiveHarness(
 			await runtimeHost.dispose();
 
 			unregisterApiProviders(compatSourceId);
-			setHostClipboardProvider(undefined);
-			setHostExternalOpener(undefined);
-			if (options?.trueColor !== undefined) {
-				if (prevTrueColorEnv === undefined) {
-					delete process.env.PI_TRUE_COLOR;
-				} else {
-					process.env.PI_TRUE_COLOR = prevTrueColorEnv;
-				}
-				setCapabilityOverrides({});
-				resetCapabilitiesCache();
-			}
-
-			if (prevAgentDirEnv === undefined) {
-				delete process.env.PI_CODING_AGENT_DIR;
-			} else {
-				process.env.PI_CODING_AGENT_DIR = prevAgentDirEnv;
-			}
-
-			if (prevOfflineEnv === undefined) {
-				delete process.env.PI_OFFLINE;
-			} else {
-				process.env.PI_OFFLINE = prevOfflineEnv;
+			releaseEnvLease();
+			if (activeHarnessEnvStack.length === 0) {
+				setHostClipboardProvider(undefined);
+				setHostExternalOpener(undefined);
 			}
 
 			if (ownsCwd) {

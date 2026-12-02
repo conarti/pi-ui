@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join, resolve, sep } from "node:path";
 import {
 	sliceByColumn,
 	stripTerminalSequences,
@@ -157,7 +159,31 @@ function assertTranscriptViewportMargins(params: {
 }
 
 /**
+ * Гарантирует, что на каждом кадре `InteractiveHarness` переменная `PI_CODING_AGENT_DIR`
+ * остаётся заданной и не указывает в реальный `~/.pi/agent` разработчика (ADR-0009).
+ */
+export function assertIsolatedAgentDirInvariant(): void {
+	const currentAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
+	if (!currentAgentDir) {
+		throw new Error(
+			"[FrameInvariant] PI_CODING_AGENT_DIR must stay set during InteractiveHarness frames to prevent leaking config writes into ~/.pi/agent",
+		);
+	}
+	const userAgentDir = resolve(join(homedir(), ".pi", "agent"));
+	const resolvedCurrent = resolve(currentAgentDir);
+	if (
+		resolvedCurrent === userAgentDir ||
+		resolvedCurrent.startsWith(`${userAgentDir}${sep}`)
+	) {
+		throw new Error(
+			`[FrameInvariant] PI_CODING_AGENT_DIR points inside real user agent dir (${userAgentDir}): ${resolvedCurrent}`,
+		);
+	}
+}
+
+/**
  * Проверяет глобальные структурные инварианты каждого отрендеренного кадра TUI (ADR-0009):
+ * 0) изоляцию `PI_CODING_AGENT_DIR` от реального `~/.pi/agent`;
  * 1) размер кадра, отсутствие горизонтального переполнения и скрытый нативный скроллбар;
  * 2) 3-строчную закреплённую шапку (`y = 0..2`: пустые отступы `0` и `2`, контент и внешние поля на `1`);
  * 3) внешние поля карточек транскрипта и `Sticky Prompt` (`x = 2 .. width - 3`, в правом поле только `Outline Rail`);
@@ -165,6 +191,7 @@ function assertTranscriptViewportMargins(params: {
  * 5) границы и неперекрытие `Sticky Prompt`, сплошной RGB-фон оверлеев и отсутствие фокуса на закрытом оверлее.
  */
 export function assertFrameInvariants(ctx: FrameInvariantContext): void {
+	assertIsolatedAgentDirInvariant();
 	const { tui, columns, rows, loadDefaultExtension, trueColor, closedOverlayComponents } = ctx;
 	const rawRenderer = unwrapHostTui(tui) as unknown as InspectableAltRenderer;
 
