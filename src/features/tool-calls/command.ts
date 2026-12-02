@@ -1,35 +1,47 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { resolveConfigWritePath, writeConfigJsonAtomically } from "../../shared/atomic-config-file.ts";
-import {
-	CONFIG_DIR_NAME,
-	getAgentDir,
-	type ExtensionAPI,
-	type ExtensionCommandContext,
-	type ExtensionContext,
+import type {
+	ExtensionAPI,
+	ExtensionCommandContext,
+	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import {
-	TOOL_DENSITIES,
-	type CompactToolsConfig,
-	type DisplayStyle,
-	type ToolDensity,
-} from "./types.ts";
+import { t } from "../../shared/i18n.ts";
 import {
 	getPiUiConfigPath,
 	TOOL_DENSITY_PRESETS,
 	updatePiUiUserConfig,
 	type ToolDensityPreset,
 } from "../../shared/pi-ui-config.ts";
-import { t } from "../../shared/i18n.ts";
-import { loadConfig } from "./config.ts";
+import {
+	configFileExists,
+	configPath,
+	fileDefinesStyleOrDensity,
+	isToolDensityValue,
+	loadConfig,
+	notifyLiveToolDensityChange,
+	saveStyle,
+	setLiveToolDensityListener,
+	setSessionStyleOverride,
+	type ConfigScope,
+} from "./config.ts";
+import {
+	TOOL_DENSITIES,
+	type CompactToolsConfig,
+	type DisplayStyle,
+	type ToolDensity,
+} from "./types.ts";
 
-type Scope = "global" | "project";
-const SCOPES: readonly Scope[] = ["global", "project"];
+export {
+	configPath,
+	notifyLiveToolDensityChange,
+	saveStyle,
+	setLiveToolDensityListener,
+	setSessionStyleOverride,
+};
 
+const SCOPES: readonly ConfigScope[] = ["global", "project"];
 const DENSITY_HELP = t("density.help");
 const COMPACT_HELP = t("density.compatHelp");
 
-const DENSITY_CHOICES: Record<ToolDensity, string> = {
+const DENSITY_CHOICES: Readonly<Record<ToolDensity, string>> = {
 	balanced: t("density.choice.balanced"),
 	compact: t("density.choice.compact"),
 	grouped: t("density.choice.grouped"),
@@ -38,7 +50,7 @@ const DENSITY_CHOICES: Record<ToolDensity, string> = {
 };
 
 type SelectableStyle = ToolDensity | "off";
-const STYLE_CHOICES: Record<SelectableStyle, string> = {
+const STYLE_CHOICES: Readonly<Record<SelectableStyle, string>> = {
 	balanced: DENSITY_CHOICES.balanced,
 	compact: DENSITY_CHOICES.compact,
 	grouped: DENSITY_CHOICES.grouped,
@@ -47,100 +59,8 @@ const STYLE_CHOICES: Record<SelectableStyle, string> = {
 	off: t("density.choice.off"),
 };
 
-function isToolDensityValue(value: DisplayStyle): value is ToolDensity {
-	return (TOOL_DENSITIES as readonly string[]).includes(value);
-}
-
-export interface SessionStyleOverride {
-	style: DisplayStyle;
-	density?: ToolDensity;
-}
-
-const SESSION_OVERRIDE_KEY = Symbol.for("conarti.pi-ui.tool-style-override.v1");
-const LIVE_DENSITY_LISTENER_KEY = Symbol.for("conarti.pi-ui.live-density-listener.v1");
-
-type LiveDensityListener = (preset: ToolDensity) => void;
-
-export function setLiveToolDensityListener(listener: LiveDensityListener | undefined): void {
-	(globalThis as Record<symbol, LiveDensityListener | undefined>)[LIVE_DENSITY_LISTENER_KEY] = listener;
-}
-
-/**
- * Применяет пресет `Tool Density` на лету (например, при переключении из Command Palette)
- * поверх активного `ToolRuntime` без перезагрузки сессии.
- */
-export function notifyLiveToolDensityChange(preset: ToolDensity): void {
-	const listener = (globalThis as Record<symbol, LiveDensityListener | undefined>)[LIVE_DENSITY_LISTENER_KEY];
-	listener?.(preset);
-}
-
-export function getSessionStyleOverride(): SessionStyleOverride | undefined {
-	return (globalThis as Record<symbol, SessionStyleOverride | undefined>)[SESSION_OVERRIDE_KEY];
-}
-
-export function setSessionStyleOverride(override: SessionStyleOverride | undefined): void {
-	(globalThis as Record<symbol, SessionStyleOverride | undefined>)[SESSION_OVERRIDE_KEY] = override;
-}
-
-export function loadEffectiveConfig(cwd?: string, projectTrusted = false): CompactToolsConfig {
-	const base = loadConfig(cwd, projectTrusted);
-	const override = getSessionStyleOverride();
-	if (!override) return base;
-	if (isToolDensityValue(override.style)) {
-		return { ...base, style: "density", density: override.style };
-	}
-	return {
-		...base,
-		style: override.style,
-		...(override.density ? { density: override.density } : {}),
-	};
-}
-
-export function configPath(cwd: string, scope: Scope): string {
-	return scope === "global"
-		? join(getAgentDir(), "compact-tools.json")
-		: join(cwd, CONFIG_DIR_NAME, "compact-tools.json");
-}
-
-function fileDefinesStyleOrDensity(path: string): boolean {
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-		return (
-			!!parsed &&
-			typeof parsed === "object" &&
-			!Array.isArray(parsed) &&
-			("style" in parsed || "density" in parsed)
-		);
-	} catch {
-		return false;
-	}
-}
-
-export function saveStyle(path: string, style: DisplayStyle): void {
-	path = resolveConfigWritePath(path);
-	let data: Record<string, unknown> = {};
-	let mode = 0o600;
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-			throw new Error("expected a JSON object");
-		}
-		data = parsed as Record<string, unknown>;
-		mode = statSync(path).mode & 0o777;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-	}
-	const payload: Record<string, unknown> = isToolDensityValue(style)
-		? { ...data, style, density: style }
-		: style === "density"
-			? { ...data, style: "density", density: "balanced" }
-			: { ...data, style };
-	writeConfigJsonAtomically(path, payload, mode);
-}
-
 function projectSetsStyle(cwd: string, trusted: boolean): boolean {
-	if (!trusted) return false;
-	return fileDefinesStyleOrDensity(configPath(cwd, "project"));
+	return trusted && fileDefinesStyleOrDensity(configPath(cwd, "project"));
 }
 
 function globalSetsStyle(cwd: string): boolean {
@@ -148,7 +68,7 @@ function globalSetsStyle(cwd: string): boolean {
 }
 
 function describePath(path: string): string {
-	return t(existsSync(path) ? "density.fileExists" : "density.fileMissing", { path });
+	return t(configFileExists(path) ? "density.fileExists" : "density.fileMissing", { path });
 }
 
 function errorMessage(error: unknown): string {
@@ -158,8 +78,16 @@ function errorMessage(error: unknown): string {
 function formatStatus(config: CompactToolsConfig, ctx: ExtensionContext): string {
 	const activePreset = config.style === "density" ? config.density : config.style;
 	return [
-		t("density.status.main", { density: config.density, active: activePreset, mode: config.mode, lines: config.previewLines }),
-		t("density.status.thinking", { thinking: String(config.thinking), working: String(config.working) }),
+		t("density.status.main", {
+			density: config.density,
+			active: activePreset,
+			mode: config.mode,
+			lines: config.previewLines,
+		}),
+		t("density.status.thinking", {
+			thinking: String(config.thinking),
+			working: String(config.working),
+		}),
 		t("density.status.global", { path: describePath(getPiUiConfigPath()) }),
 		t(ctx.isProjectTrusted() ? "density.status.projectTrusted" : "density.status.projectUntrusted", {
 			path: describePath(configPath(ctx.cwd, "project")),
@@ -170,79 +98,75 @@ function formatStatus(config: CompactToolsConfig, ctx: ExtensionContext): string
 
 export type ApplyStyle = (cwd: string, trusted: boolean, ctx: ExtensionContext) => boolean;
 
-function applySelection(
+interface SelectionRequest {
+	readonly selection: DisplayStyle;
+	readonly explicitScope?: ConfigScope;
+	readonly ctx: ExtensionCommandContext;
+	readonly applyStyle?: ApplyStyle;
+	readonly commandName: "density" | "compact-tools";
+}
+
+function persistScopedSelection(
 	selection: DisplayStyle,
-	explicitScope: Scope | undefined,
+	targetScope: ConfigScope,
 	ctx: ExtensionCommandContext,
-	applyStyle: ApplyStyle | undefined,
-	commandName: "density" | "compact-tools",
+): { ok: boolean; path: string } {
+	const unified = targetScope === "global" && isToolDensityValue(selection);
+	const path = unified ? getPiUiConfigPath() : configPath(ctx.cwd, targetScope);
+	try {
+		if (unified) updatePiUiUserConfig({ toolDensity: selection });
+		else saveStyle(path, selection);
+		return { ok: true, path };
+	} catch (error) {
+		ctx.ui.notify(t("density.saveFailed", { path, error: errorMessage(error) }), "error");
+		return { ok: false, path };
+	}
+}
+
+function finalizeScopedSwitch(
+	req: SelectionRequest,
+	targetScope: ConfigScope,
+	trusted: boolean,
 ): Promise<void> | void {
-	const trusted = ctx.isProjectTrusted();
-	if (explicitScope === "project" && !trusted) {
-		ctx.ui.notify(t("density.projectUntrusted"), "warning");
+	const { selection, ctx, applyStyle, commandName } = req;
+	setSessionStyleOverride(undefined);
+	const effectiveConfig = loadConfig(ctx.cwd, trusted);
+	const effectiveLabel =
+		effectiveConfig.style === "density" ? effectiveConfig.density : effectiveConfig.style;
+	const requestedLabel = selection === "density" ? "balanced" : selection;
+	const where = t(targetScope === "project" ? "density.scope.project" : "density.scope.global");
+
+	if (targetScope === "global" && effectiveLabel !== requestedLabel) {
+		ctx.ui.notify(
+			t("density.savedOverridden", {
+				preset: requestedLabel,
+				effective: effectiveLabel,
+				command: commandName,
+			}),
+			"warning",
+		);
 		return;
 	}
-
-	const reloads = !applyStyle;
-	if (reloads && !ctx.isIdle()) {
-		ctx.ui.notify(t("density.busy"), "warning");
+	if (applyStyle && applyStyle(ctx.cwd, trusted, ctx)) {
+		ctx.ui.notify(t("density.switchedAndSaved", { preset: requestedLabel, where }), "info");
 		return;
 	}
-
-	const hasProjectFile = projectSetsStyle(ctx.cwd, trusted);
-	const hasGlobalFile = globalSetsStyle(ctx.cwd);
-	const targetScope: Scope | undefined =
-		explicitScope ?? (hasProjectFile ? "project" : hasGlobalFile ? "global" : undefined);
-
-	if (targetScope) {
-		const unified = targetScope === "global" && isToolDensityValue(selection);
-		const path = unified ? getPiUiConfigPath() : configPath(ctx.cwd, targetScope);
-		try {
-			if (unified) updatePiUiUserConfig({ toolDensity: selection });
-			else saveStyle(path, selection);
-		} catch (error) {
-			ctx.ui.notify(t("density.saveFailed", { path, error: errorMessage(error) }), "error");
-			return;
-		}
-		setSessionStyleOverride(undefined);
-		const effectiveConfig = loadConfig(ctx.cwd, trusted);
-		const effectiveLabel =
-			effectiveConfig.style === "density" ? effectiveConfig.density : effectiveConfig.style;
-		const requestedLabel = selection === "density" ? "balanced" : selection;
-		const where = t(targetScope === "project" ? "density.scope.project" : "density.scope.global");
-
-		if (targetScope === "global" && effectiveLabel !== requestedLabel) {
-			ctx.ui.notify(
-				t("density.savedOverridden", { preset: requestedLabel, effective: effectiveLabel, command: commandName }),
-				"warning",
-			);
-			return;
-		}
-		if (!reloads && applyStyle!(ctx.cwd, trusted, ctx)) {
-			ctx.ui.notify(t("density.switchedAndSaved", { preset: requestedLabel, where }), "info");
-			return;
-		}
-		if (!ctx.isIdle()) {
-			ctx.ui.notify(
-				t("density.savedPending", { preset: requestedLabel, where }),
-				"warning",
-			);
-			return;
-		}
-		if (typeof ctx.reload !== "function") {
-			ctx.ui.notify(t("density.savedReload", { preset: requestedLabel, where }), "info");
-			return;
-		}
-		const ui = ctx.ui;
-		return Promise.resolve(ctx.reload()).catch((error) => {
-			ui.notify(
-				t("density.reloadFailed", { error: errorMessage(error) }),
-				"error",
-			);
-		});
+	if (!ctx.isIdle()) {
+		ctx.ui.notify(t("density.savedPending", { preset: requestedLabel, where }), "warning");
+		return;
 	}
+	if (typeof ctx.reload !== "function") {
+		ctx.ui.notify(t("density.savedReload", { preset: requestedLabel, where }), "info");
+		return;
+	}
+	const ui = ctx.ui;
+	return Promise.resolve(ctx.reload()).catch((error) => {
+		ui.notify(t("density.reloadFailed", { error: errorMessage(error) }), "error");
+	});
+}
 
-	/* Без явного scope и без существующего файла настроек переключаем плотность на лету в сессии. */
+function applySessionOnlySelection(req: SelectionRequest, trusted: boolean): void {
+	const { selection, ctx, applyStyle, commandName } = req;
 	if (isToolDensityValue(selection)) {
 		if (commandName === "density") updatePiUiUserConfig({ toolDensity: selection });
 		setSessionStyleOverride({ style: "density", density: selection });
@@ -251,11 +175,94 @@ function applySelection(
 	} else {
 		setSessionStyleOverride({ style: selection });
 	}
-
 	const label = selection === "density" ? "balanced" : selection;
-	if (!reloads && applyStyle!(ctx.cwd, trusted, ctx)) {
+	if (applyStyle && applyStyle(ctx.cwd, trusted, ctx)) {
 		ctx.ui.notify(t("density.switched", { preset: label }), "info");
 	}
+}
+
+function applySelection(req: SelectionRequest): Promise<void> | void {
+	const { selection, explicitScope, ctx, applyStyle } = req;
+	const trusted = ctx.isProjectTrusted();
+	if (explicitScope === "project" && !trusted) {
+		ctx.ui.notify(t("density.projectUntrusted"), "warning");
+		return;
+	}
+	if (!applyStyle && !ctx.isIdle()) {
+		ctx.ui.notify(t("density.busy"), "warning");
+		return;
+	}
+
+	const targetScope: ConfigScope | undefined =
+		explicitScope ??
+		(projectSetsStyle(ctx.cwd, trusted)
+			? "project"
+			: globalSetsStyle(ctx.cwd)
+				? "global"
+				: undefined);
+
+	if (targetScope) {
+		if (!persistScopedSelection(selection, targetScope, ctx).ok) return;
+		return finalizeScopedSwitch(req, targetScope, trusted);
+	}
+	applySessionOnlySelection(req, trusted);
+}
+
+function buildCompletions(
+	prefix: string,
+	choices: readonly string[],
+): Array<{ value: string; label: string }> | null {
+	const typed = prefix.trimStart().toLowerCase();
+	const parts = typed.split(/\s+/);
+	const scoped = parts.length === 2 && choices.includes(parts[0]!);
+	const values = scoped
+		? SCOPES.map((scope) => `${parts[0]} ${scope}`)
+		: [...choices, "status", "help"];
+	const items = values
+		.filter((value) => value.startsWith(typed) && value !== typed.trimEnd())
+		.map((value) => ({ value, label: value }));
+	return items.length ? items : null;
+}
+
+async function promptScopeSelection(ctx: ExtensionCommandContext): Promise<ConfigScope | undefined> {
+	const projectDecides = projectSetsStyle(ctx.cwd, ctx.isProjectTrusted());
+	const project = t("density.scope.projectChoice");
+	const global = t(
+		projectDecides ? "density.scope.globalOverriddenChoice" : "density.scope.globalChoice",
+	);
+	const scopes = projectDecides ? [project, global] : ctx.isProjectTrusted() ? [global, project] : [global];
+	const selectedScope = await ctx.ui.select(t("density.selectScope"), scopes);
+	if (!selectedScope) return undefined;
+	return selectedScope === project ? "project" : "global";
+}
+
+interface MetaSubcommandCheck {
+	readonly parts: readonly string[];
+	readonly allowedChoices: readonly string[];
+	readonly helpText: string;
+	readonly getConfig: () => CompactToolsConfig;
+	readonly ctx: ExtensionCommandContext;
+}
+
+function handleCommandMetaOrInvalid(check: MetaSubcommandCheck): boolean {
+	const { parts, allowedChoices, helpText, getConfig, ctx } = check;
+	if (parts.length === 1 && parts[0] === "help") {
+		ctx.ui.notify(helpText, "info");
+		return true;
+	}
+	if (parts.length === 1 && parts[0] === "status") {
+		ctx.ui.notify(formatStatus(getConfig(), ctx), "info");
+		return true;
+	}
+	if (
+		parts.length > 2 ||
+		(parts.length > 0 && !allowedChoices.includes(parts[0]!)) ||
+		(parts[1] !== undefined && !SCOPES.includes(parts[1] as ConfigScope))
+	) {
+		ctx.ui.notify(helpText, "warning");
+		return true;
+	}
+	return false;
 }
 
 export function registerDensityCommand(
@@ -265,58 +272,65 @@ export function registerDensityCommand(
 ): void {
 	pi.registerCommand("density", {
 		description: t("density.command"),
-		getArgumentCompletions: (prefix) => {
-			const typed = prefix.trimStart().toLowerCase();
-			const parts = typed.split(/\s+/);
-			const scoped = parts.length === 2 && TOOL_DENSITY_PRESETS.some((preset) => preset === parts[0]);
-			const values = scoped
-				? SCOPES.map((scope) => `${parts[0]} ${scope}`)
-				: [...TOOL_DENSITY_PRESETS, "status", "help"];
-			const items = values
-				.filter((value) => value.startsWith(typed) && value !== typed.trimEnd())
-				.map((value) => ({ value, label: value }));
-			return items.length ? items : null;
-		},
+		getArgumentCompletions: (prefix) => buildCompletions(prefix, TOOL_DENSITY_PRESETS),
 		handler: async (args, ctx) => {
 			const parts = args.trim() ? args.trim().toLowerCase().split(/\s+/) : [];
-			const parsedPreset = TOOL_DENSITY_PRESETS.find((preset) => preset === parts[0]);
-
-			if (parts.length === 1 && parts[0] === "help") {
-				ctx.ui.notify(DENSITY_HELP, "info");
-				return;
-			}
-			if (parts.length === 1 && parts[0] === "status") {
-				ctx.ui.notify(formatStatus(getConfig(), ctx), "info");
-				return;
-			}
 			if (
-				parts.length > 2 ||
-				(parts.length > 0 && !parsedPreset) ||
-				(parts[1] !== undefined && !SCOPES.includes(parts[1] as Scope))
+				handleCommandMetaOrInvalid({
+					parts,
+					allowedChoices: TOOL_DENSITY_PRESETS,
+					helpText: DENSITY_HELP,
+					getConfig,
+					ctx,
+				})
 			) {
-				ctx.ui.notify(DENSITY_HELP, "warning");
 				return;
 			}
 
-			let preset: ToolDensityPreset | undefined = parsedPreset;
-			const explicitScope = parts[1] as Scope | undefined;
+			let preset: ToolDensityPreset | undefined = TOOL_DENSITY_PRESETS.find((p) => p === parts[0]);
+			const explicitScope = parts[1] as ConfigScope | undefined;
 			if (!preset) {
 				if (ctx.mode !== "tui") {
 					ctx.ui.notify(DENSITY_HELP, "info");
 					return;
 				}
-				const current = getConfig();
 				const selected = await ctx.ui.select(
-					t("density.select", { preset: current.density }),
+					t("density.select", { preset: getConfig().density }),
 					Object.values(DENSITY_CHOICES),
 				);
 				preset = TOOL_DENSITIES.find((value) => DENSITY_CHOICES[value] === selected);
 				if (!preset) return;
 			}
 
-			await applySelection(preset, explicitScope, ctx, applyStyle, "density");
+			await applySelection({
+				selection: preset,
+				explicitScope,
+				ctx,
+				applyStyle,
+				commandName: "density",
+			});
 		},
 	});
+}
+
+async function promptCompactStyleAndScope(
+	ctx: ExtensionCommandContext,
+	current: CompactToolsConfig,
+	selectableStyles: readonly SelectableStyle[],
+): Promise<{ style: SelectableStyle; explicitScope: ConfigScope } | undefined> {
+	if (ctx.mode !== "tui") {
+		ctx.ui.notify(COMPACT_HELP, "info");
+		return undefined;
+	}
+	const activeLabel = current.style === "density" ? current.density : current.style;
+	const selected = await ctx.ui.select(
+		t("density.selectStyle", { preset: activeLabel }),
+		Object.values(STYLE_CHOICES),
+	);
+	const style = selectableStyles.find((value) => STYLE_CHOICES[value] === selected);
+	if (!style) return undefined;
+	const explicitScope = await promptScopeSelection(ctx);
+	return explicitScope ? { style, explicitScope } : undefined;
 }
 
 export function registerCompactToolsCommand(
@@ -327,66 +341,41 @@ export function registerCompactToolsCommand(
 	const selectableStyles = Object.keys(STYLE_CHOICES) as SelectableStyle[];
 	pi.registerCommand("compact-tools", {
 		description: t("density.compatCommand"),
-		getArgumentCompletions: (prefix) => {
-			const typed = prefix.trimStart().toLowerCase();
-			const parts = typed.split(/\s+/);
-			const scoped = parts.length === 2 && selectableStyles.includes(parts[0] as SelectableStyle);
-			const values = scoped
-				? SCOPES.map((scope) => `${parts[0]} ${scope}`)
-				: [...selectableStyles, "status", "help"];
-			const items = values
-				.filter((value) => value.startsWith(typed) && value !== typed.trimEnd())
-				.map((value) => ({ value, label: value }));
-			return items.length ? items : null;
-		},
+		getArgumentCompletions: (prefix) => buildCompletions(prefix, selectableStyles),
 		handler: async (args, ctx) => {
 			const rawParts = args.trim() ? args.trim().toLowerCase().split(/\s+/) : [];
 			const normalizedFirst =
 				rawParts[0] === "diff_focus" || rawParts[0] === "difffocus" ? "diff-focus" : rawParts[0];
 			const parts = normalizedFirst !== undefined ? [normalizedFirst, ...rawParts.slice(1)] : [];
 
-			if (parts.length === 1 && parts[0] === "help") {
-				ctx.ui.notify(COMPACT_HELP, "info");
-				return;
-			}
-			if (parts.length === 1 && parts[0] === "status") {
-				ctx.ui.notify(formatStatus(getConfig(), ctx), "info");
-				return;
-			}
 			if (
-				parts.length > 2 ||
-				(parts.length > 0 && !selectableStyles.includes(parts[0] as SelectableStyle)) ||
-				(parts[1] !== undefined && !SCOPES.includes(parts[1] as Scope))
+				handleCommandMetaOrInvalid({
+					parts,
+					allowedChoices: selectableStyles,
+					helpText: COMPACT_HELP,
+					getConfig,
+					ctx,
+				})
 			) {
-				ctx.ui.notify(COMPACT_HELP, "warning");
 				return;
 			}
 
 			let style = parts[0] as SelectableStyle | undefined;
-			let explicitScope = parts[1] as Scope | undefined;
+			let explicitScope = parts[1] as ConfigScope | undefined;
 			if (!style) {
-				if (ctx.mode !== "tui") {
-					ctx.ui.notify(COMPACT_HELP, "info");
-					return;
-				}
-				const current = getConfig();
-				const activeLabel = current.style === "density" ? current.density : current.style;
-				const selected = await ctx.ui.select(
-					t("density.selectStyle", { preset: activeLabel }),
-					Object.values(STYLE_CHOICES),
-				);
-				style = selectableStyles.find((value) => STYLE_CHOICES[value] === selected);
-				if (!style) return;
-				const projectDecides = projectSetsStyle(ctx.cwd, ctx.isProjectTrusted());
-				const project = t("density.scope.projectChoice");
-				const global = t(projectDecides ? "density.scope.globalOverriddenChoice" : "density.scope.globalChoice");
-				const scopes = projectDecides ? [project, global] : ctx.isProjectTrusted() ? [global, project] : [global];
-				const selectedScope = await ctx.ui.select(t("density.selectScope"), scopes);
-				if (!selectedScope) return;
-				explicitScope = selectedScope === project ? "project" : "global";
+				const prompted = await promptCompactStyleAndScope(ctx, getConfig(), selectableStyles);
+				if (!prompted) return;
+				style = prompted.style;
+				explicitScope = prompted.explicitScope;
 			}
 
-			await applySelection(style, explicitScope, ctx, applyStyle, "compact-tools");
+			await applySelection({
+				selection: style,
+				explicitScope,
+				ctx,
+				applyStyle,
+				commandName: "compact-tools",
+			});
 		},
 	});
 }

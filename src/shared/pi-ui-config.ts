@@ -455,3 +455,16 @@ export function updatePiUiUserConfig(patch: Partial<PiUiUserConfig>): PiUiUserCo
 		nextConfig,
 	);
 }
+
+/**
+ * Читает флаг `hideThinkingBlock` из нативного `settings.json` хоста для инициализации фазы размышлений.
+ */
+export function readHostHideThinkingBlock(): boolean {
+	try {
+		const raw: unknown = JSON.parse(readFileSync(join(getAgentDir(), "settings.json"), "utf8"));
+		return isJsonObject(raw) && raw.hideThinkingBlock === true;
+	} catch {
+		return false;
+	}
+}
+

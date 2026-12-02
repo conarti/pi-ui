@@ -1,17 +1,17 @@
-import { ToolExecutionComponent, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
 import { refreshRowShell } from "./rendering.ts";
+import type { AnyToolDefinition } from "./types.ts";
 
-// Symbol.for keys are shared by every evaluation of this module. The prototype is
-// Pi's and outlives a /reload, so the patch is installed once and always asks the
-// most recently loaded extension instance, through the shared slot, what to render.
 const RESOLVER_KEY = Symbol.for("pi-compact-tools.custom.resolver.v2");
 const LEGACY_RESOLVER_KEY = Symbol.for("pi-compact-tools.custom.resolver");
-const ROUTED_METHODS = ["getCallRenderer", "getResultRenderer", "getRenderShell", "hasRendererDefinition"] as const;
+const ROUTED_METHODS = [
+	"getCallRenderer",
+	"getResultRenderer",
+	"getRenderShell",
+	"hasRendererDefinition",
+] as const;
 
-type AnyToolDefinition = ToolDefinition<any, any, any>;
-
-/** The fields of Pi's tool row that decide which renderer is used. */
 export interface ToolRow {
 	toolName: string;
 	toolDefinition?: AnyToolDefinition;
@@ -25,57 +25,64 @@ export interface RowRenderers {
 export type RowResolver = (row: ToolRow) => RowRenderers | undefined;
 
 type RoutedPrototype = Record<(typeof ROUTED_METHODS)[number], (...args: unknown[]) => unknown>;
-type ResolverSlot = typeof globalThis & { [RESOLVER_KEY]?: RowResolver };
 
 export function setRowResolver(resolver: RowResolver | undefined): void {
-	// The v1 patch may survive an npm update plus /reload. Keep its slot empty.
-	(globalThis as unknown as Record<symbol, unknown>)[LEGACY_RESOLVER_KEY] = undefined;
-	(globalThis as ResolverSlot)[RESOLVER_KEY] = resolver;
+	const holder = globalThis as Record<symbol, unknown>;
+	holder[LEGACY_RESOLVER_KEY] = undefined;
+	holder[RESOLVER_KEY] = resolver;
 }
 
-/** Remove this instance's resolver when the UI extension is unloaded. */
 export function clearRowResolver(resolver: RowResolver): void {
-	if ((globalThis as ResolverSlot)[RESOLVER_KEY] === resolver) setRowResolver(undefined);
+	const holder = globalThis as Record<symbol, unknown>;
+	if (holder[RESOLVER_KEY] === resolver) setRowResolver(undefined);
 }
 
-/**
- * Pi routes every renderer lookup on a tool row through these four methods, so
- * answering them is enough to give any tool, whichever extension registered it,
- * compact renderers. Returns false when the host no longer has that shape.
- */
 export function patchToolRows(prototype: object | undefined): boolean {
 	if (!prototype) return false;
 	const routed = prototype as RoutedPrototype;
 	if (!ROUTED_METHODS.every((method) => typeof routed[method] === "function")) return false;
+
 	hookMethod(prototype, "updateDisplay", "custom.refreshShell", (self, args, original) => {
 		refreshRowShell(self);
 		return original.apply(self, args);
 	});
-	// Cache within a configuration generation. session_start can apply trusted
-	// project settings after rows were constructed; a new resolver invalidates
-	// those provisional decisions, and updateDisplay reconciles the shell.
-	const decisions = new WeakMap<object, { resolver: RowResolver | undefined; renderers: RowRenderers | null }>();
+
+	const decisions = new WeakMap<
+		object,
+		{ resolver: RowResolver | undefined; renderers: RowRenderers | null }
+	>();
 	const owners = new WeakMap<object, { call?: unknown; result?: unknown }>();
+
 	const changed = (row: object, kind: "call" | "result", renderer: unknown) => {
 		let owner = owners.get(row);
-		if (!owner) owners.set(row, owner = {});
+		if (!owner) {
+			owner = {};
+			owners.set(row, owner);
+		}
 		if (owner[kind] !== renderer) {
-			(row as Record<string, unknown>)[kind === "call" ? "callRendererComponent" : "resultRendererComponent"] = undefined;
+			const field = kind === "call" ? "callRendererComponent" : "resultRendererComponent";
+			(row as Record<string, unknown>)[field] = undefined;
 			owner[kind] = renderer;
 		}
 		return renderer;
 	};
+
 	const resolve = (row: ToolRow): RowRenderers | undefined => {
-		const resolver = (globalThis as ResolverSlot)[RESOLVER_KEY];
+		const resolver = (globalThis as Record<symbol, RowResolver | undefined>)[RESOLVER_KEY];
 		let decision = decisions.get(row);
 		if (!decision || decision.resolver !== resolver) {
 			let renderers: RowRenderers | null;
-			try { renderers = resolver?.(row) ?? null; } catch { renderers = null; }
+			try {
+				renderers = resolver?.(row) ?? null;
+			} catch {
+				renderers = null;
+			}
 			decision = { resolver, renderers };
 			decisions.set(row, decision);
 		}
 		return decision.renderers ?? undefined;
 	};
+
 	hookMethod(prototype, "getCallRenderer", "custom.getCallRenderer", (self: ToolRow, args, original) => {
 		return changed(self, "call", resolve(self)?.renderCall ?? original.apply(self, args));
 	});
@@ -85,9 +92,14 @@ export function patchToolRows(prototype: object | undefined): boolean {
 	hookMethod(prototype, "getRenderShell", "custom.getRenderShell", (self: ToolRow, args, original) => {
 		return resolve(self) ? "self" : original.apply(self, args);
 	});
-	hookMethod(prototype, "hasRendererDefinition", "custom.hasRendererDefinition", (self: ToolRow, args, original) => {
-		return resolve(self) ? true : original.apply(self, args);
-	});
+	hookMethod(
+		prototype,
+		"hasRendererDefinition",
+		"custom.hasRendererDefinition",
+		(self: ToolRow, args, original) => {
+			return resolve(self) ? true : original.apply(self, args);
+		},
+	);
 	return true;
 }
 

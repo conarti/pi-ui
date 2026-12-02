@@ -1,21 +1,63 @@
-import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
+import { generateUnifiedPatch, type AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { getImageDimensions, stripTerminalSequences } from "@earendil-works/pi-tui";
-import { analyzeShell, unwrapCommandWords, type ShellDialect } from "../../shared/shell-analysis.ts";
 import { normalizeLineEndings } from "./core.ts";
+import { parseCodeDiff, type CodeDiffLine } from "./layout.ts";
+import {
+	classifyExploration,
+	classifyShellCommand,
+	commandSyntaxSegments,
+	exploreActions,
+	highlightCommand,
+	isEmptyOutput,
+	paintSegments,
+	parseExploreCommand,
+	parseShellFailureTrailer,
+	pathOf,
+	shellOutcome,
+	shellSegments,
+	summarizeShellCommand,
+	type ExploreAction,
+	type LookKind,
+	type StyledSegment,
+} from "./shell-explore.ts";
 import type { ToolArgs } from "./types.ts";
 
-/** Historical/transcribed read arguments may contain numeric strings or null. Display only. */
-export function readStartLine(value: unknown): number {
-	if (typeof value === "string" && value.trim() !== "") value = Number(value);
-	return typeof value === "number" && Number.isFinite(value) ? value : 1;
-}
+export {
+	classifyExploration,
+	classifyShellCommand,
+	commandSyntaxSegments,
+	exploreActions,
+	highlightCommand,
+	isEmptyOutput,
+	paintSegments,
+	parseExploreCommand,
+	parseShellFailureTrailer,
+	pathOf,
+	shellOutcome,
+	shellSegments,
+	summarizeShellCommand,
+	type ExploreAction,
+	type LookKind,
+	type StyledSegment,
+};
 
-function pathFrom(args: ToolArgs): string {
-	const value = args.path ?? args.file_path;
-	return typeof value === "string" ? normalizeLineEndings(value) : "";
-}
+export const COMMAND_PREVIEW_HEAD = 2;
+export const COMMAND_PREVIEW_TAIL = 3;
 
+const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n?/u;
 const INLINE_ARGUMENT_TOOLS = new Set(["grep", "find", "ls"]);
+const CUSTOM_SUMMARY_KEYS = [
+	"command", "query", "queries", "q", "url", "urls", "path", "file_path", "paths",
+	"pattern", "prompt", "question", "claim", "name", "id", "tool",
+];
+const CUSTOM_SUMMARY_MAX_LENGTH = 160;
+const FAILURE_REASON_MAX_LENGTH = 140;
+const READ_FOOTER = /\n\n(\[(?:Showing lines |\d+ more lines in file\.)[^\n]*\])$/u;
+
+export function readStartLine(value: unknown): number {
+	const numeric = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+	return typeof numeric === "number" && Number.isFinite(numeric) ? numeric : 1;
+}
 
 function omitArgument(name: string, key: string): boolean {
 	if (key === "path" || key === "file_path") return true;
@@ -24,40 +66,26 @@ function omitArgument(name: string, key: string): boolean {
 	return (name === "grep" || name === "find") && key === "pattern";
 }
 
-function collectArgumentDetails(name: string, args: ToolArgs): ToolArgs {
-	const details: ToolArgs = {};
-	for (const [key, value] of Object.entries(args)) {
-		if (value !== undefined && !omitArgument(name, key)) details[key] = value;
-	}
-	return details;
-}
-
 export function getCallDetails(name: string, args: ToolArgs): string {
-	const path = pathFrom(args) || (INLINE_ARGUMENT_TOOLS.has(name) ? "." : "");
+	const path = pathOf(args) || (INLINE_ARGUMENT_TOOLS.has(name) ? "." : "");
 	if (name === "read") return path;
 	if (name !== "grep" && name !== "find") return path;
 	const pattern = typeof args.pattern === "string" ? normalizeLineEndings(args.pattern) : "…";
 	return name === "grep" ? `/${pattern}/ in ${path}` : `${pattern} in ${path}`;
 }
 
-/** Argument names that usually identify what a tool call is about, most specific first. */
-const CUSTOM_SUMMARY_KEYS = [
-	"command", "query", "queries", "q", "url", "urls", "path", "file_path", "paths",
-	"pattern", "prompt", "question", "claim", "name", "id", "tool",
-];
-const CUSTOM_SUMMARY_MAX_LENGTH = 160;
-
 function summaryValue(value: unknown): string | undefined {
 	if (typeof value === "string") return value;
 	if (typeof value === "number" || typeof value === "boolean") return String(value);
 	if (Array.isArray(value)) {
-		const parts = value.filter((item) => typeof item === "string" || typeof item === "number").map(String);
+		const parts = value
+			.filter((item) => typeof item === "string" || typeof item === "number")
+			.map(String);
 		return parts.length > 0 ? parts.join(", ") : undefined;
 	}
 	return undefined;
 }
 
-/** One line describing a custom tool call; the full arguments stay available when expanded. */
 export function summarizeCustomArguments(args: ToolArgs): string {
 	const keys = [...CUSTOM_SUMMARY_KEYS.filter((key) => key in args), ...Object.keys(args)];
 	for (const key of keys) {
@@ -76,193 +104,11 @@ export function summarizeCustomArguments(args: ToolArgs): string {
 
 export function getArgumentDetails(name: string, args: ToolArgs): ToolArgs {
 	if (name === "edit" || INLINE_ARGUMENT_TOOLS.has(name)) return {};
-	return collectArgumentDetails(name, args);
-}
-
-export function shellSegments(command: string, dialect: ShellDialect = "bash"): string[] {
-	return analyzeShell(command, dialect).commands
-		.map((entry) => entry.raw)
-		.filter(Boolean);
-}
-
-const SEARCH_OPTIONS_WITH_VALUES = new Set([
-	"-a", "--after-context", "-b", "--before-context", "-c", "--context", "--context-separator",
-	"-d", "--max-depth", "--dfa-size-limit", "-f", "--file", "-g", "--glob", "--iglob",
-	"-m", "--max-count", "--max-columns", "--path-separator", "--pre", "--pre-glob",
-	"--regex-size-limit", "--replace", "--sort", "--sortr", "-t", "--type", "--type-not",
-	"--encoding", "--engine", "--field-context-separator", "--field-match-separator", "--hostname-bin",
-	"--binary-files", "--exclude", "--exclude-from", "--exclude-dir", "--include", "--label",
-]);
-
-function searchPattern(executable: string, words: string[]): string | undefined {
-	const args = words.slice(1);
-	for (let index = 0; index < args.length; index++) {
-		const argument = args[index] ?? "";
-		const lower = argument.toLowerCase();
-		if (executable === "select-string") {
-			if (lower === "-pattern") return args[index + 1];
-			if (lower.startsWith("-pattern:")) return argument.slice(argument.indexOf(":") + 1);
-			if (!argument.startsWith("-")) return argument;
-			continue;
-		}
-		if (lower === "-e" || lower === "--regexp") return args[index + 1];
-		if (lower.startsWith("--regexp=")) return argument.slice(argument.indexOf("=") + 1);
-		if (/^-e.+/u.test(argument)) return argument.slice(2);
-		if (argument === "--") return args[index + 1];
-		const optionName = lower.split("=", 1)[0] ?? lower;
-		if (SEARCH_OPTIONS_WITH_VALUES.has(optionName) && !argument.includes("=")) {
-			index++;
-			continue;
-		}
-		if (argument.startsWith("-")) continue;
-		return argument;
+	const details: ToolArgs = {};
+	for (const [key, value] of Object.entries(args)) {
+		if (value !== undefined && !omitArgument(name, key)) details[key] = value;
 	}
-	return undefined;
-}
-
-function summarizeTextSearch(executable: string, words: string[]): string {
-	const pattern = searchPattern(executable, words);
-	return pattern === undefined ? "Search text" : `Search text ${JSON.stringify(pattern)}`;
-}
-
-function formatTargets(targets: string[]): string {
-	const visible = targets.slice(0, 2).map((target) => JSON.stringify(target)).join(", ");
-	const remaining = targets.length - 2;
-	return remaining > 0 ? `${visible} + ${remaining} more` : visible;
-}
-
-function plainOperands(words: string[]): string[] {
-	const separator = words.indexOf("--");
-	if (separator >= 0) return words.slice(separator + 1);
-	return words.slice(1).filter((word) => !word.startsWith("-"));
-}
-
-function optionValue(words: string[], names: string[]): string | undefined {
-	for (let index = 1; index < words.length; index++) {
-		const word = words[index] ?? "";
-		const lower = word.toLowerCase();
-		if (names.includes(lower)) return words[index + 1];
-		const prefix = names.find((name) => lower.startsWith(`${name}=`) || lower.startsWith(`${name}:`));
-		if (prefix) return word.slice(prefix.length + 1);
-	}
-	return undefined;
-}
-
-const FD_OPTIONS_WITH_VALUES = new Set([
-	"-d", "--max-depth", "-e", "--extension", "-E", "--exclude", "-t", "--type",
-	"-x", "--exec", "-X", "--exec-batch", "-j", "--threads", "--base-directory",
-	"--changed-before", "--changed-within", "--format", "--glob", "--path-separator",
-	"--search-path", "--size", "--strip-cwd-prefix",
-].map((option) => option.toLowerCase()));
-
-function fdOperands(words: string[]): string[] {
-	const operands: string[] = [];
-	for (let index = 1; index < words.length; index++) {
-		const word = words[index] ?? "";
-		if (word === "--") return [...operands, ...words.slice(index + 1)];
-		const optionName = word.toLowerCase().split("=", 1)[0] ?? word.toLowerCase();
-		if (FD_OPTIONS_WITH_VALUES.has(optionName) && !word.includes("=")) {
-			index++;
-			continue;
-		}
-		if (!word.startsWith("-")) operands.push(word);
-	}
-	return operands;
-}
-
-function summarizeFileDiscovery(executable: string, words: string[]): string {
-	if (executable === "find") {
-		const paths: string[] = [];
-		for (let index = 1; index < words.length; index++) {
-			const word = words[index] ?? "";
-			if (word.startsWith("-") || word === "!" || word === "(") break;
-			paths.push(word);
-		}
-		const pattern = optionValue(words, ["-name", "-iname", "-path", "-ipath", "-regex"]);
-		const location = formatTargets(paths.length > 0 ? paths : ["."]);
-		return pattern ? `Find files ${JSON.stringify(pattern)} in ${location}` : `Find files in ${location}`;
-	}
-	if (executable === "fd") {
-		const operands = fdOperands(words);
-		const pattern = operands[0];
-		const locations = operands.slice(1);
-		if (!pattern) return "Find files";
-		return locations.length > 0
-			? `Find files ${JSON.stringify(pattern)} in ${formatTargets(locations)}`
-			: `Find files ${JSON.stringify(pattern)}`;
-	}
-	const explicitPath = optionValue(words, ["-path", "-literalpath"]);
-	const targets = explicitPath ? [explicitPath] : plainOperands(words);
-	return targets.length > 0 ? `List files ${formatTargets(targets)}` : "List files";
-}
-
-function summarizeFileOperation(executable: string, words: string[]): string | undefined {
-	const targets = plainOperands(words);
-	if (targets.length === 0) return undefined;
-	if (["rm", "del", "erase", "remove-item"].includes(executable)) return `Run ${executable} ${formatTargets(targets)}`;
-	if (["cat", "type", "get-content"].includes(executable)) return `Read file ${formatTargets(targets)}`;
-	if (["mkdir", "md", "new-item"].includes(executable)) return `Create ${formatTargets(targets)}`;
-	if (["rmdir", "rd"].includes(executable)) return `Remove directory ${formatTargets(targets)}`;
-	if (["touch"].includes(executable)) return `Touch ${formatTargets(targets)}`;
-	if (["cp", "copy", "copy-item"].includes(executable) && targets.length >= 2) {
-		return `Copy ${JSON.stringify(targets[0])} to ${JSON.stringify(targets.at(-1))}`;
-	}
-	if (["mv", "move", "move-item", "ren", "rename-item"].includes(executable) && targets.length >= 2) {
-		return `Move ${JSON.stringify(targets[0])} to ${JSON.stringify(targets.at(-1))}`;
-	}
-	return undefined;
-}
-
-/** A calm collapsed label that describes intent while retaining primary command targets. */
-export function summarizeShellCommand(name: string, command: string): string {
-	const dialect: ShellDialect = name === "powershell" ? "powershell" : "bash";
-	const allCommands = analyzeShell(command, dialect).commands;
-	const commands = allCommands.filter((entry) => !/^(?:cd|pushd|popd|set-location|push-location|pop-location)$/iu.test(entry.words[0] ?? ""));
-	const primary = commands[0] ?? allCommands[0];
-	if (!primary || primary.words.length === 0) {
-		return name === "powershell" ? "Prepare PowerShell command" : "Prepare shell command";
-	}
-
-	const unwrapped = unwrapCommandWords(primary.words, { unwrapSudo: true });
-	const words = unwrapped.kind === "command" ? unwrapped.words : [];
-	const executable = (words[0] ?? "").replace(/^.*[\\/]/u, "").replace(/\.(?:cmd|exe|ps1)$/iu, "").toLowerCase();
-	const action = (words[1] ?? "").toLowerCase();
-	const subject = words[2] ?? "";
-
-	let summary: string;
-	if (["npm", "pnpm", "yarn", "bun"].includes(executable) && action === "run" && subject) {
-		summary = `Run ${subject} task`;
-	} else if (["npm", "pnpm", "yarn", "bun"].includes(executable) && ["test", "check"].includes(action)) {
-		summary = action === "test" ? "Run tests" : "Run project checks";
-	} else if (["npm", "pnpm", "yarn", "bun"].includes(executable) && ["install", "i", "ci"].includes(action)) {
-		summary = "Install dependencies";
-	} else if (executable === "git" && action === "status") {
-		summary = "Check repository status";
-	} else if (executable === "git" && action === "diff") {
-		summary = "Review repository changes";
-	} else if (executable === "git" && action === "log") {
-		summary = "Review commit history";
-	} else if (executable === "git" && ["fetch", "pull", "push", "clone"].includes(action)) {
-		summary = `${action[0]!.toUpperCase()}${action.slice(1)} repository`;
-	} else if (["rg", "grep", "select-string"].includes(executable)) {
-		summary = summarizeTextSearch(executable, words);
-	} else if (["find", "fd", "get-childitem", "ls", "dir"].includes(executable)) {
-		summary = summarizeFileDiscovery(executable, words);
-	} else if (summarizeFileOperation(executable, words)) {
-		summary = summarizeFileOperation(executable, words)!;
-	} else if (["tsc", "mypy", "pyright"].includes(executable)) {
-		summary = "Check types";
-	} else if (["jest", "vitest", "pytest", "invoke-pester"].includes(executable)) {
-		summary = "Run tests";
-	} else if (executable) {
-		const display = executable.replace(/[-_]+/gu, " ");
-		summary = `Run ${display}`;
-	} else {
-		summary = name === "powershell" ? "Run PowerShell command" : "Run shell command";
-	}
-
-	const remainingSteps = Math.max(0, commands.length - 1);
-	return remainingSteps > 0 ? `${summary} + ${remainingSteps} more ${remainingSteps === 1 ? "step" : "steps"}` : summary;
+	return details;
 }
 
 export function getTextResult(result: AgentToolResult<unknown>): string {
@@ -273,9 +119,6 @@ export function getTextResult(result: AgentToolResult<unknown>): string {
 	return normalizeLineEndings(parts.join("\n")).trimEnd();
 }
 
-const FAILURE_REASON_MAX_LENGTH = 140;
-
-/** Pull a useful diagnostic into a collapsed failed row without exposing raw control sequences. */
 export function summarizeFailure(name: string, output: string): string | undefined {
 	const lines = normalizeLineEndings(stripTerminalSequences(output))
 		.split("\n")
@@ -283,32 +126,40 @@ export function summarizeFailure(name: string, output: string): string | undefin
 		.filter(Boolean);
 	if (lines.length === 0) return undefined;
 	const last = lines[lines.length - 1]!;
-	const shellStatus = (name === "bash" || name === "powershell")
-		&& /^Command (?:exited with code \d+|timed out.*|aborted|terminated.*)$/iu.test(last)
-		? last
-		: undefined;
+	const shellStatus =
+		(name === "bash" || name === "powershell") &&
+		/^Command (?:exited with code \d+|timed out.*|aborted|terminated.*)$/iu.test(last)
+			? last
+			: undefined;
 	const diagnostic = shellStatus
-		? lines.slice(0, -1).reverse().find((line) =>
-			/\b(?:error|failed|failure|fatal|exception|denied|not found|no such file)\b|ENOENT/iu.test(line))
+		? lines
+				.slice(0, -1)
+				.reverse()
+				.find((line) =>
+					/\b(?:error|failed|failure|fatal|exception|denied|not found|no such file)\b|ENOENT/iu.test(line),
+				)
 		: undefined;
-	const reason = diagnostic ? `${diagnostic} (${shellStatus})` : shellStatus ?? lines[0]!;
+	const reason = diagnostic ? `${diagnostic} (${shellStatus})` : (shellStatus ?? lines[0]!);
 	return reason.length > FAILURE_REASON_MAX_LENGTH
 		? `${reason.slice(0, FAILURE_REASON_MAX_LENGTH - 1).trimEnd()}…`
 		: reason;
 }
 
-type ResultDetails = {
+interface ResultDetails {
 	diff?: unknown;
 	patch?: unknown;
 	truncation?: {
 		firstLineExceedsLimit?: boolean;
 		outputLines?: number;
+		truncated?: unknown;
 	};
+	fullOutputPath?: unknown;
+	calls?: readonly { name?: unknown; args?: unknown; status?: unknown }[];
 	matchLimitReached?: unknown;
 	resultLimitReached?: unknown;
 	entryLimitReached?: unknown;
 	linesTruncated?: unknown;
-};
+}
 
 function countTextLines(text: string): number {
 	const normalized = normalizeLineEndings(text).trimEnd();
@@ -330,7 +181,6 @@ export function getEditPatch(result: AgentToolResult<unknown>): string {
 	return typeof patch === "string" ? normalizeLineEndings(patch).trimEnd() : "";
 }
 
-/** Keep only the lines that the edit actually removed or added; discard context and ellipses. */
 export function getEditChanges(result: AgentToolResult<unknown>): string {
 	return getEditDiff(result)
 		.split("\n")
@@ -339,8 +189,9 @@ export function getEditChanges(result: AgentToolResult<unknown>): string {
 		.trimEnd();
 }
 
-/** How many lines an edit added and removed, counted from the diff Pi attaches to its result. */
-export function countEditChanges(result: AgentToolResult<unknown>): { added: number; removed: number } | undefined {
+export function countEditChanges(
+	result: AgentToolResult<unknown>,
+): { added: number; removed: number } | undefined {
 	const diff = getEditDiff(result);
 	if (!diff) return undefined;
 	let added = 0;
@@ -352,18 +203,59 @@ export function countEditChanges(result: AgentToolResult<unknown>): { added: num
 	return { added, removed };
 }
 
-const READ_FOOTER = /\n\n(\[(?:Showing lines |\d+ more lines in file\.)[^\n]*\])$/u;
+function countParsedDiffLines(lines: readonly CodeDiffLine[]): { added: number; removed: number } {
+	let added = 0;
+	let removed = 0;
+	for (const line of lines) {
+		if (line.kind === "add") added += 1;
+		else if (line.kind === "remove") removed += 1;
+	}
+	return { added, removed };
+}
 
-/** Separate a read's file contents from the continuation notice Pi appends to them. */
+/**
+ * Вычисляет строки диффа и счётчик `+added -removed` для `edit` и `write` (включая перезапись существующего файла).
+ */
+export function countDiffChangesFromResult(
+	name: string,
+	args: ToolArgs,
+	result: AgentToolResult<unknown>,
+	previousWriteContent?: string,
+): { lines: CodeDiffLine[]; changes: { added: number; removed: number } } {
+	const parsed = parseCodeDiff(getEditPatch(result), getEditDiff(result));
+	if (parsed.length > 0) {
+		return { lines: parsed, changes: countParsedDiffLines(parsed) };
+	}
+	if (name === "edit") {
+		return { lines: [], changes: countEditChanges(result) ?? { added: 0, removed: 0 } };
+	}
+	if (name === "write" && previousWriteContent !== undefined) {
+		const oldNorm = normalizeLineEndings(previousWriteContent);
+		const newNorm = typeof args.content === "string" ? normalizeLineEndings(args.content) : "";
+		if (oldNorm === newNorm) return { lines: [], changes: { added: 0, removed: 0 } };
+		const generatedPatch = generateUnifiedPatch(pathOf(args) || "file", oldNorm, newNorm, 4);
+		const parsedWrite = parseCodeDiff(generatedPatch);
+		return { lines: parsedWrite, changes: countParsedDiffLines(parsedWrite) };
+	}
+	const content =
+		typeof args.content === "string" ? normalizeLineEndings(args.content).replace(/\n$/u, "") : "";
+	const writeLines: CodeDiffLine[] = content
+		? content.split("\n").map((line, index) => ({
+				kind: "add",
+				lineNumber: index + 1,
+				content: line.replace(/\t/gu, "   "),
+				hunk: 0,
+			}))
+		: [];
+	return { lines: writeLines, changes: { added: writeLines.length, removed: 0 } };
+}
+
 export function splitReadFooter(text: string): { body: string; footer?: string } {
 	const match = text.match(READ_FOOTER);
 	return match ? { body: text.slice(0, match.index), footer: match[1] } : { body: text };
 }
 
-/** Проверяет наличие хотя бы одного блока инлайн-изображения в результате инструмента. */
-export function hasImageContent(
-	result: { content?: ReadonlyArray<unknown> } | undefined,
-): boolean {
+export function hasImageContent(result: { content?: ReadonlyArray<unknown> } | undefined): boolean {
 	if (!Array.isArray(result?.content)) return false;
 	return result.content.some((item) => {
 		if (!item || typeof item !== "object") return false;
@@ -378,7 +270,6 @@ export function hasImageContent(
 	});
 }
 
-/** Краткая сводка по изображениям в результате инструмента (MIME-тип и размеры в пикселях). */
 export function formatImageResultSummary(
 	result: AgentToolResult<unknown> | undefined,
 ): string | undefined {
@@ -397,7 +288,6 @@ export function formatImageResultSummary(
 	return `${countPrefix}${first.mimeType}${dimPart}`;
 }
 
-/** Whether a read result is plain file text that can be shown as numbered code. */
 export function isReadTextResult(result: AgentToolResult<unknown>): boolean {
 	const details = result.details as ResultDetails | undefined;
 	return !details?.truncation?.firstLineExceedsLimit && !hasImageContent(result);
@@ -405,12 +295,25 @@ export function isReadTextResult(result: AgentToolResult<unknown>): boolean {
 
 function stripGeneratedFooter(name: string, text: string, details: ResultDetails | undefined): string {
 	if (name === "read") return splitReadFooter(text).body;
-	const hasGeneratedFooter = details?.truncation?.outputLines !== undefined
-		|| details?.matchLimitReached !== undefined
-		|| details?.resultLimitReached !== undefined
-		|| details?.entryLimitReached !== undefined
-		|| details?.linesTruncated !== undefined;
+	const hasGeneratedFooter =
+		details?.truncation?.outputLines !== undefined ||
+		details?.matchLimitReached !== undefined ||
+		details?.resultLimitReached !== undefined ||
+		details?.entryLimitReached !== undefined ||
+		details?.linesTruncated !== undefined;
 	return hasGeneratedFooter ? text.replace(/\n\n\[[^\n]*\]$/u, "") : text;
+}
+
+function resolveCountableText(
+	name: string,
+	args: ToolArgs,
+	result: AgentToolResult<unknown>,
+	output?: string,
+): string | undefined {
+	if (name === "edit") return getEditChanges(result);
+	if (output !== undefined) return output;
+	if (name === "write") return String(args.content ?? "");
+	return result.content.some((item) => item.type === "text") ? getTextResult(result) : undefined;
 }
 
 export function formatResultLineSummary(
@@ -419,23 +322,17 @@ export function formatResultLineSummary(
 	result: AgentToolResult<unknown>,
 	output?: string,
 ): string | undefined {
-	if (hasImageContent(result)) {
-		return formatImageResultSummary(result);
-	}
+	if (hasImageContent(result)) return formatImageResultSummary(result);
 	const details = result.details as ResultDetails | undefined;
-	const text = name === "edit"
-		? getEditChanges(result)
-		: output ?? (name === "write"
-			? String(args.content ?? "")
-			: result.content.some((item) => item.type === "text")
-				? getTextResult(result)
-				: undefined);
+	const text = resolveCountableText(name, args, result, output);
 	if (text === undefined) return undefined;
 	const truncationLines = details?.truncation?.outputLines;
-	const lineCount = !details?.truncation?.firstLineExceedsLimit
-		&& typeof truncationLines === "number"
-		&& Number.isInteger(truncationLines)
-		&& truncationLines >= 0
+	const useTruncatedCount =
+		!details?.truncation?.firstLineExceedsLimit &&
+		typeof truncationLines === "number" &&
+		Number.isInteger(truncationLines) &&
+		truncationLines >= 0;
+	const lineCount = useTruncatedCount
 		? truncationLines
 		: countTextLines(stripGeneratedFooter(name, text, details));
 	return `${lineCount} ${lineCount === 1 ? "line" : "lines"}`;
@@ -451,4 +348,123 @@ export function getFileOutput(
 		return getTextResult(result);
 	}
 	return name === "write" ? String(args.content ?? "") : "";
+}
+
+export interface HeadTailPreview {
+	readonly head: string[];
+	readonly omitted: number;
+	readonly tail: string[];
+}
+
+export function sliceHeadTailPreview(
+	lines: readonly string[],
+	headCount = COMMAND_PREVIEW_HEAD,
+	tailCount = COMMAND_PREVIEW_TAIL,
+): HeadTailPreview {
+	const limit = headCount + tailCount;
+	if (lines.length <= limit) return { head: [...lines], omitted: 0, tail: [] };
+	return {
+		head: lines.slice(0, headCount),
+		omitted: lines.length - limit,
+		tail: lines.slice(lines.length - tailCount),
+	};
+}
+
+export interface ExtractedCommandOutput {
+	readonly lines: string[];
+	readonly exitCode?: number;
+}
+
+export function rawCodemodeOutputFromBlocks(
+	result: AgentToolResult<unknown>,
+	fallbackOutput: string,
+): string {
+	const [first, ...rest] = result.content;
+	if (
+		first?.type === "text" &&
+		/^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n$/u.test(
+			normalizeLineEndings(first.text),
+		)
+	) {
+		return rest
+			.filter((item): item is { type: "text"; text: string } => item.type === "text")
+			.map((item) => normalizeLineEndings(item.text))
+			.join("\n")
+			.trimEnd();
+	}
+	return fallbackOutput;
+}
+
+export function formatCodemodeCallLines(
+	detailsCalls?: readonly { name?: unknown; args?: unknown; status?: unknown }[],
+): string[] {
+	if (!Array.isArray(detailsCalls) || detailsCalls.length === 0) return [];
+	return detailsCalls.map((call) => {
+		const icon =
+			call.status === "ok"
+				? "✓"
+				: call.status === "error"
+					? "✗"
+					: call.status === "cancelled"
+						? "⊘"
+						: "…";
+		const tool = typeof call.name === "string" ? call.name : "tool";
+		const args = typeof call.args === "string" && call.args ? ` ${call.args}` : "";
+		return `${icon} ${tool}${args}`;
+	});
+}
+
+function stripShellTruncationFooter(
+	text: string,
+	truncationMeta?: { truncated?: boolean; fullOutputPath?: string },
+): string {
+	if (!(truncationMeta?.truncated || truncationMeta?.fullOutputPath) || !text.trimEnd().endsWith("]")) {
+		return text;
+	}
+	const trimmed = text.trimEnd();
+	const footerStart = trimmed.lastIndexOf("\n\n[");
+	if (
+		footerStart !== -1 &&
+		(!truncationMeta.fullOutputPath || trimmed.slice(footerStart).includes(truncationMeta.fullOutputPath))
+	) {
+		return trimmed.slice(0, footerStart);
+	}
+	return text;
+}
+
+export function extractCommandOutput(
+	name: string,
+	rawOutput: string,
+	isError: boolean,
+	detailsCalls?: readonly { name?: unknown; args?: unknown; status?: unknown }[],
+	truncationMeta?: { truncated?: boolean; fullOutputPath?: string },
+): ExtractedCommandOutput {
+	let text = normalizeLineEndings(rawOutput);
+	let exitCode: number | undefined;
+
+	if (name === "codemode") {
+		text = text.replace(CODEMODE_SCRIPT_HEADER, "");
+		text = text.replace(/^<console_output>\n([\s\S]*?)\n<\/console_output>\s*$/u, "$1");
+	} else if (name === "bash" || name === "powershell") {
+		if (isError) {
+			const outcome = shellOutcome(text);
+			exitCode = outcome.exitCode;
+			text = outcome.output;
+		}
+		text = stripShellTruncationFooter(text, truncationMeta);
+	}
+
+	const cleaned = stripTerminalSequences(text).replace(/\n+$/u, "");
+	if (isEmptyOutput(cleaned)) {
+		if (name === "codemode") {
+			const callLines = formatCodemodeCallLines(detailsCalls);
+			if (callLines.length > 0) return { lines: callLines, exitCode };
+		}
+		return { lines: [], exitCode };
+	}
+
+	return {
+		lines: cleaned.split("\n").map((line) => line.replace(/\t/gu, "   ")),
+		exitCode,
+	};
 }

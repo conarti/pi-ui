@@ -22,6 +22,7 @@ export {
 	syncShortcutsBar,
 } from "./shortcuts-bar.ts";
 export {
+	humanizeToolName,
 	registerComposerWorkingAnimation,
 	restoreDefaultWorkingIndicator,
 	setComposerWorkingSuppressed,

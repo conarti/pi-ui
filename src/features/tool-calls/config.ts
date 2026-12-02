@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { resolveConfigWritePath, writeConfigJsonAtomically } from "../../shared/atomic-config-file.ts";
 import { loadExplicitToolDensity, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import {
 	DISPLAY_MODES,
@@ -16,7 +17,17 @@ import {
 } from "./types.ts";
 
 const CONFIG_FILE = "compact-tools.json";
-type JsonObject = Record<string, unknown>;
+const TRUST_KEY = Symbol.for("pi-compact-tools.trust");
+const SESSION_OVERRIDE_KEY = Symbol.for("conarti.pi-ui.tool-style-override.v1");
+const LIVE_DENSITY_LISTENER_KEY = Symbol.for("conarti.pi-ui.live-density-listener.v1");
+
+export type ConfigScope = "global" | "project";
+export type LiveDensityListener = (preset: ToolDensity) => void;
+
+export interface SessionStyleOverride {
+	readonly style: DisplayStyle;
+	readonly density?: ToolDensity;
+}
 
 export const DEFAULT_CONFIG: CompactToolsConfig = {
 	mode: "normal",
@@ -25,10 +36,10 @@ export const DEFAULT_CONFIG: CompactToolsConfig = {
 	tools: [...SUPPORTED_TOOLS],
 	auto_compact: {
 		read: true,
-		write: false,
+		write: true,
 		edit: false,
-		bash: false,
-		powershell: false,
+		bash: true,
+		powershell: true,
 		grep: true,
 		find: true,
 		ls: true,
@@ -38,39 +49,87 @@ export const DEFAULT_CONFIG: CompactToolsConfig = {
 		auto_compact: true,
 		exclude: [],
 	},
-	previewLines: 10,
+	previewLines: 8,
 	thinking: false,
 	working: false,
 };
 
-function isObject(value: unknown): value is JsonObject {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
+function realDirectory(path: string): string {
+	try {
+		return realpathSync(path);
+	} catch {
+		return path;
+	}
+}
+
+export function rememberDirectoryTrust(cwd: string, trusted: boolean): void {
+	(globalThis as Record<symbol, { cwd: string; trusted: boolean } | undefined>)[TRUST_KEY] = {
+		cwd: realDirectory(cwd),
+		trusted,
+	};
+}
+
+export function wasDirectoryTrusted(cwd: string): boolean {
+	const last = (globalThis as Record<symbol, { cwd: string; trusted: boolean } | undefined>)[TRUST_KEY];
+	return last?.cwd === realDirectory(cwd) && last.trusted;
+}
+
+export function setLiveToolDensityListener(listener: LiveDensityListener | undefined): void {
+	(globalThis as Record<symbol, LiveDensityListener | undefined>)[LIVE_DENSITY_LISTENER_KEY] = listener;
+}
+
+export function notifyLiveToolDensityChange(preset: ToolDensity): void {
+	const listener = (globalThis as Record<symbol, LiveDensityListener | undefined>)[LIVE_DENSITY_LISTENER_KEY];
+	listener?.(preset);
+}
+
+export function getSessionStyleOverride(): SessionStyleOverride | undefined {
+	return (globalThis as Record<symbol, SessionStyleOverride | undefined>)[SESSION_OVERRIDE_KEY];
+}
+
+export function setSessionStyleOverride(override: SessionStyleOverride | undefined): void {
+	(globalThis as Record<symbol, SessionStyleOverride | undefined>)[SESSION_OVERRIDE_KEY] = override;
+}
+
+export function isToolDensityValue(value: DisplayStyle): value is ToolDensity {
+	return (TOOL_DENSITIES as readonly string[]).includes(value);
 }
 
 function warn(path: string, message: string): void {
-	console.error(`[compact-tools] ${path}: ${message}`);
+	console.warn(`[compact-tools] ${path}: ${message}`);
 }
 
-function isIntegerInRange(value: unknown, minimum: number, maximum: number): value is number {
-	return typeof value === "number" && Number.isInteger(value) && value >= minimum && value <= maximum;
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseChoice<T extends string>(value: unknown, choices: readonly T[], key: string, path: string): T | undefined {
-	if ((choices as readonly unknown[]).includes(value)) return value as T;
-	warn(path, `${key} must be one of ${choices.join(", ")}; using previous value`);
+function isIntegerInRange(value: unknown, min: number, max: number): value is number {
+	return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function parseChoice<T extends string>(
+	value: unknown,
+	choices: readonly T[],
+	name: string,
+	path: string,
+): T | undefined {
+	if (typeof value === "string" && (choices as readonly string[]).includes(value)) {
+		return value as T;
+	}
+	warn(path, `${name} must be ${choices.map((item) => JSON.stringify(item)).join(", ")}; using previous value`);
 	return undefined;
 }
 
-function parseBoolean(value: unknown, previous: boolean, key: string, path: string): boolean {
-	if (value === undefined) return previous;
+function parseBoolean(value: unknown, fallback: boolean, name: string, path: string): boolean {
+	if (value === undefined) return fallback;
 	if (typeof value === "boolean") return value;
-	warn(path, `${key} must be true or false; using previous value`);
-	return previous;
+	warn(path, `${name} must be true or false; using previous value`);
+	return fallback;
 }
 
 function parseTools(value: unknown, path: string): CompactToolName[] | undefined {
 	if (!Array.isArray(value)) {
-		warn(path, "tools must be an array; using previous values");
+		warn(path, "tools must be an array; using previous value");
 		return undefined;
 	}
 	const tools: CompactToolName[] = [];
@@ -94,7 +153,6 @@ function parseAutoCompact(
 		return base;
 	}
 	const result = { ...base };
-	// Any tool name is accepted: a custom tool's entry overrides custom_tools.auto_compact.
 	for (const [name, enabled] of Object.entries(value)) {
 		if (typeof enabled !== "boolean") {
 			warn(path, `auto_compact.${name} must be true or false; using previous value`);
@@ -132,40 +190,69 @@ function parseCustomTools(
 	return result;
 }
 
-export function mergeConfig(base: CompactToolsConfig, value: unknown, path: string): CompactToolsConfig {
-	if (value === undefined) return base;
-	if (!isObject(value)) {
-		warn(path, "expected a JSON object; using previous values");
-		return base;
-	}
-	const mode = value.mode === undefined ? base.mode : (parseChoice<DisplayMode>(value.mode, DISPLAY_MODES, "mode", path) ?? base.mode);
-	const storedStyle = value.style === "claude" ? "classic-rows" : value.style === "codex" ? "exploration-tail" : value.style;
-	const rawStyle = storedStyle === undefined ? undefined : parseChoice<DisplayStyle>(storedStyle, DISPLAY_STYLES, "style", path);
-	const rawDensity = value.density === undefined ? undefined : parseChoice<ToolDensity>(value.density, TOOL_DENSITIES, "density", path);
+function resolveStyleAndDensity(
+	base: Pick<CompactToolsConfig, "style" | "density">,
+	value: Record<string, unknown>,
+	path: string,
+): { style: DisplayStyle; density: ToolDensity } {
+	const storedStyle =
+		value.style === "claude"
+			? "classic-rows"
+			: value.style === "codex"
+				? "exploration-tail"
+				: value.style;
+	const rawStyle =
+		storedStyle === undefined
+			? undefined
+			: parseChoice<DisplayStyle>(storedStyle, DISPLAY_STYLES, "style", path);
+	const rawDensity =
+		value.density === undefined
+			? undefined
+			: parseChoice<ToolDensity>(value.density, TOOL_DENSITIES, "density", path);
+
 	let style: DisplayStyle = base.style;
 	let density: ToolDensity = base.density;
 	if (rawStyle !== undefined) {
-		if ((TOOL_DENSITIES as readonly string[]).includes(rawStyle)) {
+		if (isToolDensityValue(rawStyle)) {
 			style = "density";
-			density = rawStyle as ToolDensity;
+			density = rawStyle;
 		} else {
 			style = rawStyle;
 		}
 	}
 	if (rawDensity !== undefined) {
 		density = rawDensity;
-		if (rawStyle === undefined) {
-			style = "density";
-		}
+		if (rawStyle === undefined) style = "density";
 	}
+	return { style, density };
+}
+
+function parsePreviewLines(base: number, raw: unknown, path: string): number {
+	if (raw === undefined) return base;
+	if (isIntegerInRange(raw, 1, 100)) return raw;
+	warn(path, "previewLines must be 1–100; using previous value");
+	return base;
+}
+
+export function mergeConfig(
+	base: CompactToolsConfig,
+	value: unknown,
+	path: string,
+): CompactToolsConfig {
+	if (value === undefined) return base;
+	if (!isObject(value)) {
+		warn(path, "expected a JSON object; using previous values");
+		return base;
+	}
+	const mode =
+		value.mode === undefined
+			? base.mode
+			: (parseChoice<DisplayMode>(value.mode, DISPLAY_MODES, "mode", path) ?? base.mode);
+	const { style, density } = resolveStyleAndDensity(base, value, path);
 	const tools = value.tools === undefined ? base.tools : (parseTools(value.tools, path) ?? base.tools);
 	const auto_compact = parseAutoCompact(base.auto_compact, value.auto_compact, path);
 	const custom_tools = parseCustomTools(base.custom_tools, value.custom_tools, path);
-	const previewLines = value.previewLines === undefined ? base.previewLines
-		: isIntegerInRange(value.previewLines, 1, 100) ? value.previewLines : base.previewLines;
-	if (value.previewLines !== undefined && !isIntegerInRange(value.previewLines, 1, 100)) {
-		warn(path, "previewLines must be 1–100; using previous value");
-	}
+	const previewLines = parsePreviewLines(base.previewLines, value.previewLines, path);
 	const thinking = parseBoolean(value.thinking, base.thinking, "thinking", path);
 	const working = parseBoolean(value.working, base.working, "working", path);
 	return { mode, style, density, tools, auto_compact, custom_tools, previewLines, thinking, working };
@@ -181,19 +268,100 @@ function readJson(path: string): unknown {
 	}
 }
 
+export function configPath(cwd: string, scope: ConfigScope): string {
+	return scope === "global"
+		? join(getAgentDir(), CONFIG_FILE)
+		: join(cwd, CONFIG_DIR_NAME, CONFIG_FILE);
+}
+
+export function configFileExists(path: string): boolean {
+	return existsSync(path);
+}
+
+export function fileDefinesStyleOrDensity(path: string): boolean {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		return isObject(parsed) && ("style" in parsed || "density" in parsed);
+	} catch {
+		return false;
+	}
+}
+
+export function saveStyle(path: string, style: DisplayStyle): void {
+	const writePath = resolveConfigWritePath(path);
+	let data: Record<string, unknown> = {};
+	let mode = 0o600;
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(writePath, "utf8"));
+		if (!isObject(parsed)) throw new Error("expected a JSON object");
+		data = parsed;
+		mode = statSync(writePath).mode & 0o777;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const payload: Record<string, unknown> = isToolDensityValue(style)
+		? { ...data, style, density: style }
+		: style === "density"
+			? { ...data, style: "density", density: "balanced" }
+			: { ...data, style };
+	writeConfigJsonAtomically(writePath, payload, mode);
+}
+
 export function loadConfig(cwd?: string, projectTrusted = false): CompactToolsConfig {
 	const piUiDensity = loadPiUiUserConfig().toolDensity;
-	const baseConfig: CompactToolsConfig = {
-		...DEFAULT_CONFIG,
-		density: piUiDensity,
-	};
+	const baseConfig: CompactToolsConfig = { ...DEFAULT_CONFIG, density: piUiDensity };
 	const globalPath = join(getAgentDir(), CONFIG_FILE);
 	const legacyGlobal = mergeConfig(baseConfig, readJson(globalPath), globalPath);
 	const explicitDensity = loadExplicitToolDensity();
-	const globalConfig: CompactToolsConfig = explicitDensity && legacyGlobal.style !== "off"
-		? { ...legacyGlobal, style: "density", density: explicitDensity }
-		: legacyGlobal;
+	const globalConfig: CompactToolsConfig =
+		explicitDensity && legacyGlobal.style !== "off"
+			? { ...legacyGlobal, style: "density", density: explicitDensity }
+			: legacyGlobal;
 	if (!cwd || !projectTrusted) return globalConfig;
 	const projectPath = join(cwd, CONFIG_DIR_NAME, CONFIG_FILE);
 	return mergeConfig(globalConfig, readJson(projectPath), projectPath);
+}
+
+export function loadEffectiveConfig(cwd?: string, projectTrusted = false): CompactToolsConfig {
+	const base = loadConfig(cwd, projectTrusted);
+	const override = getSessionStyleOverride();
+	if (!override) return base;
+	if (isToolDensityValue(override.style)) {
+		return { ...base, style: "density", density: override.style };
+	}
+	return {
+		...base,
+		style: override.style,
+		...(override.density ? { density: override.density } : {}),
+	};
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+	return a.length === b.length && a.every((item, idx) => item === b[idx]);
+}
+
+function sameAutoCompact(
+	a: CompactToolsConfig["auto_compact"],
+	b: CompactToolsConfig["auto_compact"],
+): boolean {
+	const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+	for (const key of keys) {
+		if (a[key] !== b[key]) return false;
+	}
+	return true;
+}
+
+/**
+ * Определяет, можно ли применить новую конфигурацию на лету без перезагрузки реестра инструментов.
+ */
+export function canSwitchConfigLive(next: CompactToolsConfig, current: CompactToolsConfig): boolean {
+	return (
+		next.mode === current.mode &&
+		next.previewLines === current.previewLines &&
+		sameStringArray(next.tools, current.tools) &&
+		sameAutoCompact(next.auto_compact, current.auto_compact) &&
+		next.custom_tools.enabled === current.custom_tools.enabled &&
+		next.custom_tools.auto_compact === current.custom_tools.auto_compact &&
+		sameStringArray(next.custom_tools.exclude, current.custom_tools.exclude)
+	);
 }

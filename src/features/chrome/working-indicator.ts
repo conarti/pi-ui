@@ -151,7 +151,7 @@ function formatRelativeTargetPath(rawPath: unknown, cwd?: string): string | unde
 	return truncateToWidth(display, 34, "…");
 }
 
-function humanizeToolName(toolName: string, args: Record<string, unknown>): string {
+export function humanizeToolName(toolName: string, args: Readonly<Record<string, unknown>>): string {
 	const routed =
 		(toolName === "mcp" || toolName.startsWith("mcp__")) && typeof args.tool === "string"
 			? args.tool

@@ -115,7 +115,7 @@ export function languageFromShebang(line: string): string | undefined {
 	if (!shebang) return undefined;
 	const command = basename(shebang[1]!).toLowerCase();
 	if (command !== "env") return INTERPRETER_LANGUAGES[stripVersion(command)];
-	// `env` forwards to the first argument that is not one of its own flags.
+	/* `env` передаёт управление первому аргументу, не являющемуся его собственным флагом. */
 	for (const argument of shebang[2]!.trim().split(/\s+/u)) {
 		if (!argument || argument.startsWith("-") || argument.includes("=")) continue;
 		return INTERPRETER_LANGUAGES[stripVersion(basename(argument).toLowerCase())];
@@ -130,7 +130,7 @@ export function languageFromPath(path: string): string | undefined {
 	const name = basename(path).toLowerCase();
 	const byName = FILENAME_LANGUAGES[name];
 	if (byName) return byName;
-	// `.env`, `.env.local`, and `.env.production` all hold the same KEY=value shape.
+	/* `.env`, `.env.local` и `.env.production` используют единый синтаксис KEY=value. */
 	if (name === ".env" || name.startsWith(".env.")) return "ini";
 	const extension = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : undefined;
 	return extension ? EXTENSION_LANGUAGES[extension] : undefined;

@@ -53,3 +53,19 @@ export function formatDurationMs(elapsedMs: number): string {
 	if (minutes < 60) return `${minutes}m ${remainderSeconds}s`;
 	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${remainderSeconds}s`;
 }
+
+export function evictSettledOrOldest<K, V>(
+	entries: Map<K, V>,
+	maxEntries: number,
+	isSettled: (value: V) => boolean,
+): void {
+	if (entries.size <= maxEntries) return;
+	for (const [key, value] of entries) {
+		if (isSettled(value)) {
+			entries.delete(key);
+			return;
+		}
+	}
+	const oldest = entries.keys().next().value;
+	if (oldest !== undefined) entries.delete(oldest);
+}

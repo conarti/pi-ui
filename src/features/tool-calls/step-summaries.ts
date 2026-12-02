@@ -2,10 +2,13 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, relative } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { formatTildeWorkspacePath } from "../../shared/context-window.ts";
 import { t } from "../../shared/i18n.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
 import { normalizeLineEndings, type RowStatus } from "./core.ts";
 import type { ToolArgs } from "./types.ts";
+
+type TranslationKey = Parameters<typeof t>[0];
 
 export const AGY_TOOL_SUMMARIES_ENTRY_TYPE = "pi-agy-tool-summaries";
 
@@ -26,6 +29,7 @@ const managerSummaryCache = new WeakMap<object, CachedSummaryIndex>();
 const hostSummaryCache = new WeakMap<SessionManager, { sessionId: string; byCallId: Map<string, string> }>();
 const arraySummaryCache = new WeakMap<readonly unknown[], CachedSummaryIndex>();
 const liveSummaryOverrides = new WeakMap<object, { sessionId?: string; entries: Map<string, string> }>();
+const MAX_LIVE_OVERRIDES = 1_000;
 
 function liveEntries(source: SessionSummarySource | readonly unknown[]): Map<string, string> {
 	const sessionId = (source as SessionSummarySource).getSessionId?.();
@@ -36,7 +40,6 @@ function liveEntries(source: SessionSummarySource | readonly unknown[]): Map<str
 	if (existing) managerSummaryCache.delete(source);
 	return entries;
 }
-const MAX_LIVE_OVERRIDES = 1_000;
 
 export function cleanStepSummaryText(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
@@ -44,7 +47,11 @@ export function cleanStepSummaryText(value: unknown): string | undefined {
 	return cleaned.length > 0 ? cleaned : undefined;
 }
 
-export function rememberLiveToolSummary(toolCallId: string, summary: string | undefined, source: SessionSummarySource | readonly unknown[]): void {
+export function rememberLiveToolSummary(
+	toolCallId: string,
+	summary: string | undefined,
+	source: SessionSummarySource | readonly unknown[],
+): void {
 	const cleaned = cleanStepSummaryText(summary);
 	if (!toolCallId || !cleaned) return;
 	const entries = liveEntries(source);
@@ -70,6 +77,16 @@ export function extractInlineToolSummary(args: unknown): string | undefined {
 	return undefined;
 }
 
+function indexSummaryData(data: unknown, target: Map<string, string>): void {
+	if (!data || typeof data !== "object") return;
+	const summaries = (data as { summaries?: unknown }).summaries;
+	if (!summaries || typeof summaries !== "object" || Array.isArray(summaries)) return;
+	for (const [callId, value] of Object.entries(summaries)) {
+		const cleaned = cleanStepSummaryText(value);
+		if (callId && cleaned) target.set(callId, cleaned);
+	}
+}
+
 function scanEntriesIntoMap(
 	entries: readonly unknown[],
 	startIndex: number,
@@ -84,30 +101,25 @@ function scanEntriesIntoMap(
 	}
 }
 
-function indexSummaryData(data: unknown, target: Map<string, string>): void {
-	if (!data || typeof data !== "object") return;
-	const summaries = (data as { summaries?: unknown }).summaries;
-	if (!summaries || typeof summaries !== "object" || Array.isArray(summaries)) return;
-	for (const [callId, value] of Object.entries(summaries)) {
-		const cleaned = cleanStepSummaryText(value);
-		if (callId && cleaned) target.set(callId, cleaned);
-	}
-}
-
 let hostHooksInstalled = false;
+
 function getHostSummaryIndex(manager: SessionManager): Map<string, string> {
 	if (!hostHooksInstalled) {
 		hostHooksInstalled = true;
-		/* У SessionManager нет API для чтения хвоста; обновляем индекс только после успешной записи. */
-		hookMethod(SessionManager.prototype, "appendCustomEntry", "toolCalls.indexSummaryAppend", (self, args, original) => {
-			const result = original.apply(self, args);
-			const host = self as SessionManager;
-			const cached = hostSummaryCache.get(host);
-			if (args[0] === AGY_TOOL_SUMMARIES_ENTRY_TYPE && cached?.sessionId === host.getSessionId()) {
-				indexSummaryData(args[1], cached.byCallId);
-			}
-			return result;
-		});
+		hookMethod(
+			SessionManager.prototype,
+			"appendCustomEntry",
+			"toolCalls.indexSummaryAppend",
+			(self, args, original) => {
+				const result = original.apply(self, args);
+				const host = self as SessionManager;
+				const cached = hostSummaryCache.get(host);
+				if (args[0] === AGY_TOOL_SUMMARIES_ENTRY_TYPE && cached?.sessionId === host.getSessionId()) {
+					indexSummaryData(args[1], cached.byCallId);
+				}
+				return result;
+			},
+		);
 		hookMethod(SessionManager.prototype, "setSessionFile", "toolCalls.resetSummaryIndex", (self, args, original) => {
 			hostSummaryCache.delete(self as SessionManager);
 			return original.apply(self, args);
@@ -122,10 +134,64 @@ function getHostSummaryIndex(manager: SessionManager): Map<string, string> {
 	return byCallId;
 }
 
-/**
- * Разрешает краткую подпись шага для `toolCallId` из inline-полей `toolSummary`/`toolAction`
- * или инкрементального O(1) индекса записей `pi-agy-tool-summaries` в `SessionManager` / массиве.
- */
+function resolveArraySummary(
+	entries: readonly unknown[],
+	toolCallId: string,
+	live: string | undefined,
+): string | undefined {
+	if (entries.length === 0) return live;
+	let cached = arraySummaryCache.get(entries);
+	if (!cached || cached.scannedLength > entries.length) {
+		cached = { scannedCount: 0, scannedLength: 0, byCallId: new Map() };
+		arraySummaryCache.set(entries, cached);
+	}
+	if (cached.scannedLength < entries.length) {
+		scanEntriesIntoMap(entries, cached.scannedLength, cached.byCallId);
+		cached.scannedLength = entries.length;
+		cached.scannedCount = entries.length;
+	}
+	return cached.byCallId.get(toolCallId) ?? live;
+}
+
+function shouldResetManagerCache(
+	cached: CachedSummaryIndex | undefined,
+	entriesLength: number,
+	count: number | undefined,
+): boolean {
+	if (!cached) return true;
+	if (cached.scannedLength > entriesLength) return true;
+	return count !== undefined && count < cached.scannedCount;
+}
+
+function resolveManagerLikeSummary(
+	manager: SessionSummarySource,
+	toolCallId: string,
+	live: string | undefined,
+): string | undefined {
+	const count = typeof manager.getEntryCount === "function" ? manager.getEntryCount() : undefined;
+	let cached = managerSummaryCache.get(manager);
+	if (cached && count !== undefined && cached.scannedCount === count) {
+		return cached.byCallId.get(toolCallId) ?? live;
+	}
+	const entries = manager.getEntries?.() ?? manager.getBranch?.();
+	if (!entries || entries.length === 0) {
+		if (count !== undefined) {
+			managerSummaryCache.set(manager, { scannedCount: count, scannedLength: 0, byCallId: new Map() });
+		}
+		return live;
+	}
+	if (shouldResetManagerCache(cached, entries.length, count)) {
+		cached = { scannedCount: 0, scannedLength: 0, byCallId: new Map() };
+		managerSummaryCache.set(manager, cached);
+	}
+	if (cached!.scannedLength < entries.length) {
+		scanEntriesIntoMap(entries, cached!.scannedLength, cached!.byCallId);
+		cached!.scannedLength = entries.length;
+	}
+	cached!.scannedCount = count ?? entries.length;
+	return cached!.byCallId.get(toolCallId) ?? live;
+}
+
 export function resolveExternalToolSummary(
 	toolCallId: string | undefined,
 	args: unknown,
@@ -138,55 +204,13 @@ export function resolveExternalToolSummary(
 	}
 	if (!toolCallId || !sessionSource) return undefined;
 	const live = liveEntries(sessionSource).get(toolCallId);
-
-	if (Array.isArray(sessionSource)) {
-		if (sessionSource.length === 0) return live;
-		let cached = arraySummaryCache.get(sessionSource);
-		if (!cached || cached.scannedLength > sessionSource.length) {
-			cached = { scannedCount: 0, scannedLength: 0, byCallId: new Map() };
-			arraySummaryCache.set(sessionSource, cached);
-		}
-		if (cached.scannedLength < sessionSource.length) {
-			scanEntriesIntoMap(sessionSource, cached.scannedLength, cached.byCallId);
-			cached.scannedLength = sessionSource.length;
-			cached.scannedCount = sessionSource.length;
-		}
-		return cached.byCallId.get(toolCallId) ?? live;
-	}
-
+	if (Array.isArray(sessionSource)) return resolveArraySummary(sessionSource, toolCallId, live);
 	if (sessionSource instanceof SessionManager) {
 		return getHostSummaryIndex(sessionSource).get(toolCallId) ?? live;
 	}
-
-	const manager = sessionSource as SessionSummarySource;
-	const count = typeof manager.getEntryCount === "function" ? manager.getEntryCount() : undefined;
-	let cached = managerSummaryCache.get(manager);
-	if (cached && count !== undefined && cached.scannedCount === count) {
-		return cached.byCallId.get(toolCallId) ?? live;
-	}
-
-	const entries = manager.getEntries?.() ?? manager.getBranch?.();
-	if (!entries || entries.length === 0) {
-		if (count !== undefined) {
-			managerSummaryCache.set(manager, { scannedCount: count, scannedLength: 0, byCallId: new Map() });
-		}
-		return live;
-	}
-	if (!cached || cached.scannedLength > entries.length || (count !== undefined && count < cached.scannedCount)) {
-		cached = { scannedCount: 0, scannedLength: 0, byCallId: new Map() };
-		managerSummaryCache.set(manager, cached);
-	}
-	if (cached.scannedLength < entries.length) {
-		scanEntriesIntoMap(entries, cached.scannedLength, cached.byCallId);
-		cached.scannedLength = entries.length;
-	}
-	cached.scannedCount = count ?? entries.length;
-	return cached.byCallId.get(toolCallId) ?? live;
+	return resolveManagerLikeSummary(sessionSource as SessionSummarySource, toolCallId, live);
 }
 
-/**
- * Приводит абсолютный путь к относительному от `cwd` или к `~/...` под домашним каталогом.
- */
 export function formatWorkspacePath(rawPath: string, cwd?: string): string {
 	const trimmed = rawPath.trim();
 	if (!trimmed) return "";
@@ -197,10 +221,7 @@ export function formatWorkspacePath(rawPath: string, cwd?: string): string {
 		if (!rel.startsWith("..") && !isAbsolute(rel)) {
 			return rel.replaceAll("\\", "/");
 		}
-		const home = homedir();
-		if (home && (trimmed === home || trimmed.startsWith(`${home}/`))) {
-			return `~${trimmed.slice(home.length)}`;
-		}
+		return formatTildeWorkspacePath(trimmed);
 	}
 	return trimmed;
 }
@@ -218,25 +239,13 @@ export function relativizeCommandPaths(cmd: string, cwd?: string): string {
 	return out;
 }
 
-/**
- * Строит читаемую семантическую сводку для `codemode` по внутренним вызовам `tools.*`,
- * когда внешний `toolSummary` не передан, без вывода сырого JS-сниппета в заголовок.
- */
-export function summarizeCodemodeIntentFallback(
-	args: ToolArgs,
-	status: RowStatus,
-	cwd?: string,
-): { verb: string; target: string } {
-	const code = typeof args.code === "string" ? normalizeLineEndings(stripTerminalSequences(args.code)) : "";
-	const phase = status === "error" ? "failed" : status === "running" ? "running" : "done";
+type StepPhase = "failed" | "running" | "done";
 
-	if (!code.trim()) {
-		return {
-			verb: t(`toolStep.batch.${phase}`),
-			target: "",
-		};
-	}
+function resolveStepPhase(status: RowStatus): StepPhase {
+	return status === "error" ? "failed" : status === "running" ? "running" : "done";
+}
 
+function collectCodemodeTargets(code: string, cwd?: string): { counts: Map<string, number>; fileTargets: string[] } {
 	const counts = new Map<string, number>();
 	for (const match of code.matchAll(/\btools\.([a-zA-Z0-9_]+)\s*\(/gu)) {
 		const tool = match[1]!;
@@ -246,187 +255,169 @@ export function summarizeCodemodeIntentFallback(
 	for (const match of code.matchAll(/\bpath\s*:\s*["'`]([^"'`\n]+)["'`]/gu)) {
 		const p = formatWorkspacePath(match[1]!, cwd);
 		const short = p.includes("/") ? basename(p) : p;
-		if (short && !fileTargets.includes(short)) {
-			fileTargets.push(short);
-		}
+		if (short && !fileTargets.includes(short)) fileTargets.push(short);
 		if (fileTargets.length >= 3) break;
 	}
+	return { counts, fileTargets };
+}
 
+function pushPluralCount(
+	parts: string[],
+	count: number,
+	singularKey: TranslationKey,
+	pluralKey: TranslationKey,
+): void {
+	if (count > 0) parts.push(t(count === 1 ? singularKey : pluralKey, { count }));
+}
+
+function buildCodemodeBatchParts(counts: ReadonlyMap<string, number>): string[] {
+	const parts: string[] = [];
+	const edits = (counts.get("edit") ?? 0) + (counts.get("write") ?? 0);
+	const reads = counts.get("read") ?? 0;
+	const cmds = (counts.get("bash") ?? 0) + (counts.get("powershell") ?? 0);
+	const searches = (counts.get("grep") ?? 0) + (counts.get("find") ?? 0) + (counts.get("ls") ?? 0);
+	pushPluralCount(parts, edits, "toolStep.count.edit", "toolStep.count.edits");
+	pushPluralCount(parts, reads, "toolStep.count.read", "toolStep.count.reads");
+	pushPluralCount(parts, cmds, "toolStep.count.command", "toolStep.count.commands");
+	pushPluralCount(parts, searches, "toolStep.count.search", "toolStep.count.searches");
+	return parts;
+}
+
+export function summarizeCodemodeIntentFallback(
+	args: ToolArgs,
+	status: RowStatus,
+	cwd?: string,
+): { verb: string; target: string } {
+	const code = typeof args.code === "string" ? normalizeLineEndings(stripTerminalSequences(args.code)) : "";
+	const phase = resolveStepPhase(status);
+	if (!code.trim()) return { verb: t(`toolStep.batch.${phase}`), target: "" };
+
+	const { counts, fileTargets } = collectCodemodeTargets(code, cwd);
 	if (counts.size === 1 && counts.has("read") && fileTargets.length > 0) {
-		return {
-			verb: t(`toolStep.read.${phase}`),
-			target: fileTargets.join(", "),
-		};
+		return { verb: t(`toolStep.read.${phase}`), target: fileTargets.join(", ") };
 	}
 	if (counts.size === 1 && (counts.has("edit") || counts.has("write")) && fileTargets.length > 0) {
 		const tool = counts.has("edit") ? "edit" : "write";
-		return {
-			verb: t(`toolStep.${tool}.${phase}`),
-			target: fileTargets.join(", "),
-		};
+		return { verb: t(`toolStep.${tool}.${phase}`), target: fileTargets.join(", ") };
 	}
-
-	const parts: string[] = [];
-	const reads = counts.get("read") ?? 0;
-	const edits = (counts.get("edit") ?? 0) + (counts.get("write") ?? 0);
-	const cmds = (counts.get("bash") ?? 0) + (counts.get("powershell") ?? 0);
-	const searches = (counts.get("grep") ?? 0) + (counts.get("find") ?? 0) + (counts.get("ls") ?? 0);
-
-	if (edits > 0) parts.push(t(edits === 1 ? "toolStep.count.edit" : "toolStep.count.edits", { count: edits }));
-	if (reads > 0) parts.push(t(reads === 1 ? "toolStep.count.read" : "toolStep.count.reads", { count: reads }));
-	if (cmds > 0) parts.push(t(cmds === 1 ? "toolStep.count.command" : "toolStep.count.commands", { count: cmds }));
-	if (searches > 0) parts.push(t(searches === 1 ? "toolStep.count.search" : "toolStep.count.searches", { count: searches }));
-
+	const parts = buildCodemodeBatchParts(counts);
 	if (parts.length > 0) {
 		const fileHint = fileTargets.length > 0 ? ` (${fileTargets.slice(0, 2).join(", ")})` : "";
-		return {
-			verb: t(`toolStep.batch.${phase}`),
-			target: `${parts.join(", ")}${fileHint}`,
-		};
+		return { verb: t(`toolStep.batch.${phase}`), target: `${parts.join(", ")}${fileHint}` };
 	}
-
-	return {
-		verb: t(`toolStep.script.${phase}`),
-		target: "codemode",
-	};
+	return { verb: t(`toolStep.script.${phase}`), target: "codemode" };
 }
 
 function cleanCommandDisplayHint(rawCmd: string, cwd?: string): string {
 	const single = relativizeCommandPaths(rawCmd.replace(/\s+/gu, " ").trim(), cwd);
 	if (!single) return "";
-	if (single.length <= 40 && !single.includes("&&") && !single.includes("|")) {
-		return single;
-	}
-	return "";
+	return single.length <= 40 && !single.includes("&&") && !single.includes("|") ? single : "";
 }
 
 function cleanToolDisplayName(name: string): string {
-	return name
-		.replace(/^antigravity\s+/iu, "")
-		.replace(/^mcp_pi-[0-9a-f]+_pi__/iu, "");
+	return name.replace(/^antigravity\s+/iu, "").replace(/^mcp_pi-[0-9a-f]+_pi__/iu, "");
 }
 
-/**
- * Формирует `{ verb, target }` для заголовка вызова инструмента с приоритетом `toolSummary`,
- * семантическим фолбэком для `codemode` и относительными путями `cwd` / `~/...`.
- */
-export function buildStepHeaderParts(options: {
-	name: string;
-	args: ToolArgs;
-	status: RowStatus;
-	rawPath: string;
-	stepSummary?: string;
-	cwd?: string;
-	expanded?: boolean;
-	summarizeCustomArgs: (args: ToolArgs) => string;
-}): { verb: string; target: string } {
-	const { name, args, status, rawPath, stepSummary, cwd, expanded = false, summarizeCustomArgs } = options;
-	const running = status === "running";
-	const failed = status === "error";
-	const phase = failed ? "failed" : running ? "running" : "done";
-	const relPath = formatWorkspacePath(rawPath, cwd);
-	const summaryVerb = stepSummary && (failed ? t("toolStep.failedSummary", { summary: stepSummary }) : stepSummary);
+function buildReadHeaderParts(
+	args: ToolArgs,
+	relPath: string,
+	phase: StepPhase,
+	summaryVerb?: string,
+): { verb: string; target: string } {
+	const offset = typeof args.offset === "number" && args.offset > 1 ? args.offset : undefined;
+	const limit = typeof args.limit === "number" && args.limit > 0 ? args.limit : undefined;
+	const rangeSuffix =
+		offset !== undefined && limit !== undefined
+			? `:${offset}-${offset + limit - 1}`
+			: offset !== undefined
+				? `:${offset}+`
+				: "";
+	return { verb: summaryVerb || t(`toolStep.read.${phase}`), target: `${relPath}${rangeSuffix}` };
+}
 
-	switch (name) {
-		case "read": {
-			const offset = typeof args.offset === "number" && args.offset > 1 ? args.offset : undefined;
-			const limit = typeof args.limit === "number" && args.limit > 0 ? args.limit : undefined;
-			const rangeSuffix =
-				offset !== undefined && limit !== undefined
-					? `:${offset}-${offset + limit - 1}`
-					: offset !== undefined
-						? `:${offset}+`
-						: "";
-			return {
-				verb: summaryVerb || t(`toolStep.read.${phase}`),
-				target: `${relPath}${rangeSuffix}`,
-			};
-		}
-		case "edit":
-			return {
-				verb: summaryVerb || t(`toolStep.edit.${phase}`),
-				target: relPath,
-			};
-		case "write":
-			return {
-				verb: summaryVerb || t(`toolStep.write.${phase}`),
-				target: relPath,
-			};
-		case "grep": {
-			if (summaryVerb) {
-				return {
-					verb: summaryVerb,
-					target: relPath || "",
-				};
-			}
-			const rawGrepPat = typeof args.pattern === "string" ? args.pattern.replace(/\s+/gu, " ").trim() : "…";
-			const pat = expanded ? rawGrepPat : rawGrepPat.slice(0, 48);
-			return {
-				verb: t(`toolStep.grep.${phase}`),
-				target: relPath ? t("toolStep.pathFilter", { pattern: `/${pat}/`, path: relPath }) : `/${pat}/`,
-			};
-		}
-		case "find": {
-			if (summaryVerb) {
-				return {
-					verb: summaryVerb,
-					target: relPath || "",
-				};
-			}
-			const rawFindPat = typeof args.pattern === "string" ? args.pattern.replace(/\s+/gu, " ").trim() : "…";
-			const pat = expanded ? rawFindPat : rawFindPat.slice(0, 48);
-			return {
-				verb: t(`toolStep.find.${phase}`),
-				target: relPath ? t("toolStep.pathFilter", { pattern: pat, path: relPath }) : pat,
-			};
-		}
-		case "ls":
-			return {
-				verb: summaryVerb || t(`toolStep.ls.${phase}`),
-				target: relPath || ".",
-			};
-		case "bash":
-		case "powershell": {
-			const rawCmd = typeof args.command === "string" ? normalizeLineEndings(stripTerminalSequences(args.command)) : "";
-			if (summaryVerb) {
-				return {
-					verb: summaryVerb,
-					target: cleanCommandDisplayHint(rawCmd, cwd),
-				};
-			}
-			const firstLine = relativizeCommandPaths(rawCmd.split("\n")[0]?.trim() ?? "", cwd);
-			const clipped = expanded
-				? firstLine
-				: firstLine.length > 84
-					? `${firstLine.slice(0, 83).trimEnd()}…`
-					: firstLine;
-			return {
-				verb: t(`toolStep.command.${phase}`),
-				target: clipped || name,
-			};
-		}
-		case "codemode": {
-			if (summaryVerb) {
-				return {
-					verb: summaryVerb,
-					target: "",
-				};
-			}
-			return summarizeCodemodeIntentFallback(args, status, cwd);
-		}
-		default: {
-			const cleanName = cleanToolDisplayName(name);
-			if (summaryVerb) {
-				return {
-					verb: summaryVerb,
-					target: cleanName !== name ? cleanName : "",
-				};
-			}
-			const argText = summarizeCustomArgs(args);
-			return {
-				verb: failed || running ? t(failed ? "toolStep.failedTool" : "toolStep.calling", { name: cleanName }) : cleanName,
-				target: relativizeCommandPaths(argText, cwd),
-			};
-		}
+function buildPatternHeaderParts(
+	kind: "grep" | "find",
+	options: BuildStepHeaderOptions,
+	relPath: string,
+	phase: StepPhase,
+	summaryVerb?: string,
+): { verb: string; target: string } {
+	if (summaryVerb) return { verb: summaryVerb, target: relPath || "" };
+	const rawPat =
+		typeof options.args.pattern === "string" ? options.args.pattern.replace(/\s+/gu, " ").trim() : "…";
+	const pat = options.expanded ? rawPat : rawPat.slice(0, 48);
+	const formattedPat = kind === "grep" ? `/${pat}/` : pat;
+	return {
+		verb: t(`toolStep.${kind}.${phase}`),
+		target: relPath ? t("toolStep.pathFilter", { pattern: formattedPat, path: relPath }) : formattedPat,
+	};
+}
+
+function buildShellHeaderParts(
+	options: BuildStepHeaderOptions,
+	phase: StepPhase,
+	summaryVerb?: string,
+): { verb: string; target: string } {
+	const rawCmd =
+		typeof options.args.command === "string"
+			? normalizeLineEndings(stripTerminalSequences(options.args.command))
+			: "";
+	if (summaryVerb) return { verb: summaryVerb, target: cleanCommandDisplayHint(rawCmd, options.cwd) };
+	const firstLine = relativizeCommandPaths(rawCmd.split("\n")[0]?.trim() ?? "", options.cwd);
+	const clipped = options.expanded
+		? firstLine
+		: firstLine.length > 84
+			? `${firstLine.slice(0, 83).trimEnd()}…`
+			: firstLine;
+	return { verb: t(`toolStep.command.${phase}`), target: clipped || options.name };
+}
+
+export interface BuildStepHeaderOptions {
+	readonly name: string;
+	readonly args: ToolArgs;
+	readonly status: RowStatus;
+	readonly rawPath: string;
+	readonly stepSummary?: string;
+	readonly cwd?: string;
+	readonly expanded?: boolean;
+	readonly summarizeCustomArgs: (args: ToolArgs) => string;
+}
+
+function buildCustomToolHeaderParts(
+	options: BuildStepHeaderOptions,
+	summaryVerb?: string,
+): { verb: string; target: string } {
+	const { name, args, status, cwd, summarizeCustomArgs } = options;
+	const cleanName = cleanToolDisplayName(name);
+	if (summaryVerb) return { verb: summaryVerb, target: cleanName !== name ? cleanName : "" };
+	const argText = summarizeCustomArgs(args);
+	const verb =
+		status === "error" || status === "running"
+			? t(status === "error" ? "toolStep.failedTool" : "toolStep.calling", { name: cleanName })
+			: cleanName;
+	return { verb, target: relativizeCommandPaths(argText, cwd) };
+}
+
+export function buildStepHeaderParts(options: BuildStepHeaderOptions): { verb: string; target: string } {
+	const { name, args, status, rawPath, stepSummary, cwd } = options;
+	const phase = resolveStepPhase(status);
+	const relPath = formatWorkspacePath(rawPath, cwd);
+	const summaryVerb =
+		stepSummary && (status === "error" ? t("toolStep.failedSummary", { summary: stepSummary }) : stepSummary);
+
+	if (name === "read") return buildReadHeaderParts(args, relPath, phase, summaryVerb);
+	if (name === "edit" || name === "write") {
+		return { verb: summaryVerb || t(`toolStep.${name}.${phase}`), target: relPath };
 	}
+	if (name === "grep" || name === "find") {
+		return buildPatternHeaderParts(name, options, relPath, phase, summaryVerb);
+	}
+	if (name === "ls") return { verb: summaryVerb || t(`toolStep.ls.${phase}`), target: relPath || "." };
+	if (name === "bash" || name === "powershell") {
+		return buildShellHeaderParts(options, phase, summaryVerb);
+	}
+	if (name === "codemode") {
+		return summaryVerb ? { verb: summaryVerb, target: "" } : summarizeCodemodeIntentFallback(args, status, cwd);
+	}
+	return buildCustomToolHeaderParts(options, summaryVerb);
 }

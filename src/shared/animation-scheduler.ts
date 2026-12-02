@@ -427,3 +427,31 @@ export function paintRunningCommandBar(
 export function renderComposerWorkingFrame(options?: WaveSampleOptions): string {
 	return paintPolarisStar({ ...options, row: 0 });
 }
+
+export const PERIODIC_TICK_MS = 80;
+
+/**
+ * Подписывает слушатель на общий анимационный планировщик с заданным периодом в миллисекундах.
+ */
+export function subscribePeriodicTicks(
+	listener: () => void,
+	periodMs = PERIODIC_TICK_MS,
+	onStop?: () => void,
+): () => void {
+	if (!Number.isFinite(periodMs) || periodMs <= 0) {
+		throw new RangeError("Animation period must be positive and finite");
+	}
+	if (periodMs <= BREATHING_TICK_MS) {
+		return subscribeAnimationTicks(() => {
+			listener();
+		}, onStop);
+	}
+	let elapsed = 0;
+	return subscribeAnimationTicks((_elapsedMs, deltaMs) => {
+		elapsed += deltaMs;
+		if (elapsed < periodMs) return;
+		elapsed %= periodMs;
+		listener();
+	}, onStop);
+}
+

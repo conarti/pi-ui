@@ -60,6 +60,10 @@ _Avoid_: Tool theme, compact mode, vendor style
 The quiet summary row beneath each assistant step and turn reply showing first-token latency (`ttft`), streaming throughput (`tok/s`), and total turn duration (`Worked for …` on final steps), opening session usage statistics on click. When consecutive tool steps fold into a collapsed group, intermediate step rows fold with them and only the last displayable step row surfaces beneath the group.
 _Avoid_: Stamp footer, step timer, token footer
 
+**Silent Mode**:
+The toggleable transcript posture (`/silent`, `ctrl+'`) that hides intermediate assistant steps, thinking blocks, tool-call rows, and transient status notices so only user prompts and final assistant replies remain visible, showing a quiet breathing bar under the active prompt while working.
+_Avoid_: Quiet mode, answer-only view, zen mode
+
 ### Overlays
 
 **Modal Card**:

@@ -1,11 +1,19 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
-import { restoreDefaultWorkingIndicator, setComposerWorkingSuppressed } from "../chrome/index.ts";
-import { onTick } from "./clock.ts";
-import { colorizeRgb, interpolateRgb, paletteOf } from "./color.ts";
-import { progressGlow, type ColorRamp, type ThinkingLevel } from "./palette.ts";
-import type { ToolArgs } from "./types.ts";
-
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import { subscribePeriodicTicks } from "../../shared/animation-scheduler.ts";
+import { themeFgRgb } from "../../shared/ansi.ts";
+import {
+	interpolateRgb,
+	paletteOf,
+	progressGlow,
+	type ColorRamp,
+	type ThinkingLevel,
+} from "../../shared/theme-contrast.ts";
+import {
+	humanizeToolName,
+	restoreDefaultWorkingIndicator,
+	setComposerWorkingSuppressed,
+} from "../chrome/index.ts";
 
 const TOOL_PROGRESS_MESSAGES: Readonly<Record<string, string>> = {
 	read: "Reading file…",
@@ -18,27 +26,13 @@ const TOOL_PROGRESS_MESSAGES: Readonly<Record<string, string>> = {
 	ls: "Listing files…",
 };
 
-function humanizeToolName(toolName: string, args: ToolArgs): string {
-	const routedName = (toolName === "mcp" || toolName.startsWith("mcp__")) && typeof args.tool === "string"
-		? args.tool
-		: toolName;
-	const readableName = stripTerminalSequences(routedName)
-		.replace(/[\u0000-\u001f\u007f]/gu, " ")
-		.replace(/^mcp__/iu, "")
-		.replace(/[_-]mcp$/iu, "")
-		.replace(/([A-Z]+)([A-Z][a-z])/gu, "$1 $2")
-		.replace(/([a-z\d])([A-Z])/gu, "$1 $2")
-		.replace(/[_-]+/gu, " ")
-		.replace(/\s+/gu, " ")
-		.trim();
-	return truncateToWidth(readableName, 40, "…");
-}
-
-/** Keep the working row calm and private; invocation details remain in the tool card. */
-export function formatToolProgress(toolName: string, args: ToolArgs): string {
+export function formatToolProgress(
+	toolName: string,
+	args: Readonly<Record<string, unknown>>,
+): string {
 	const builtInMessage = TOOL_PROGRESS_MESSAGES[toolName];
 	if (builtInMessage) return builtInMessage;
-	const displayName = humanizeToolName(toolName, args);
+	const displayName = truncateToWidth(humanizeToolName(toolName, args), 40, "…");
 	return displayName ? `Using ${displayName}…` : "Running tool…";
 }
 
@@ -46,50 +40,53 @@ function glowRadius(length: number): number {
 	return Math.max(2, Math.min(8, Math.ceil(length / 4)));
 }
 
-
-function paintGlowFrame(message: string, frame: number, theme: Theme, glow: ColorRamp | undefined): string {
+function paintGlowFrame(
+	message: string,
+	frame: number,
+	theme: Theme,
+	glow: ColorRamp | undefined,
+): string {
 	const characters = [...message];
 	if (characters.length === 0) return "";
 	const radius = glowRadius(characters.length);
-	const center = frame % (characters.length + radius * 2) - radius;
-	// Reached only when the level's color did not resolve, so the sweep falls back to names
-	// every theme carries rather than to the one that just failed.
+	const center = (frame % (characters.length + radius * 2)) - radius;
 	if (!glow) {
-		return characters.map((character, index) =>
-			theme.fg(Math.abs(index - center) < radius ? "text" : "muted", character)).join("");
+		return characters
+			.map((character, index) => theme.fg(Math.abs(index - center) < radius ? "text" : "muted", character))
+			.join("");
 	}
-	return characters.map((character, index) => {
-		const distance = Math.abs(index - center);
-		const strength = Math.max(0, 1 - distance / radius);
-		return colorizeRgb(theme, interpolateRgb(glow.from, glow.to, strength), character);
-	}).join("");
+	return characters
+		.map((character, index) => {
+			const distance = Math.abs(index - center);
+			const strength = Math.max(0, 1 - distance / radius);
+			return themeFgRgb(theme, interpolateRgb(glow.from, glow.to, strength), character);
+		})
+		.join("");
 }
 
 function createGlowFrames(message: string, theme: Theme, level: ThinkingLevel): string[] {
 	const length = [...message].length;
 	if (length === 0) return [""];
-	// One ramp for the whole cycle; only the sweep position changes between frames.
 	const glow = progressGlow(theme, level);
 	return Array.from({ length: length + glowRadius(length) * 2 }, (_, frame) =>
-		paintGlowFrame(message, frame, theme, glow));
+		paintGlowFrame(message, frame, theme, glow),
+	);
 }
 
-/** Owns Pi's single working row so animation remains continuous across thinking and tool execution. */
-export class ProgressController {
+/**
+ * Управляет фазовой строкой рабочего состояния при `compact-tools.json` `working: true`.
+ */
+export class WorkingProgressController {
 	private context: ExtensionContext | undefined;
 	private readonly activeTools = new Map<string, string>();
 	private message: string | undefined;
 	private frames: string[] = [];
-	/** The palette `frames` were painted with. */
 	private paintedFor: object | undefined;
 	private frame = 0;
-	/** Stops this label's share of the animation clock. */
 	private stopTicking: (() => void) | undefined;
 	private level: ThinkingLevel = "medium";
 
 	constructor(private readonly pi: ExtensionAPI) {
-		// Keep only the current phase/active calls while detached. No UI work or
-		// clock runs, but re-enabling mid-stream can resume the correct label.
 		pi.on("agent_start", () => {
 			this.setMessage("Thinking…");
 		});
@@ -97,11 +94,16 @@ export class ProgressController {
 			const type = event.assistantMessageEvent?.type;
 			if (type === "thinking_start" || type === "thinking_delta") this.setMessage("Thinking…");
 			else if (type === "text_start" || type === "text_delta") this.setMessage("Responding…");
-			else if (type === "toolcall_start" || type === "toolcall_delta") this.setMessage("Preparing tools…");
+			else if (type === "toolcall_start" || type === "toolcall_delta") {
+				this.setMessage("Preparing tools…");
+			}
 		});
 		pi.on("tool_execution_start", (event) => {
 			if (typeof event.toolName !== "string") return;
-			const message = formatToolProgress(event.toolName, event.args ?? {});
+			const rawArgs = typeof event.args === "object" && event.args !== null
+				? (event.args as Record<string, unknown>)
+				: {};
+			const message = formatToolProgress(event.toolName, rawArgs);
 			this.activeTools.set(event.toolCallId, message);
 			this.setMessage(message);
 		});
@@ -110,11 +112,6 @@ export class ProgressController {
 			const remaining = [...this.activeTools.values()].at(-1);
 			this.setMessage(remaining ?? "Processing results…");
 		});
-		// agent_end closes one low-level run, after which Pi may still retry, compact,
-		// or continue from a settlement boundary. Pi hides its own working row at that
-		// point and rebuilds it at the next turn_start from the message last set here,
-		// so releasing the label at agent_end makes a retried turn reappear under Pi's
-		// default label. Release it at the final settlement instead.
 		pi.on("turn_start", () => {
 			if (this.context && this.message && !this.stopTicking) {
 				this.startTicking();
@@ -130,13 +127,11 @@ export class ProgressController {
 		pi.on("thinking_level_select", (event) => {
 			if (!this.context || event.level === this.level) return;
 			this.level = event.level;
-			// Recolor in place: the label and its animation phase are unchanged.
 			this.frames = [];
 			this.renderMessage();
 		});
 	}
 
-	/** Guarded, like the Theme accessors, so a host supplying a partial API cannot break binding. */
 	private readLevel(): void {
 		if (typeof this.pi.getThinkingLevel === "function") this.level = this.pi.getThinkingLevel();
 	}
@@ -145,7 +140,7 @@ export class ProgressController {
 		this.stopAnimation();
 		this.context = ctx;
 		this.readLevel();
-		const message = resume && ctx.isIdle?.() === false ? this.message ?? "Thinking…" : undefined;
+		const message = resume && ctx.isIdle?.() === false ? (this.message ?? "Thinking…") : undefined;
 		if (!message) this.activeTools.clear();
 		this.message = undefined;
 		this.frames = [];
@@ -163,12 +158,18 @@ export class ProgressController {
 		if (!preservePhase) this.activeTools.clear();
 		if (!preservePhase) this.message = undefined;
 		this.frames = [];
-		try { context?.ui.setWorkingMessage(); }
-		finally { restoreDefaultWorkingIndicator(context); }
+		try {
+			context?.ui.setWorkingMessage();
+		} finally {
+			restoreDefaultWorkingIndicator(context);
+		}
 	}
 
 	private setMessage(message: string): void {
-		if (!this.context) { this.message = message; return; }
+		if (!this.context) {
+			this.message = message;
+			return;
+		}
 		if (this.message === message && this.stopTicking) return;
 		this.message = message;
 		this.frames = [];
@@ -179,7 +180,7 @@ export class ProgressController {
 
 	private startTicking(): void {
 		if (this.stopTicking) return;
-		this.stopTicking = onTick(
+		this.stopTicking = subscribePeriodicTicks(
 			() => {
 				this.frame++;
 				this.renderMessage();
@@ -193,8 +194,6 @@ export class ProgressController {
 
 	private renderMessage(): void {
 		if (!this.message || !this.context) return;
-		// Painted once per label, level, and palette: a theme switch, or the system theme
-		// following the terminal from dark to light, repaints on the next frame.
 		const theme = this.context.ui.theme;
 		const palette = paletteOf(theme);
 		if (this.frames.length === 0 || this.paintedFor !== palette) {

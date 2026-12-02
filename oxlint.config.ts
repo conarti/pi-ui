@@ -24,11 +24,8 @@ const ALLOWED_FS_SRC_FILES = [
 	"src/features/prompt-chips/clipboard.ts",
 	"src/features/prompt-chips/index.ts",
 	"src/features/prompt-suggestion/supersede-external.ts",
-	"src/features/tool-calls/command.ts",
 	"src/features/tool-calls/config.ts",
-	"src/features/tool-calls/index.ts",
 	"src/features/tool-calls/runtime.ts",
-	"src/features/tool-calls/thinking.ts",
 	"src/shared/atomic-config-file.ts",
 	"src/shared/link-targets.ts",
 	"src/shared/pi-ui-config.ts",
@@ -45,6 +42,7 @@ const PURE_UNIT_TEST_FILES = [
 	"tests/prompt-chips.test.ts",
 	"tests/quotes.test.ts",
 	"tests/shell-analysis.test.ts",
+	"tests/tool-group-core.test.ts",
 	"tests/viewport-chrome-geometry.test.ts",
 ];
 
