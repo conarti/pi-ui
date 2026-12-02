@@ -17,7 +17,8 @@ import {
 	type HitBox,
 	type RgbTuple,
 } from "../../shared/ansi.ts";
-import { getActiveComposerEditor, type ComposerEditorPort } from "../../shared/composer-port.ts";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
+import type { ChromeComposerAccess } from "./composer-draft-core.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import {
@@ -43,7 +44,7 @@ import {
 	type QueuedItemKind,
 	type QueuedMessageEntry,
 	type QueuedPayload,
-} from "../../shared/host-session-queues.ts";
+} from "./session-queues.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { isSlotOwnedByPiUi } from "../../shared/slot-arbitration.ts";
@@ -99,12 +100,12 @@ export async function removeQueuedMidTurnItem(
 export async function editQueuedMidTurnItem(
 	kind: QueuedItemKind,
 	index: number,
-	editor?: ComposerEditorPort,
+	editor?: ChromeComposerAccess,
 ): Promise<boolean> {
 	const mode = getActiveInteractiveMode();
 	const runtime = getActiveHostRuntime();
 	if (!mode || !runtime) return false;
-	const targetEditor = editor ?? getActiveComposerEditor();
+	const targetEditor = editor ?? getActiveComposerEditor<ChromeComposerAccess>();
 	const composer = getFocusedHostComponent(runtime.tui) === targetEditor ? targetEditor : undefined;
 	const ui = runtime.ctx.ui;
 	const current = ui.getEditorText();
@@ -145,7 +146,7 @@ export async function sendNowTopQueuedMidTurnItem(): Promise<boolean> {
 
 export async function sendNowDraftMidTurn(
 	text: string,
-	editor?: ComposerEditorPort,
+	editor?: ChromeComposerAccess,
 ): Promise<boolean> {
 	const trimmed = text.trim();
 	if (!trimmed) return false;
@@ -153,7 +154,7 @@ export async function sendNowDraftMidTurn(
 	if (!mode || isHostSendNowInFlight()) return false;
 	const remaining: HostQueuedSnapshot | undefined = snapshotHostQueues(mode);
 	if (!remaining) return false;
-	const targetEditor = editor ?? getActiveComposerEditor();
+	const targetEditor = editor ?? getActiveComposerEditor<ChromeComposerAccess>();
 	targetEditor?.addToHistory?.(trimmed);
 	targetEditor?.setText("");
 	mode.clearAllQueues();

@@ -27,7 +27,7 @@ import {
 	PI_UI_OWNER_ID,
 	registerSlotOwnershipChangeListener,
 } from "../../shared/slot-arbitration.ts";
-import { runAppAction, setAppActionRunner, setRequestRender } from "../../shared/ui-action-bridge.ts";
+import { registerSessionActions, runAppAction } from "../../shared/ui-action-bridge.ts";
 import { sanitizePromptDraftOrHistoryText } from "../prompt-chips/index.ts";
 import { computeChipAutoSpaceInsertion } from "./composer-atomic-nav.ts";
 import * as core from "./composer-draft-core.ts";
@@ -68,9 +68,10 @@ export interface PiUiComposerDeps {
 	readonly getTheme: () => Theme;
 }
 
-export class PiUiComposerEditor extends CustomEditor implements port.ComposerEditorPort {
+export class PiUiComposerEditor extends CustomEditor implements core.ChromeComposerAccess {
 	private deps: PiUiComposerDeps;
 	private editorHovered = false;
+	private lastPointer: core.ComposerPointerSnapshot | undefined;
 	private hoveredBadge: string | null = null;
 	private topHits: HitBox[] = [];
 	private bottomHits: HitBox[] = [];
@@ -154,11 +155,42 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 
 	dispose(): void { this.clearTransientHint(); }
 
+	private emitPointerOrCursorChange(
+		mode: "preserve-pointer" | "clear-pointer" | "clear-hover" | core.ComposerPointerSnapshot,
+	): void {
+		if (mode === "clear-hover") {
+			this.editorHovered = false;
+			this.lastPointer = undefined;
+		} else if (mode === "clear-pointer") {
+			this.lastPointer = undefined;
+		} else if (mode !== "preserve-pointer") {
+			this.lastPointer = mode;
+		}
+		const pointer = this.editorHovered ? this.lastPointer : undefined;
+		const totalWidth = pointer?.width ?? this.tui?.terminal?.columns ?? 80;
+		const { leftOffset, visualLines } = this.resolveBoxLayout(totalWidth);
+		const info = ei.resolveComposerPointerInfo({
+			editor: this,
+			tui: this.tui,
+			focused: this.focused,
+			hovered: this.editorHovered,
+			pointer,
+			renderedBoxHeight: this.getRenderedBoxHeight(),
+			leftOffset,
+			visualLines,
+		});
+		port.dispatchComposerPointerOrCursorChange(info, this);
+	}
+
+	syncPointerState(options?: { readonly clearHover?: boolean }): void {
+		this.emitPointerOrCursorChange(options?.clearHover ? "clear-hover" : "preserve-pointer");
+	}
+
 	clearDraftWithUndo(): void {
 		const preSnap = port.getComposerHooks()?.captureUndoState?.(this);
 		this.clearTransientHint();
 		this.setTextWithUndoSnapshot("", preSnap);
-		port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+		this.emitPointerOrCursorChange("clear-pointer");
 		this.tui.requestRender();
 	}
 
@@ -166,7 +198,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		this.clearTransientHint();
 		ei.callEditorUndo(this);
 		if (ei.callEditorIsEmpty(this)) this.acceptedSuggestionUndoArmed = false;
-		port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+		this.emitPointerOrCursorChange("clear-pointer");
 		this.tui.requestRender();
 	}
 
@@ -181,7 +213,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 			setFlags: (applying, restoring) => { this.applyingRedo = applying; this.restoringUndo = restoring; },
 			notifyChange: (text) => this.onChange?.(text),
 		});
-		port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+		this.emitPointerOrCursorChange("clear-pointer");
 		this.tui.requestRender();
 		return true;
 	}
@@ -200,7 +232,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 	acceptTextWithUndoSnapshot(text: string): void {
 		this.setTextWithUndoSnapshot(text, port.getComposerHooks()?.captureUndoState?.(this));
 		this.acceptedSuggestionUndoArmed = true;
-		port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+		this.emitPointerOrCursorChange("clear-pointer");
 		this.tui.requestRender();
 	}
 
@@ -240,57 +272,6 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		super.addToHistory?.(
 			sanitizePromptDraftOrHistoryText(text, { cwd: this.deps.ctx.cwd, rewriteImageMarkers: true }),
 		);
-	}
-
-	getVisualSlice(visualLineIndex: number, totalWidth?: number): port.ComposerVisualSlice | undefined {
-		const state = ei.getEditorState(this);
-		const { visualLines } = this.resolveBoxLayout(totalWidth ?? this.tui?.terminal?.columns ?? 80);
-		return core.buildComposerVisualSlice(
-			state.lines,
-			state.cursorLine,
-			state.cursorCol,
-			visualLines,
-			visualLineIndex,
-		);
-	}
-
-	findSpanColumnAtMouse<TSpan extends { readonly start: number; readonly end: number }>(
-		mouseX: number,
-		mouseY: number,
-		totalWidth: number,
-		findSpans: (logicalLine: string) => ReadonlyArray<TSpan>,
-	) {
-		const state = ei.getEditorState(this);
-		const { leftOffset, visualLines } = this.resolveBoxLayout(totalWidth);
-		return core.hitTestComposerSpanAtMouse({
-			mouseX,
-			mouseY,
-			leftOffset,
-			visibleRows: ei.getEditorRenderedVisibleLineCount(this) ?? Math.max(1, state.lines.length),
-			scrollOffset: ei.getEditorScrollOffset(this),
-			lines: state.lines,
-			visualLines,
-			findSpans,
-		});
-	}
-
-	findSpanColumnAtCursor<TSpan extends { readonly start: number; readonly end: number }>(
-		totalWidth: number,
-		findSpans: (logicalLine: string) => ReadonlyArray<TSpan>,
-	) {
-		const state = ei.getEditorState(this);
-		const { leftOffset, visualLines } = this.resolveBoxLayout(totalWidth);
-		return core.hitTestComposerSpanAtCursor({
-			focused: this.focused,
-			leftOffset,
-			visibleRows: ei.getEditorRenderedVisibleLineCount(this) ?? Math.max(1, visualLines.length),
-			scrollOffset: ei.getEditorScrollOffset(this),
-			lines: state.lines,
-			cursorLine: state.cursorLine,
-			cursorCol: state.cursorCol,
-			visualLines,
-			findSpans,
-		});
 	}
 
 	syncDraftLinesWithCursor(
@@ -400,7 +381,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		if (this.isDraftCompletelyEmpty() && port.dispatchComposerEmptyDraftInput(data, this)) {
 			this.clearTransientHint();
 			this.lastEmptyEscAt = 0;
-			port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+			this.emitPointerOrCursorChange("clear-pointer");
 			this.tui.requestRender();
 			return true;
 		}
@@ -457,7 +438,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 			notifyChange: (text) => this.onChange?.(text),
 		});
 		if (!deleted) return false;
-		port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+		this.emitPointerOrCursorChange("clear-pointer");
 		this.tui.requestRender();
 		return true;
 	}
@@ -469,8 +450,8 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 			case "send-now-queued": void sendNowTopQueuedMidTurnItem(); return true;
 			case "queue-followup": this.lastQueuedAt = Date.now(); runAppAction("app.message.followUp"); return true;
 			case "submit-steer": this.lastQueuedAt = Date.now(); this.onSubmit?.(decision.expanded); return true;
-			case "submit-idle": super.handleInput("\r"); port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this); return true;
-			case "insert-newline": ei.callBaseEditorHandleInput(this, "\n"); port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this); return true;
+			case "submit-idle": super.handleInput("\r"); this.emitPointerOrCursorChange("clear-pointer"); return true;
+			case "insert-newline": ei.callBaseEditorHandleInput(this, "\n"); this.emitPointerOrCursorChange("clear-pointer"); return true;
 			case "passthrough": return false;
 		}
 	}
@@ -488,7 +469,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		if (!inPaste && data.length === 0) return;
 
 		if (inPaste) {
-			ei.handleComposerInPasteInput(this, data, this.editorHovered);
+			ei.handleComposerInPasteInput(this, data, () => this.emitPointerOrCursorChange("clear-pointer"));
 			return;
 		}
 		if (this.handleComposerShortcuts(data) || port.dispatchComposerInterceptInput(data, this)) {
@@ -498,7 +479,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 
 		if (data.includes("\x1b[200~")) {
 			ei.callBaseEditorHandleInput(this, data);
-			port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+			this.emitPointerOrCursorChange("clear-pointer");
 			return;
 		}
 
@@ -521,7 +502,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		} finally {
 			this.onExtensionShortcut = savedShortcut;
 		}
-		port.dispatchComposerPointerOrCursorChange({ hovered: this.editorHovered }, this);
+		this.emitPointerOrCursorChange("clear-pointer");
 	}
 
 	private abortActiveTurn(): void {
@@ -533,6 +514,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		readonly rowIdx: number;
 		readonly visualIdx: number;
 		readonly rawLine: string;
+		readonly visualLines: readonly core.ComposerVisualLineEntry[];
 		readonly innerWidth: number;
 		readonly isEmpty: boolean;
 		readonly activePlaceholder: string | undefined;
@@ -546,10 +528,13 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 				placeholderText: params.activePlaceholder ?? port.COMPOSER_PLACEHOLDER,
 			});
 		}
-		const hooks = port.getComposerHooks();
-		const decorated = hooks?.decorateRenderedLine
-			? hooks.decorateRenderedLine(params.rawLine, params.visualIdx, this)
-			: params.rawLine;
+		const decorated = ei.decorateComposerBodyLine({
+			editor: this,
+			rawLine: params.rawLine,
+			visualIdx: params.visualIdx,
+			visualLines: params.visualLines,
+			theme: params.theme,
+		});
 		return fitExactComposerWidth(decorated, params.innerWidth);
 	}
 
@@ -604,6 +589,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		this.topHits = topRendered.hits;
 
 		const out: string[] = [topRendered.line];
+		const { visualLines } = this.resolveBoxLayout(width);
 		for (let i = 0; i < plan.visibleRows; i += 1) {
 			const visualIdx = scrollOffset + i;
 			const leftPrefix =
@@ -614,6 +600,7 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 				rowIdx: i,
 				visualIdx,
 				rawLine: plan.visibleBodyRawLines[i] ?? "",
+				visualLines,
 				innerWidth,
 				isEmpty,
 				activePlaceholder,
@@ -654,26 +641,28 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 	): boolean {
 		if (!inBox) {
 			if (!this.editorHovered && !this.hoveredBadge) return false;
-			this.editorHovered = false;
 			this.hoveredBadge = null;
-			port.dispatchComposerPointerOrCursorChange({ hovered: false }, this);
+			this.emitPointerOrCursorChange("clear-hover");
 			return true;
 		}
 		claimHover(this, () => {
 			if (!this.editorHovered && !this.hoveredBadge) return;
-			this.editorHovered = false;
 			this.hoveredBadge = null;
-			port.dispatchComposerPointerOrCursorChange({ hovered: false }, this);
+			this.emitPointerOrCursorChange("clear-hover");
 			this.tui.requestRender();
 		});
-		port.dispatchComposerPointerOrCursorChange(core.buildComposerPointerInfo(event, true, totalWidth), this);
 		const nextBadge = core.findComposerBorderHit(event.x, event.y, bottomBorderRow, this.topHits, this.bottomHits)?.id ?? null;
-		if (!this.editorHovered || nextBadge !== this.hoveredBadge) {
-			this.editorHovered = true;
-			this.hoveredBadge = nextBadge;
-			return true;
-		}
-		return false;
+		const changed = !this.editorHovered || nextBadge !== this.hoveredBadge;
+		this.editorHovered = true;
+		this.hoveredBadge = nextBadge;
+		this.emitPointerOrCursorChange({
+			x: event.x,
+			y: event.y,
+			screenX: event.screenX,
+			screenY: event.screenY,
+			width: totalWidth,
+		});
+		return changed;
 	}
 
 	private handleMouseWheel(
@@ -738,10 +727,13 @@ export class PiUiComposerEditor extends CustomEditor implements port.ComposerEdi
 		const translatedX = Math.max(0, Math.min(innerWidth, event.x - leftOffset));
 		const superResult = super.handleMouse({ ...event, x: translatedX, width: translatedWidth });
 		if (event.type === "click") {
-			port.dispatchComposerPointerOrCursorChange(
-				core.buildComposerPointerInfo(event, this.editorHovered, totalWidth),
-				this,
-			);
+			this.emitPointerOrCursorChange({
+				x: event.x,
+				y: event.y,
+				screenX: event.screenX,
+				screenY: event.screenY,
+				width: totalWidth,
+			});
 		}
 		return hoverStateChanged
 			? { ...(superResult ?? { handled: true }), handled: true, render: true }
@@ -767,14 +759,16 @@ export function mountComposer(pi: ExtensionAPI, ctx: ExtensionContext): void {
 				? (existing.updateDeps(deps), existing)
 				: new PiUiComposerEditor(tui, editorTheme, keybindings, deps);
 		setActiveComposerEditor(editor);
-		setRequestRender(() => tui.requestRender());
-		setAppActionRunner((actionId: string): boolean => {
-			const handler = editor.actionHandlers.get(actionId as AppKeybinding);
-			if (typeof handler === "function") {
-				handler();
-				return true;
-			}
-			return false;
+		registerSessionActions({
+			requestRender: () => tui.requestRender(),
+			runAppAction: (actionId: string): boolean => {
+				const handler = editor.actionHandlers.get(actionId as AppKeybinding);
+				if (typeof handler === "function") {
+					handler();
+					return true;
+				}
+				return false;
+			},
 		});
 		return editor;
 	};

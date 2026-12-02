@@ -7,7 +7,12 @@ import { Type } from "typebox";
 import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { getSessionWorkflow } from "../src/shared/session-workflow.ts";
-import { requestRender, runAppAction } from "../src/shared/ui-action-bridge.ts";
+import {
+	hasSessionAction,
+	requestRender,
+	runAppAction,
+	SESSION_ACTION_NAMES,
+} from "../src/shared/ui-action-bridge.ts";
 import {
 	contentText,
 	createInteractiveHarness,
@@ -497,5 +502,76 @@ describe("Session Workflow on real InteractiveMode", () => {
 		await harness.dispose();
 		harness = undefined;
 		expect(runAppAction("app.model.select")).toBe(false);
+	});
+
+	it("binds all five session action bus handlers on startup, re-binds across /reload, /new, and session resume, and clears every handler on session_shutdown", async () => {
+		const sessionDir = createTempDir();
+		const sessionManager = SessionManager.create(sessionDir, sessionDir);
+		sessionManager.appendMessage({
+			role: "user",
+			content: "Initial prompt",
+			timestamp: Date.now(),
+		});
+		const sessionFile = sessionManager.getSessionFile()!;
+
+		harness = await createInteractiveHarness({ width: 100, height: 32, sessionManager });
+
+		for (const action of SESSION_ACTION_NAMES) {
+			expect(hasSessionAction(action)).toBe(true);
+		}
+
+		await openSlashWithoutWaiting(harness, "/mode");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		await harness.pressKey("\x1b");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(false);
+
+		await harness.reload();
+		for (const action of SESSION_ACTION_NAMES) {
+			expect(hasSessionAction(action)).toBe(true);
+		}
+
+		await openSlashWithoutWaiting(harness, "/mode");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		await harness.pressKey("\x1b");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(false);
+
+		await harness.submitInput("/new");
+		for (const action of SESSION_ACTION_NAMES) {
+			expect(hasSessionAction(action)).toBe(true);
+		}
+
+		await openSlashWithoutWaiting(harness, "/palette");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		await harness.pressKey("\x1b");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(false);
+
+		await harness.dispose();
+		harness = undefined;
+
+		for (const action of SESSION_ACTION_NAMES) {
+			expect(hasSessionAction(action)).toBe(false);
+		}
+
+		harness = await createInteractiveHarness({
+			width: 100,
+			height: 32,
+			sessionManager: SessionManager.open(sessionFile),
+		});
+
+		for (const action of SESSION_ACTION_NAMES) {
+			expect(hasSessionAction(action)).toBe(true);
+		}
+
+		await openSlashWithoutWaiting(harness, "/mode");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		await harness.pressKey("\x1b");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(false);
+
+		await harness.dispose();
+		harness = undefined;
+
+		for (const action of SESSION_ACTION_NAMES) {
+			expect(hasSessionAction(action)).toBe(false);
+		}
 	});
 });

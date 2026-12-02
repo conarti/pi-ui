@@ -1,12 +1,13 @@
-import type { ExtensionContext, KeybindingsManager } from "@earendil-works/pi-coding-agent";
-import { Editor } from "@earendil-works/pi-tui";
+import type { ExtensionContext, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { Editor, type Component, type TUI } from "@earendil-works/pi-tui";
 import {
 	dispatchComposerDraftChanged,
 	dispatchComposerInterceptInput,
-	dispatchComposerPointerOrCursorChange,
 	getComposerHooks,
 	type ComposerEditorPort,
+	type ComposerPointerInfo,
 } from "../../shared/composer-port.ts";
+import { resolveComponentScreenY } from "../../shared/host-tui-tree.ts";
 import {
 	computeAtomicChipSpaceCollapseDelete,
 	computeAtomicWordBackwardStep,
@@ -14,7 +15,12 @@ import {
 	mergeAtomicTokenSegments,
 } from "./composer-atomic-nav.ts";
 import {
+	buildComposerVisualSlice,
+	decorateComposerVisualSliceWithAtomicTokens,
+	resolveComposerAtomicTokenHits,
 	splitInPasteChunkAtEndMarker,
+	type ChromeComposerAccess,
+	type ComposerPointerSnapshot,
 	type ComposerVisualLineEntry,
 } from "./composer-draft-core.ts";
 import {
@@ -326,7 +332,7 @@ function installWordNavHooks(editor: ComposerEditorPort): void {
 }
 
 function installPasteAndUndoHooks(
-	editor: ComposerEditorPort,
+	editor: ChromeComposerAccess,
 	bridge: ComposerUndoBridge,
 	getHostOnChange: () => ((text: string) => void) | undefined,
 ): void {
@@ -407,7 +413,7 @@ function installPasteAndUndoHooks(
 }
 
 export function installComposerChipHooks(
-	editor: ComposerEditorPort,
+	editor: ChromeComposerAccess,
 	bridge: ComposerUndoBridge,
 ): void {
 	let hostOnSubmit = Reflect.get(editor, "onSubmit") as ((text: string) => void) | undefined;
@@ -652,10 +658,94 @@ export function performComposerRedo(params: {
 	}
 }
 
+function resolveComposerTopRow(
+	tui: TUI | undefined,
+	editor: Component,
+	renderedBoxHeight: number,
+	pointer?: ComposerPointerSnapshot,
+): number {
+	const fromLayout = resolveComponentScreenY(tui, editor);
+	if (fromLayout !== undefined) return fromLayout;
+	if (pointer?.screenY !== undefined) {
+		return Math.max(0, pointer.screenY - pointer.y);
+	}
+	const termRows = tui?.terminal?.rows ?? 30;
+	return Math.max(0, termRows - renderedBoxHeight - 1);
+}
+
+export function decorateComposerBodyLine(params: {
+	readonly editor: ComposerEditorPort;
+	readonly rawLine: string;
+	readonly visualIdx: number;
+	readonly visualLines: readonly ComposerVisualLineEntry[];
+	readonly theme: Theme;
+}): string {
+	const hooks = getComposerHooks();
+	if (!hooks?.styleAtomicToken || !hooks.findAtomicTokenSpans) {
+		return params.rawLine;
+	}
+	const state = getEditorState(params.editor);
+	const slice = buildComposerVisualSlice(
+		state.lines,
+		state.cursorLine,
+		state.cursorCol,
+		params.visualLines,
+		params.visualIdx,
+	);
+	const styleAtomicToken = hooks.styleAtomicToken;
+	const findAtomicTokenSpans = hooks.findAtomicTokenSpans;
+	return decorateComposerVisualSliceWithAtomicTokens({
+		rawInner: params.rawLine,
+		slice,
+		findSpans: (logicalLine) => findAtomicTokenSpans(logicalLine, params.editor),
+		styleToken: ({ text, token, active }) =>
+			styleAtomicToken({ text, token, active, theme: params.theme }),
+	});
+}
+
+export function resolveComposerPointerInfo(params: {
+	readonly editor: ComposerEditorPort;
+	readonly tui: TUI;
+	readonly focused: boolean;
+	readonly hovered: boolean;
+	readonly pointer?: ComposerPointerSnapshot;
+	readonly renderedBoxHeight: number;
+	readonly leftOffset: number;
+	readonly visualLines: readonly ComposerVisualLineEntry[];
+}): ComposerPointerInfo {
+	const hooks = getComposerHooks();
+	const state = getEditorState(params.editor);
+	const visibleRows =
+		getEditorRenderedVisibleLineCount(params.editor) ??
+		Math.max(1, params.visualLines.length || state.lines.length);
+	const findSpans = hooks?.findAtomicTokenSpans
+		? (logicalLine: string) => hooks.findAtomicTokenSpans!(logicalLine, params.editor)
+		: undefined;
+	return resolveComposerAtomicTokenHits({
+		hovered: params.hovered,
+		pointer: params.pointer,
+		topRow: resolveComposerTopRow(
+			params.tui,
+			params.editor,
+			params.renderedBoxHeight,
+			params.pointer,
+		),
+		focused: params.focused,
+		leftOffset: params.leftOffset,
+		visibleRows,
+		scrollOffset: getEditorScrollOffset(params.editor),
+		lines: state.lines,
+		cursorLine: state.cursorLine,
+		cursorCol: state.cursorCol,
+		visualLines: params.visualLines,
+		findSpans,
+	});
+}
+
 export function handleComposerInPasteInput(
 	editor: ComposerEditorPort,
 	data: string,
-	hovered: boolean,
+	onPointerOrCursorChange: () => void,
 ): void {
 	if (getEditorPasteBuffer(editor) === "" && data.startsWith("\x1b[201~")) {
 		setEditorInPaste(editor, false);
@@ -663,7 +753,7 @@ export function handleComposerInPasteInput(
 		dispatchComposerInterceptInput("\x1b[200~\x1b[201~", editor);
 		const remaining = data.slice(6);
 		if (remaining.length > 0) editor.handleInput(remaining);
-		dispatchComposerPointerOrCursorChange({ hovered }, editor);
+		onPointerOrCursorChange();
 		return;
 	}
 	const split = splitInPasteChunkAtEndMarker(data);
@@ -673,7 +763,7 @@ export function handleComposerInPasteInput(
 	} else {
 		callBaseEditorHandleInput(editor, data);
 	}
-	dispatchComposerPointerOrCursorChange({ hovered }, editor);
+	onPointerOrCursorChange();
 }
 
 export function abortComposerActiveTurn(ctx: ExtensionContext): void {

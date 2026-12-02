@@ -38,10 +38,9 @@ import { claimHover } from "../../shared/runtime-hooks.ts";
 import { COMMAND_PALETTE_CHORD, dispatchLocalShortcut } from "../../shared/slot-arbitration.ts";
 import { getSessionWorkflow, MODE_META } from "../../shared/session-workflow.ts";
 import {
+	invokeSyncShortcutsBar as syncShortcutsBar,
 	requestRender,
 	runAppAction,
-	setCommandPaletteOpener,
-	syncShortcutsBarBridge as syncShortcutsBar,
 } from "../../shared/ui-action-bridge.ts";
 import { notifyLiveToolDensityChange } from "../tool-calls/index.ts";
 import { showContextInspector } from "../context-inspector/index.ts";
@@ -72,8 +71,6 @@ function fuzzyMatch(query: string, target: string): boolean {
 	}
 	return qi === q.length;
 }
-
-setCommandPaletteOpener((pi, ctx) => showCommandPalette(pi, ctx));
 
 export async function showCommandPalette(pi: ExtensionAPI, ctx: ExtensionContext): Promise<void> {
 	if (ctx.mode !== "tui") return;

@@ -391,8 +391,8 @@ describe("Composer & multi-layout shortcuts (real InteractiveMode)", () => {
 					end: m.index! + m[0].length,
 				}));
 			},
-			decorateRenderedLine(line) {
-				return line.replace(chipRe, (tok) => bgRgb(36, 43, 56, tok));
+			styleAtomicToken({ text }) {
+				return bgRgb(36, 43, 56, text);
 			},
 		});
 

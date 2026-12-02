@@ -21,6 +21,7 @@ import {
 	themeFgRgb,
 } from "../../shared/ansi.ts";
 import { getActiveComposerEditor } from "../../shared/composer-port.ts";
+import type { ChromeComposerAccess } from "./composer-draft-core.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
@@ -33,7 +34,6 @@ import {
 	type SingleLineInput,
 } from "../../shared/modal-card.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
-import { setModePopoverOpener } from "../../shared/ui-action-bridge.ts";
 import {
 	applyPopoverSelectionForKind,
 	COMPOSER_POPOVER_ORDER,
@@ -47,10 +47,6 @@ import {
 
 export { COMPOSER_POPOVER_ORDER };
 export type { ComposerPopoverKind };
-
-setModePopoverOpener((pi, ctx) => {
-	openComposerPopover(pi, ctx, "mode");
-});
 
 interface ActivePopoverController {
 	kind: ComposerPopoverKind;
@@ -110,7 +106,7 @@ export function closeActiveComposerPopover(): boolean {
 }
 
 function resolveComposerAnchorRow(tui: TUI): number {
-	const editor = getActiveComposerEditor();
+	const editor = getActiveComposerEditor<ChromeComposerAccess>();
 	if (editor) {
 		const fromLayout = resolveComponentScreenY(tui, editor);
 		if (fromLayout !== undefined) return fromLayout;
@@ -186,7 +182,7 @@ function closePopover(state: PopoverRuntimeState): void {
 	} catch {
 		/* Уже скрыт хостом */
 	}
-	const editor = getActiveComposerEditor();
+	const editor = getActiveComposerEditor<ChromeComposerAccess>();
 	if (editor) {
 		editor.clearPopoverHoverState();
 		state.tui.setFocus(editor);
@@ -523,7 +519,7 @@ export function openComposerPopover(
 
 	const handle = tui.showOverlay(createPopoverComponent(state), state.overlayOptions);
 	state.handle = handle;
-	getActiveComposerEditor()?.clearPopoverHoverState();
+	getActiveComposerEditor<ChromeComposerAccess>()?.clearPopoverHoverState();
 	slot.active = {
 		get kind() {
 			return state.kind;

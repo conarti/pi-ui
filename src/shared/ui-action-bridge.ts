@@ -1,68 +1,106 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getGlobalSlot } from "./global-slot.ts";
 
-export type RenderRequester = () => void;
-export type AppActionRunner = (actionId: string) => boolean;
-export type ShortcutsBarSynchronizer = () => void;
-export type ModePopoverOpener = (pi: ExtensionAPI, ctx: ExtensionContext) => void;
-export type CommandPaletteOpener = (pi: ExtensionAPI, ctx: ExtensionContext) => void | Promise<void>;
-
-interface UiActionBridgeState {
-	requestRender?: RenderRequester;
-	runAppAction?: AppActionRunner;
-	syncShortcutsBar?: ShortcutsBarSynchronizer;
-	openModePopover?: ModePopoverOpener;
-	openCommandPalette?: CommandPaletteOpener;
+export interface SessionActionHandlers {
+	requestRender: () => void;
+	runAppAction: (actionId: string) => boolean;
+	syncShortcutsBar: () => void;
+	openModePopover: (pi: ExtensionAPI, ctx: ExtensionContext) => void;
+	openCommandPalette: (pi: ExtensionAPI, ctx: ExtensionContext) => void | Promise<void>;
 }
 
-const BRIDGE_KEY = Symbol.for("conarti.pi-ui.ui-action-bridge.v1");
+export type SessionActionName = keyof SessionActionHandlers;
 
-function getBridgeState(): UiActionBridgeState {
-	return getGlobalSlot<UiActionBridgeState>(BRIDGE_KEY, () => ({}));
+export const SESSION_ACTION_NAMES: readonly SessionActionName[] = [
+	"requestRender",
+	"runAppAction",
+	"syncShortcutsBar",
+	"openModePopover",
+	"openCommandPalette",
+];
+
+interface SessionActionBusSlot {
+	handlers: Partial<SessionActionHandlers>;
 }
 
-function setSlot<K extends keyof UiActionBridgeState>(
-	key: K,
-	fn: UiActionBridgeState[K],
-): void {
-	getBridgeState()[key] = fn;
+const SESSION_ACTION_BUS_KEY = Symbol.for("conarti.pi-ui.session-action-bus.v2");
+
+function getBusSlot(): SessionActionBusSlot {
+	return getGlobalSlot<SessionActionBusSlot>(SESSION_ACTION_BUS_KEY, () => ({ handlers: {} }));
 }
 
-function getSlot<K extends keyof UiActionBridgeState>(key: K): UiActionBridgeState[K] {
-	return getBridgeState()[key];
+/**
+ * Регистрирует обработчик одного действия в сессионной шине и возвращает диспоузер,
+ * защищённый от снятия более поздней регистрации следующей сессии.
+ */
+export function registerSessionAction<K extends SessionActionName>(
+	action: K,
+	handler: SessionActionHandlers[K] | undefined,
+): () => void {
+	const slot = getBusSlot();
+	const targetHandlers = slot.handlers;
+	if (handler) {
+		targetHandlers[action] = handler;
+	} else {
+		delete targetHandlers[action];
+	}
+	return () => {
+		if (slot.handlers === targetHandlers && slot.handlers[action] === handler) {
+			delete slot.handlers[action];
+		}
+	};
 }
 
-export const setRequestRender = (fn: RenderRequester | undefined): void =>
-	setSlot("requestRender", fn);
-export const requestRender = (): void => {
-	getSlot("requestRender")?.();
-};
+/**
+ * Пакетно регистрирует набор обработчиков активной сессии и возвращает общий диспоузер.
+ */
+export function registerSessionActions(handlers: Partial<SessionActionHandlers>): () => void {
+	const disposers: Array<() => void> = [];
+	const bind = <K extends SessionActionName>(action: K): void => {
+		if (Object.hasOwn(handlers, action)) {
+			disposers.push(registerSessionAction(action, handlers[action]));
+		}
+	};
+	bind("requestRender");
+	bind("runAppAction");
+	bind("syncShortcutsBar");
+	bind("openModePopover");
+	bind("openCommandPalette");
+	return () => {
+		for (const dispose of disposers) {
+			dispose();
+		}
+	};
+}
 
-export const setAppActionRunner = (fn: AppActionRunner | undefined): void =>
-	setSlot("runAppAction", fn);
-export const runAppAction = (actionId: string): boolean =>
-	getSlot("runAppAction")?.(actionId) ?? false;
+export function hasSessionAction(action: SessionActionName): boolean {
+	return typeof getBusSlot().handlers[action] === "function";
+}
 
-export const setShortcutsBarSync = (fn: ShortcutsBarSynchronizer | undefined): void =>
-	setSlot("syncShortcutsBar", fn);
-export const syncShortcutsBarBridge = (): void => {
-	getSlot("syncShortcutsBar")?.();
-};
+/**
+ * Атомарно очищает все обработчики сессионной шины при `session_shutdown`,
+ * гарантируя отсутствие «зависших» колбэков после `/reload` или смены сессии.
+ */
+export function resetSessionActionBus(): void {
+	getBusSlot().handlers = {};
+}
 
-export const setModePopoverOpener = (fn: ModePopoverOpener | undefined): void =>
-	setSlot("openModePopover", fn);
-export const openModePopoverBridge = (pi: ExtensionAPI, ctx: ExtensionContext): void => {
-	getSlot("openModePopover")?.(pi, ctx);
-};
+export function requestRender(): void {
+	getBusSlot().handlers.requestRender?.();
+}
 
-export const setCommandPaletteOpener = (fn: CommandPaletteOpener | undefined): void =>
-	setSlot("openCommandPalette", fn);
-export const openCommandPaletteBridge = (pi: ExtensionAPI, ctx: ExtensionContext): void => {
-	void getSlot("openCommandPalette")?.(pi, ctx);
-};
+export function runAppAction(actionId: string): boolean {
+	return getBusSlot().handlers.runAppAction?.(actionId) ?? false;
+}
 
-export function resetUiActionBridge(): void {
-	const state = getBridgeState();
-	state.requestRender = undefined;
-	state.runAppAction = undefined;
+export function invokeSyncShortcutsBar(): void {
+	getBusSlot().handlers.syncShortcutsBar?.();
+}
+
+export function invokeOpenModePopover(pi: ExtensionAPI, ctx: ExtensionContext): void {
+	getBusSlot().handlers.openModePopover?.(pi, ctx);
+}
+
+export function invokeOpenCommandPalette(pi: ExtensionAPI, ctx: ExtensionContext): void {
+	void getBusSlot().handlers.openCommandPalette?.(pi, ctx);
 }

@@ -2,13 +2,13 @@ import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { isKeyRelease, matchesKey, type TUI, visibleWidth } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import type {
+	ComposerAtomicTokenHit,
 	ComposerEditorPort,
 	ComposerHooks,
 	ComposerPointerInfo,
 } from "../../shared/composer-port.ts";
 import { copyToClipboard, resolveActiveClipboardProvider } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
-import { resolveComponentScreenY } from "../../shared/host-tui-tree.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
@@ -19,8 +19,8 @@ import {
 	tryReadImageFileSync,
 } from "./clipboard.ts";
 import {
-	decorateComposerVisualSliceLine,
 	formatSubmittedPromptWithPills,
+	styleInlinePromptChip,
 	type PromptPillFormatter,
 } from "./formatting.ts";
 import {
@@ -37,6 +37,7 @@ import {
 	serializePromptChip,
 	type SerializedPromptChip,
 } from "./registry.ts";
+import { inferChipKindFromToken } from "./tokens.ts";
 
 const EMPTY_BRACKETED_PASTE = "\x1b[200~\x1b[201~";
 
@@ -45,16 +46,9 @@ export interface PromptChipsFeatureSessionState {
 	lastDraftText: string;
 	syncingEditorLines: boolean;
 	lastEditor?: ComposerEditorPort;
-	lastPointer?: ComposerPointerInfo;
 	unsubscribeInputGuard?: () => void;
 	sentPreviewFromHover: boolean;
 	lastHydratedSessionSignature: string;
-}
-
-interface MatchedComposerChip {
-	readonly chip: SerializedPromptChip;
-	readonly col: number;
-	readonly rowOffset: number;
 }
 
 function isBashDraft(editor: ComposerEditorPort): boolean {
@@ -67,67 +61,15 @@ function quoteShellPathIfNeeded(filePath: string): string {
 		: filePath;
 }
 
-function resolveComposerTopRow(
-	tui: TUI | undefined,
-	editor: ComposerEditorPort,
-	pointer?: ComposerPointerInfo,
-): number {
-	const fromLayout = resolveComponentScreenY(tui, editor);
-	if (fromLayout !== undefined) return fromLayout;
-	if (pointer?.screenY !== undefined && pointer?.mouseY !== undefined) {
-		return Math.max(0, pointer.screenY - pointer.mouseY);
-	}
-	const termRows = tui?.terminal?.rows ?? 30;
-	return Math.max(0, termRows - editor.getRenderedBoxHeight() - 1);
-}
-
-function serializeResolvedHit(
-	hit:
-		| {
-				readonly span: { readonly kind: "image" | "paste" | "quote"; readonly number: number };
-				readonly col: number;
-				readonly rowOffset: number;
-		  }
-		| undefined,
+function resolveAtomicTokenHitChip(
+	hit: ComposerAtomicTokenHit | undefined,
 	registry: PromptChipRegistry,
-): MatchedComposerChip | undefined {
+): SerializedPromptChip | undefined {
 	if (!hit) return undefined;
-	const entry = registry.resolveChip(hit.span.kind, hit.span.number);
-	if (!entry) return undefined;
-	return {
-		chip: serializePromptChip(entry, hit.span.number),
-		col: hit.col,
-		rowOffset: hit.rowOffset,
-	};
-}
-
-function findHoveredComposerChip(
-	editor: ComposerEditorPort,
-	registry: PromptChipRegistry,
-	pointer: ComposerPointerInfo,
-	tui: TUI | undefined,
-): MatchedComposerChip | undefined {
-	if (!pointer.hovered || pointer.mouseX === undefined || pointer.mouseY === undefined) {
-		return undefined;
-	}
-	const totalWidth = pointer.width ?? tui?.terminal?.columns ?? 80;
-	const hit = editor.findSpanColumnAtMouse(
-		pointer.mouseX,
-		pointer.mouseY,
-		totalWidth,
-		findPromptChipSpans,
-	);
-	return serializeResolvedHit(hit, registry);
-}
-
-function findCaretComposerChip(
-	editor: ComposerEditorPort,
-	registry: PromptChipRegistry,
-	tui: TUI | undefined,
-): MatchedComposerChip | undefined {
-	const totalWidth = tui?.terminal?.columns ?? 80;
-	const hit = editor.findSpanColumnAtCursor(totalWidth, findPromptChipSpans);
-	return serializeResolvedHit(hit, registry);
+	const span = findPromptChipSpans(hit.token)[0];
+	if (!span) return undefined;
+	const entry = registry.resolveChip(span.kind, span.number);
+	return entry ? serializePromptChip(entry, span.number) : undefined;
 }
 
 function resolveChipImageSource(
@@ -323,12 +265,13 @@ function resolveEditorTui(editor?: ComposerEditorPort): TUI | undefined {
 
 function isPointerInActiveHoverBridge(
 	overlayController: PromptChipOverlayController,
-	pointer: ComposerPointerInfo | undefined,
+	pointer: ComposerPointerInfo,
 ): boolean {
 	return (
 		overlayController.source === "composer-hover" &&
-		pointer?.screenX !== undefined &&
-		pointer?.screenY !== undefined &&
+		pointer.hovered &&
+		pointer.screenX !== undefined &&
+		pointer.screenY !== undefined &&
 		overlayController.isPointerInHoverBridge(pointer.screenX, pointer.screenY)
 	);
 }
@@ -336,30 +279,22 @@ function isPointerInActiveHoverBridge(
 function showComposerChipOverlay(params: {
 	readonly overlayController: PromptChipOverlayController;
 	readonly tui: TUI;
-	readonly editor: ComposerEditorPort;
-	readonly pointer: ComposerPointerInfo | undefined;
-	readonly match: MatchedComposerChip;
+	readonly chip: SerializedPromptChip;
+	readonly hit: ComposerAtomicTokenHit;
 	readonly source: "composer-hover" | "composer-caret";
 	readonly actions: PreviewPopupActions;
 	readonly onRefresh: () => void;
 }): void {
-	const topRow = resolveComposerTopRow(params.tui, params.editor, params.pointer);
-	const isHover = params.source === "composer-hover";
-	const rowY = isHover
-		? (params.pointer?.screenY ?? topRow + params.match.rowOffset)
-		: topRow + params.match.rowOffset;
-	const triggerBounds = isHover
-		? {
-				xStart: params.match.col,
-				xEnd: params.match.col + visibleWidth(params.match.chip.token),
-				y: rowY,
-			}
-		: undefined;
 	params.overlayController.show(
 		params.tui,
-		params.match.chip,
+		params.chip,
 		params.source,
-		{ col: params.match.col, rowAbove: rowY, rowBelow: rowY + 1, triggerBounds },
+		{
+			col: params.hit.col,
+			rowAbove: params.hit.screenY,
+			rowBelow: params.hit.screenY + 1,
+			triggerBounds: params.source === "composer-hover" ? params.hit.triggerBounds : undefined,
+		},
 		params.actions,
 		params.onRefresh,
 	);
@@ -369,15 +304,9 @@ function createComposerPreviewSync(deps: {
 	readonly state: PromptChipsFeatureSessionState;
 	readonly overlayController: PromptChipOverlayController;
 	readonly buildPreviewActions: (sent?: boolean) => PreviewPopupActions;
-}): (editor: ComposerEditorPort, pointerOverride?: ComposerPointerInfo) => void {
-	const syncComposerPreview = (
-		editor: ComposerEditorPort,
-		pointerOverride?: ComposerPointerInfo,
-	): void => {
+}): (editor: ComposerEditorPort, info: ComposerPointerInfo) => void {
+	return (editor: ComposerEditorPort, info: ComposerPointerInfo): void => {
 		deps.state.lastEditor = editor;
-		if (pointerOverride !== undefined) {
-			deps.state.lastPointer = pointerOverride.hovered ? pointerOverride : undefined;
-		}
 		const tui = resolveEditorTui(editor);
 		if (!tui || hasBlockingModalOverlay(tui)) {
 			deps.overlayController.hide();
@@ -386,20 +315,17 @@ function createComposerPreviewSync(deps: {
 		if (deps.overlayController.isPopupHovered) return;
 
 		const onRefresh = (): void => {
-			if (deps.state.lastEditor) syncComposerPreview(deps.state.lastEditor);
+			deps.state.lastEditor?.syncPointerState();
 			requestRender();
 		};
 		const registry = getActivePromptChipRegistry();
-		const hoveredMatch = deps.state.lastPointer
-			? findHoveredComposerChip(editor, registry, deps.state.lastPointer, tui)
-			: undefined;
-		if (hoveredMatch) {
+		const hoveredChip = resolveAtomicTokenHitChip(info.hoveredToken, registry);
+		if (hoveredChip && info.hoveredToken) {
 			showComposerChipOverlay({
 				overlayController: deps.overlayController,
 				tui,
-				editor,
-				pointer: deps.state.lastPointer,
-				match: hoveredMatch,
+				chip: hoveredChip,
+				hit: info.hoveredToken,
 				source: "composer-hover",
 				actions: deps.buildPreviewActions(),
 				onRefresh,
@@ -407,18 +333,17 @@ function createComposerPreviewSync(deps: {
 			return;
 		}
 
-		if (isPointerInActiveHoverBridge(deps.overlayController, deps.state.lastPointer)) {
+		if (isPointerInActiveHoverBridge(deps.overlayController, info)) {
 			return;
 		}
 
-		const caretMatch = findCaretComposerChip(editor, registry, tui);
-		if (caretMatch && caretMatch.chip.kind !== "image") {
+		const caretChip = resolveAtomicTokenHitChip(info.caretToken, registry);
+		if (caretChip && info.caretToken && caretChip.kind !== "image") {
 			showComposerChipOverlay({
 				overlayController: deps.overlayController,
 				tui,
-				editor,
-				pointer: deps.state.lastPointer,
-				match: caretMatch,
+				chip: caretChip,
+				hit: info.caretToken,
 				source: "composer-caret",
 				actions: deps.buildPreviewActions(),
 				onRefresh,
@@ -428,8 +353,6 @@ function createComposerPreviewSync(deps: {
 
 		deps.overlayController.hide(["composer-hover", "composer-caret"]);
 	};
-
-	return syncComposerPreview;
 }
 
 function createSentPillPreviewHandler(deps: {
@@ -503,12 +426,8 @@ function createHydratePersistedFromSession(state: PromptChipsFeatureSessionState
 
 function createComposerHooks(deps: {
 	readonly state: PromptChipsFeatureSessionState;
-	readonly getTheme: () => Theme;
 	readonly resolveCwd: () => string;
-	readonly syncComposerPreview: (
-		editor: ComposerEditorPort,
-		pointerOverride?: ComposerPointerInfo,
-	) => void;
+	readonly syncComposerPreview: (editor: ComposerEditorPort, info: ComposerPointerInfo) => void;
 }): ComposerHooks {
 	const triggerPaste = (editor: ComposerEditorPort, emptyBracketedPaste: boolean): void => {
 		void executeClipboardPaste({
@@ -516,7 +435,8 @@ function createComposerHooks(deps: {
 			emptyBracketedPaste,
 			cwd: deps.resolveCwd(),
 			onInserted: () => {
-				deps.syncComposerPreview(editor);
+				deps.state.lastEditor = editor;
+				editor.syncPointerState();
 				requestRender();
 			},
 			onWarn: (msg) => deps.state.activeCtx?.ui.notify(msg, "warning"),
@@ -557,17 +477,17 @@ function createComposerHooks(deps: {
 			return findPromptChipSpans(text).filter((span) => registry.isKnownChipSpan(span));
 		},
 
-		decorateRenderedLine(line, visualLineIndex, editor) {
-			return decorateComposerVisualSliceLine({
-				rawInner: line,
-				slice: editor.getVisualSlice(visualLineIndex),
-				registry: getActivePromptChipRegistry(),
-				theme: deps.getTheme(),
+		styleAtomicToken({ text, token, active, theme }) {
+			return styleInlinePromptChip(text, {
+				kind: inferChipKindFromToken(token),
+				theme,
+				active,
 			});
 		},
 
 		onDraftChanged(text, editor) {
 			if (deps.state.syncingEditorLines) return;
+			deps.state.lastEditor = editor;
 			const registry = getActivePromptChipRegistry();
 			if (text === "" && deps.state.lastDraftText.length > 0) {
 				registry.stageDraftBeforeClear(deps.state.lastDraftText);
@@ -582,7 +502,7 @@ function createComposerHooks(deps: {
 				deps.state.syncingEditorLines = false;
 			}
 			deps.state.lastDraftText = updatedText ?? text;
-			deps.syncComposerPreview(editor);
+			editor.syncPointerState();
 		},
 
 		onPointerOrCursorChange(info, editor) {
@@ -604,10 +524,6 @@ function createComposerHooks(deps: {
 function createTerminalInputHandler(deps: {
 	readonly state: PromptChipsFeatureSessionState;
 	readonly overlayController: PromptChipOverlayController;
-	readonly syncComposerPreview: (
-		editor: ComposerEditorPort,
-		pointerOverride?: ComposerPointerInfo,
-	) => void;
 }) {
 	return (data: string): { consume: true } | undefined => {
 		const isEsc = !isKeyRelease(data) && (data === "\x1b" || matchesKey(data, "escape"));
@@ -628,7 +544,7 @@ function createTerminalInputHandler(deps: {
 			if (tui && hasBlockingModalOverlay(tui)) {
 				deps.overlayController.hide();
 			} else if (deps.state.lastEditor && deps.overlayController.source !== "sent-pill") {
-				deps.syncComposerPreview(deps.state.lastEditor);
+				deps.state.lastEditor.syncPointerState();
 			}
 		});
 		return undefined;
@@ -683,7 +599,6 @@ export function createPromptChipsSessionController(
 	const hydratePersistedFromSession = createHydratePersistedFromSession(state);
 	const composerHooks = createComposerHooks({
 		state,
-		getTheme,
 		resolveCwd,
 		syncComposerPreview,
 	});
@@ -698,7 +613,6 @@ export function createPromptChipsSessionController(
 	const handleTerminalInput = createTerminalInputHandler({
 		state,
 		overlayController,
-		syncComposerPreview,
 	});
 
 	return {

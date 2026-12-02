@@ -17,7 +17,6 @@ import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { isSlotOwnedByPiUi } from "../../shared/slot-arbitration.ts";
-import { setShortcutsBarSync } from "../../shared/ui-action-bridge.ts";
 import { resolveShortcutsBarHints, type ShortcutHintItem } from "./chrome-projection.ts";
 
 export interface ParkedAskUserController {
@@ -224,8 +223,6 @@ export function syncShortcutsBar(): void {
 					),
 	);
 }
-
-setShortcutsBarSync(syncShortcutsBar);
 
 export function disposeShortcutsBar(): void {
 	const state = getBarSlotState();

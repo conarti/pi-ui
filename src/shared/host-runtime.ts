@@ -43,7 +43,7 @@ import { hasBlockingModalOverlay } from "./modal-card.ts";
 import { loadPiUiUserConfig, withPiUiConfigRenderPass } from "./pi-ui-config.ts";
 import { beginHoverMovePass, finishHoverMovePass, hookMethod } from "./runtime-hooks.ts";
 import { stripSelectionCopyMetadata } from "./selection-copy.ts";
-import { setRequestRender } from "./ui-action-bridge.ts";
+import { registerSessionAction } from "./ui-action-bridge.ts";
 
 export type { FullscreenShellContext, MountedViewportSlots };
 
@@ -179,7 +179,6 @@ export function disposeActiveHostRuntime(): void {
 	if (active) {
 		active.dispose();
 	}
-	setRequestRender(undefined);
 }
 
 function hasLayoutHost(tui: unknown): tui is TUI & LayoutHost {
@@ -592,6 +591,7 @@ export async function acquireHostRuntime(
 	binding.syncRendererState();
 
 	let disposed = false;
+	let disposeRenderAction: (() => void) | undefined;
 	const handle: InternalHostRuntimeHandle = {
 		ctx,
 		tui,
@@ -633,11 +633,12 @@ export async function acquireHostRuntime(
 			if (slot.active === handle) {
 				slot.active = undefined;
 			}
-			setRequestRender(undefined);
+			disposeRenderAction?.();
+			disposeRenderAction = undefined;
 		},
 	};
 
 	slot.active = handle;
-	setRequestRender(() => handle.requestRender());
+	disposeRenderAction = registerSessionAction("requestRender", () => handle.requestRender());
 	return handle;
 }

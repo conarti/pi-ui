@@ -1,38 +1,49 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { getGlobalSlot } from "./global-slot.ts";
 import { t } from "./i18n.ts";
 
 export const COMPOSER_PLACEHOLDER = t("composer.placeholder");
 
-export interface ComposerPointerInfo {
-	readonly hovered: boolean;
-	readonly mouseX?: number;
-	readonly mouseY?: number;
-	readonly screenX?: number;
-	readonly screenY?: number;
-	readonly width?: number;
+export interface ComposerAtomicTokenHit {
+	readonly start: number;
+	readonly end: number;
+	readonly token: string;
+	readonly col: number;
+	readonly screenY: number;
+	readonly triggerBounds?: {
+		readonly xStart: number;
+		readonly xEnd: number;
+		readonly y: number;
+	};
 }
 
-export interface ComposerVisualSlice {
-	readonly logicalLineIndex: number;
-	readonly logicalLine: string;
-	readonly startCol: number;
-	readonly length: number;
-	readonly cursorLine: number;
-	readonly cursorCol: number;
+export interface ComposerPointerInfo {
+	readonly hovered: boolean;
+	readonly screenX?: number;
+	readonly screenY?: number;
+	readonly hoveredToken?: ComposerAtomicTokenHit;
+	readonly caretToken?: ComposerAtomicTokenHit;
+}
+
+export interface ComposerAtomicTokenStyleContext {
+	readonly text: string;
+	readonly token: string;
+	readonly active: boolean;
+	readonly theme: Theme;
 }
 
 /**
  * Узкий межмодульный интерфейс активного редактора Composer (ADR-0010),
  * позволяющий соседним фичам (`prompt-chips`, `prompt-suggestion`, `quotes`)
- * работать с черновиком без импорта реализации `src/features/chrome/composer.ts`.
+ * работать с черновиком без импорта реализации `src/features/chrome/composer.ts`
+ * и без внешней геометрии визуальных строк.
  */
 export interface ComposerEditorPort extends Component, Focusable {
 	getTui(): TUI;
 	getText(): string;
 	setText(text: string): void;
 	insertTextAtCursor(text: string): void;
-	insertTextWithUndoSnapshot(text: string, preCapturedSnapshot?: unknown): void;
 	insertChipTokenWithAutoSpaces(
 		token: string,
 		preCapturedSnapshot?: unknown,
@@ -40,31 +51,11 @@ export interface ComposerEditorPort extends Component, Focusable {
 	): void;
 	setTextWithUndoSnapshot(text: string, preCapturedSnapshot?: unknown): void;
 	acceptTextWithUndoSnapshot(text: string): void;
-	clearDraftWithUndo(): void;
-	performUndo(): void;
 	isSessionIdle(): boolean;
-	isDraftCompletelyEmpty(): boolean;
 	isShowingAutocomplete(): boolean;
 	matchesKeybinding(data: string, action: string): boolean;
 	handleInput(data: string): void;
-	getRenderedBoxHeight(): number;
-	clearPopoverHoverState(): void;
-	addToHistory?(text: string): void;
-	getTransientHint(): { readonly kind: string; readonly text: string } | undefined;
-	triggerMidTurnAction(action: "steer" | "queue" | "send-now"): void;
 	getCharBeforeCursor(): string;
-	getCharAfterCursor(): string;
-	getVisualSlice(visualLineIndex: number, totalWidth?: number): ComposerVisualSlice | undefined;
-	findSpanColumnAtMouse<TSpan extends { readonly start: number; readonly end: number }>(
-		mouseX: number,
-		mouseY: number,
-		totalWidth: number,
-		findSpans: (logicalLine: string) => ReadonlyArray<TSpan>,
-	): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined;
-	findSpanColumnAtCursor<TSpan extends { readonly start: number; readonly end: number }>(
-		totalWidth: number,
-		findSpans: (logicalLine: string) => ReadonlyArray<TSpan>,
-	): { readonly span: TSpan; readonly col: number; readonly rowOffset: number } | undefined;
 	syncDraftLinesWithCursor(
 		syncFn: (
 			lines: string[],
@@ -72,6 +63,7 @@ export interface ComposerEditorPort extends Component, Focusable {
 			cursorCol: number,
 		) => { lines: string[]; cursorLine: number; cursorCol: number; changed: boolean },
 	): string | undefined;
+	syncPointerState(options?: { readonly clearHover?: boolean }): void;
 	dispose(): void;
 }
 
@@ -86,7 +78,7 @@ export interface ComposerHooks<TEditor extends ComposerEditorPort = ComposerEdit
 		text: string,
 		editor: TEditor,
 	): ReadonlyArray<{ start: number; end: number }>;
-	decorateRenderedLine?(line: string, visualLineIndex: number, editor: TEditor): string;
+	styleAtomicToken?(context: ComposerAtomicTokenStyleContext): string;
 	onDraftChanged?(text: string, editor: TEditor): void;
 	onPointerOrCursorChange?(info: ComposerPointerInfo, editor: TEditor): void;
 	captureUndoState?(editor: TEditor): unknown;
