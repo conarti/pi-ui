@@ -4,12 +4,24 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	AssistantMessageComponent,
+	BranchSummaryMessageComponent,
+	CompactionSummaryMessageComponent,
 	defineTool,
+	DynamicBorder,
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { HStack, ScrollView, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
+import {
+	HStack,
+	Markdown,
+	MouseRegion,
+	ScrollView,
+	Spacer,
+	Text,
+	TuiAltScreen,
+	VStack,
+} from "@earendil-works/pi-tui";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import {
 	findChatContainer,
@@ -21,6 +33,7 @@ import {
 	getRenderedOverlayLayouts,
 	getTopmostVisibleOverlay,
 	isCoveredByRenderedOverlay,
+	isHostComponentKind,
 	isSameHostTui,
 	pruneComponentFromRenderedOverlays,
 	pruneOrphanedProbeOverlays,
@@ -481,5 +494,41 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(getTopmostVisibleOverlay(runtime.tui)).toBeDefined();
 		await harness.sendInput("\x1b");
 		expect(getTopmostVisibleOverlay(runtime.tui)).toBeUndefined();
+	});
+
+	it("classifies Pi host components via instanceof and constructor-name fallback in host-tui-tree", () => {
+		const text = new Text("hello", 0, 0);
+		const spacer = new Spacer(1);
+		const region = new MouseRegion(text, () => undefined);
+		const border = new DynamicBorder();
+
+		expect(isHostComponentKind(text, Text)).toBe(true);
+		expect(isHostComponentKind(spacer, Spacer)).toBe(true);
+		expect(isHostComponentKind(region, MouseRegion)).toBe(true);
+		expect(isHostComponentKind(border, DynamicBorder)).toBe(true);
+		expect(isHostComponentKind(text, Spacer)).toBe(false);
+		expect(isHostComponentKind(spacer, Markdown)).toBe(false);
+
+		const makeShadowClass = (name: string) => {
+			const cls = class {};
+			Object.defineProperty(cls, "name", { value: name });
+			return new cls();
+		};
+		expect(isHostComponentKind(makeShadowClass("Text"), Text)).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("Markdown"), Markdown)).toBe(true);
+		expect(
+			isHostComponentKind(makeShadowClass("CompactionSummaryMessageComponent"), CompactionSummaryMessageComponent),
+		).toBe(true);
+		expect(
+			isHostComponentKind(makeShadowClass("BranchSummaryMessageComponent"), BranchSummaryMessageComponent),
+		).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("ToolExecutionComponent"), ToolExecutionComponent)).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("AssistantMessageComponent"), AssistantMessageComponent)).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("Text"), Spacer)).toBe(false);
+
+		expect(isHostComponentKind(null, Text)).toBe(false);
+		expect(isHostComponentKind(undefined, Text)).toBe(false);
+		expect(isHostComponentKind("Text", Text)).toBe(false);
+		expect(isHostComponentKind({}, Text)).toBe(false);
 	});
 });

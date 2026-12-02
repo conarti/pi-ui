@@ -20,8 +20,8 @@ import {
 	formatTildeWorkspacePath,
 	measureContextWindowUsage,
 } from "../../shared/context-window.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";

@@ -63,8 +63,6 @@ export interface HostInteractiveModeQueueSurface {
 	};
 	pendingMessagesContainer: Container;
 	pendingBashComponents?: Component[];
-	extensionWidgetsAbove?: Map<string, Component>;
-	extensionWidgetsBelow?: Map<string, Component>;
 	editor?: HostInteractiveEditorSurface;
 	renderWidgets?(): void;
 	getAllQueuedMessages(): { steering: string[]; followUp: string[] };

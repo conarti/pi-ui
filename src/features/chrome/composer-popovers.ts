@@ -22,8 +22,8 @@ import {
 } from "../../shared/ansi.ts";
 import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import type { ChromeComposerAccess } from "./composer-draft-core.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { resolveComponentScreenY } from "../../shared/host-tui-tree.ts";
 import { t } from "../../shared/i18n.ts";

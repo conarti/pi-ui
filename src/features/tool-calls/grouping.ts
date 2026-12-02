@@ -15,12 +15,16 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
-import { findChatContainer, getContainerChildLines } from "../../shared/host-tui-tree.ts";
+import {
+	findChatContainer,
+	getContainerChildLines,
+	isHostComponentKind,
+} from "../../shared/host-tui-tree.ts";
 import { withPiUiConfigRenderPass } from "../../shared/pi-ui-config.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
-import { captureViewport, isHostComponentKind } from "../../shared/viewport-anchor.ts";
+import { captureViewport } from "../../shared/viewport-anchor.ts";
 import { classifyIntermediateMetricsNode } from "../context-inspector/index.ts";
 import { isSilentModeActive } from "../silent-mode/index.ts";
 import { classicFailure, lookHint } from "./classic-rows.ts";

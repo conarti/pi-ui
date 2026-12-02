@@ -1,12 +1,7 @@
 import { InteractiveMode, type Theme } from "@earendil-works/pi-coding-agent";
 import {
-	Container,
-	isFocusable,
-	Spacer,
-	Text,
 	visibleWidth,
 	type Component,
-	type Focusable,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
@@ -19,13 +14,10 @@ import {
 } from "../../shared/ansi.ts";
 import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import type { ChromeComposerAccess } from "./composer-draft-core.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import {
-	forwardInsetMouseEvent,
-	insetRenderedLines,
-	installHostComponentMargins,
-	type HostMarginOptions,
+	computeOuterCanvasMargin,
+	installHostMargins,
 	markSelfMarginedComponent,
 } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
@@ -48,7 +40,6 @@ import {
 } from "./session-queues.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
-import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";
 import {
 	getActivePromptChipRegistry,
 	renderSingleLineSubmittedPrompt,
@@ -368,147 +359,6 @@ class PendingQueueStripComponent implements Component {
 	}
 }
 
-const STRING_ARRAY_WIDGETS = new WeakSet<object>();
-
-function computeWidgetSidePadding(width: number): number {
-	const outerPad = computeOuterCanvasMargin(width);
-	return outerPad > 0 && width >= 16 ? outerPad + 2 : outerPad;
-}
-
-function normalizeHostStringArrayWidget(component: Component): void {
-	if (!(component instanceof Container)) return;
-	if (
-		!STRING_ARRAY_WIDGETS.has(component) &&
-		!(component.children.length > 0 && component.children.every((child) => child instanceof Text))
-	) {
-		return;
-	}
-	for (const child of component.children) {
-		if (child instanceof Text) {
-			child.setPaddingX(0);
-		}
-	}
-}
-
-class InsetExtensionWidgetComponent implements Component, Focusable {
-	private lastPad = 0;
-	private lastInnerWidth = 0;
-
-	constructor(private readonly inner: Component) {}
-
-	get focused(): boolean {
-		return isFocusable(this.inner) ? this.inner.focused : false;
-	}
-
-	set focused(value: boolean) {
-		if (isFocusable(this.inner)) {
-			this.inner.focused = value;
-		}
-	}
-
-	invalidate(): void {
-		this.inner.invalidate?.();
-	}
-
-	render(width: number): string[] {
-		const pad = computeWidgetSidePadding(width);
-		const innerWidth = Math.max(1, width - pad * 2);
-		this.lastPad = pad;
-		this.lastInnerWidth = innerWidth;
-
-		const rawLines = this.inner.render(innerWidth);
-		return insetRenderedLines(rawLines, innerWidth, pad);
-	}
-
-	handleInput(data: string): void {
-		this.inner.handleInput?.(data);
-	}
-
-	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		return forwardInsetMouseEvent(this.inner, event, this.lastPad, this.lastInnerWidth, false);
-	}
-}
-
-function handleSetExtensionWidget(
-	self: unknown,
-	args: unknown[],
-	original: (...callArgs: unknown[]) => unknown,
-): unknown {
-	const result = original.apply(self, args);
-	const [key, content, options] = args as [
-		string,
-		unknown,
-		{ placement?: "aboveEditor" | "belowEditor" } | undefined,
-	];
-	if (Array.isArray(content)) {
-		const mode = self as HostInteractiveModeQueueSurface;
-		const targetMap =
-			options?.placement === "belowEditor"
-				? mode.extensionWidgetsBelow
-				: mode.extensionWidgetsAbove;
-		const created = targetMap?.get(key);
-		if (created && typeof created === "object") {
-			STRING_ARRAY_WIDGETS.add(created);
-		}
-	}
-	return result;
-}
-
-function handleRenderWidgetContainer(
-	self: unknown,
-	args: unknown[],
-	original: (...callArgs: unknown[]) => unknown,
-): unknown {
-	if (!isSlotOwnedByPiUi("editor")) {
-		return original.apply(self, args);
-	}
-	const [container, widgets, spacerWhenEmpty, leadingSpacer] = args as [
-		Container,
-		Map<string, Component>,
-		boolean,
-		boolean,
-	];
-	container.clear();
-	if (widgets.size === 0) {
-		if (spacerWhenEmpty) {
-			container.addChild(new Spacer(1));
-		}
-		return undefined;
-	}
-	if (leadingSpacer) {
-		container.addChild(new Spacer(1));
-	}
-	for (const component of widgets.values()) {
-		normalizeHostStringArrayWidget(component);
-		container.addChild(
-			component instanceof InsetExtensionWidgetComponent
-				? component
-				: new InsetExtensionWidgetComponent(component),
-		);
-	}
-	return undefined;
-}
-
-export function installExtensionWidgetMargins(options?: HostMarginOptions): void {
-	installHostComponentMargins(options);
-	const modeProto = InteractiveMode?.prototype;
-	if (!modeProto) return;
-
-	hookMethod(
-		modeProto,
-		"setExtensionWidget",
-		"chrome.tagStringArrayWidget",
-		handleSetExtensionWidget,
-	);
-
-	hookMethod(
-		modeProto,
-		"renderWidgetContainer",
-		"chrome.insetExtensionWidgets",
-		handleRenderWidgetContainer,
-	);
-}
-
 function handleRestoreQueuedMessagesToEditor(
 	self: unknown,
 	args: unknown[],
@@ -580,7 +430,7 @@ function handleUpdatePendingMessagesDisplay(self: unknown): void {
  */
 export function installMidTurnQueueUi(getTheme: () => Theme): void {
 	getQueueUiState().getTheme = getTheme;
-	installExtensionWidgetMargins();
+	installHostMargins();
 
 	const modeProto = InteractiveMode?.prototype;
 	if (!modeProto) return;

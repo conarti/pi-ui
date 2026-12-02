@@ -52,18 +52,6 @@ interface ViewportState {
 	restore?: (tui: TuiLike) => void;
 }
 
-/**
- * Проверяет принадлежность узла классу `pi-tui` / `pi-coding-agent`, сохраняя совместимость
- * при дублировании экземпляра конструктора между средами разработки.
- */
-export function isHostComponentKind(
-	child: unknown,
-	kind: abstract new (...args: never[]) => unknown,
-): boolean {
-	if (child instanceof kind) return true;
-	return typeof child === "object" && child !== null && child.constructor?.name === kind.name;
-}
-
 function sharedState(): ViewportState {
 	return getGlobalSlot<ViewportState>(STATE_KEY, () => ({}));
 }

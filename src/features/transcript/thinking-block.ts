@@ -21,7 +21,7 @@ import {
 	POLARIS_STAR,
 } from "../../shared/animation-scheduler.ts";
 import { fgRgb, getActiveGlobalTheme, isLightTheme } from "../../shared/ansi.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";

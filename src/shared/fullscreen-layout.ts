@@ -21,13 +21,6 @@ import {
 } from "./host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
 
-export const OUTER_CANVAS_MARGIN = 2;
-
-export function computeOuterCanvasMargin(width: number): number {
-	/* При двух полях рамке Composer всё ещё нужно девять колонок. */
-	return width >= 13 ? OUTER_CANVAS_MARGIN : 0;
-}
-
 export interface FullscreenShellContext {
 	tui: TUI;
 	theme: () => Theme;

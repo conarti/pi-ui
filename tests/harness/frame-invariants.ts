@@ -6,7 +6,7 @@ import {
 	visibleWidth,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { computeOuterCanvasMargin } from "../../src/shared/fullscreen-layout.ts";
+import { computeOuterCanvasMargin } from "../../src/shared/host-margins.ts";
 import {
 	getActiveHostRuntime,
 	getActiveViewportGeometry,

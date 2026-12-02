@@ -6,7 +6,6 @@ import {
 	createPinnedSessionHeaderSlot,
 	disposeShortcutsBar,
 	getActiveComposerEditor,
-	installExtensionWidgetMargins,
 	mountComposer,
 	mountSessionHeader,
 	mountShortcutsBar,
@@ -51,7 +50,7 @@ import {
 	registerSlotArbitrationFeature,
 } from "./features/slot-arbitration/index.ts";
 import { registerTranscriptFeature } from "./features/transcript/index.ts";
-import { bindChatContainerMargins } from "./shared/host-margins.ts";
+import { installHostMargins } from "./shared/host-margins.ts";
 import { acquireHostRuntime, disposeActiveHostRuntime, getActiveHostRuntime } from "./shared/host-runtime.ts";
 import { getFocusedHostComponent } from "./shared/host-tui-tree.ts";
 import { dismissTransientHoverPopupsOnEscape } from "./shared/hover-popup.ts";
@@ -238,7 +237,6 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		unsubscribeHoverEscape = undefined;
 		const synced = syncThinkingCycleKeybinding();
 		const runtime = await acquireHostRuntime(ctx);
-		bindChatContainerMargins(runtime?.chatContainer);
 		if (synced) runtime?.keybindings?.reload?.();
 		if (ctx.mode === "tui" && ctx.hasUI) {
 			unsubscribeHoverEscape = ctx.ui.onTerminalInput(dismissTransientHoverPopupsOnEscape);
@@ -246,7 +244,7 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 	});
 
 	/* 1–5. Регистрация UI-подсистем в фиксированном порядке */
-	installExtensionWidgetMargins({ isComposerSlotOwned: () => isSlotOwnedByPiUi("editor") });
+	installHostMargins({ isComposerSlotOwned: () => isSlotOwnedByPiUi("editor") });
 	for (const registerFeature of ORDERED_FEATURE_REGISTRARS) {
 		registerFeature(pi);
 	}

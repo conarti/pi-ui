@@ -18,13 +18,13 @@ import {
 } from "../src/features/sticky-prompt/index.ts";
 import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
 import {
-	computeOuterCanvasMargin,
 	computeStickyPushOffset,
 	computeTranscriptContentWidth,
 	cropKittyLineBelowSticky,
 	extractActiveBgSgrAtColumn,
 	stripInlineImageSequences,
 } from "../src/shared/fullscreen-layout.ts";
+import { computeOuterCanvasMargin, OUTER_CANVAS_MARGIN } from "../src/shared/host-margins.ts";
 import { selectStickyTurn, type IndexedTurn } from "../src/shared/turn-index.ts";
 import { loadPackageThemes } from "./harness/index.ts";
 
@@ -218,11 +218,14 @@ describe("Viewport chrome pure geometry and push-offset math", () => {
 	});
 
 	it("computes symmetric outer canvas margins, tilde workspace paths, and fixed-width Header hover context bars without width shift", async () => {
+		expect(OUTER_CANVAS_MARGIN).toBe(2);
 		expect(computeOuterCanvasMargin(80)).toBe(2);
 		expect(computeOuterCanvasMargin(40)).toBe(2);
 		expect(computeOuterCanvasMargin(36)).toBe(2);
 		expect(computeOuterCanvasMargin(23)).toBe(2);
+		expect(computeOuterCanvasMargin(13)).toBe(2);
 		expect(computeOuterCanvasMargin(12)).toBe(0);
+		expect(computeOuterCanvasMargin(0)).toBe(0);
 
 		const home = homedir();
 		expect(formatTildeWorkspacePath(home)).toBe("~");

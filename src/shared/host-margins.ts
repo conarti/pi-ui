@@ -6,22 +6,32 @@ import {
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import {
+	Container,
+	isFocusable,
 	Spacer,
+	Text,
 	truncateToWidth,
 	visibleWidth,
 	type Component,
-	type Container,
+	type Focusable,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { getActiveComposerEditor } from "./composer-port.ts";
-import { computeOuterCanvasMargin } from "./fullscreen-layout.ts";
 import { getGlobalSlot } from "./global-slot.ts";
 import { getContainerChildLines } from "./host-tui-tree.ts";
 import { hookMethod } from "./runtime-hooks.ts";
 
+export const OUTER_CANVAS_MARGIN = 2;
+
+export function computeOuterCanvasMargin(width: number): number {
+	/* With two-column outer margins, the Composer frame still needs at least nine inner columns. */
+	return width >= 13 ? OUTER_CANVAS_MARGIN : 0;
+}
+
 const SELF_MARGINED_COMPONENTS_KEY = Symbol.for("conarti.pi-ui.selfMarginedComponents");
 const INSET_WRAPPERS_KEY = Symbol.for("conarti.pi-ui.hostInsetWrappers");
+const STRING_ARRAY_WIDGETS_KEY = Symbol.for("conarti.pi-ui.stringArrayWidgets");
 const COMPOSER_SLOT_OWNED_KEY = Symbol.for("conarti.pi-ui.hostMargins.composerSlotOwned.v1");
 
 export interface HostMarginOptions {
@@ -55,6 +65,8 @@ interface HostModeContainers {
 	readonly pendingMessagesContainer?: Container;
 	readonly statusContainer?: Container;
 	readonly editorContainer?: Container;
+	readonly extensionWidgetsAbove?: Map<string, Component>;
+	readonly extensionWidgetsBelow?: Map<string, Component>;
 }
 
 interface RenderCacheEntry {
@@ -73,9 +85,13 @@ export function markSelfMarginedComponent<T extends object>(component: T): T {
 	return component;
 }
 
-export function isSelfMarginedComponent(component: unknown): boolean {
+function isSelfMarginedComponent(component: unknown): boolean {
 	if (typeof component !== "object" || component === null) return false;
 	return getGlobalSlot(SELF_MARGINED_COMPONENTS_KEY, () => new WeakSet<object>()).has(component);
+}
+
+function getStringArrayWidgets(): WeakSet<object> {
+	return getGlobalSlot(STRING_ARRAY_WIDGETS_KEY, () => new WeakSet<object>());
 }
 
 function sameLineContents(a: readonly string[], b: readonly string[]): boolean {
@@ -91,7 +107,7 @@ function sameLineContents(a: readonly string[], b: readonly string[]): boolean {
  * Adds symmetric outer margins `pad` on the left and right of rendered lines,
  * resetting ANSI backgrounds before the right margin while preserving inline images.
  */
-export function insetRenderedLines(
+function insetRenderedLines(
 	rawLines: readonly string[],
 	innerWidth: number,
 	pad: number,
@@ -117,7 +133,7 @@ export function insetRenderedLines(
  * Translates mouse coordinates into an inset component's inner viewport and forwards the event to `inner.handleMouse`.
  * When `preserveDispatchTarget = true`, keeps the shifted `target`/`focusTarget` for dragging and focus.
  */
-export function forwardInsetMouseEvent(
+function forwardInsetMouseEvent(
 	inner: Component,
 	event: TuiMouseEvent,
 	pad: number,
@@ -365,19 +381,133 @@ function bindModeContainers(mode: unknown): void {
 	bindHostContainerMargins(containers.editorContainer, "editor");
 }
 
-/**
- * Binds outer margins to `chatContainer` before `silent`/`groups` hooks subscribe,
- * so wrapper order preserves notice hiding in silent mode and tool grouping.
- */
-export function bindChatContainerMargins(chatContainer: Container | undefined): void {
-	bindHostContainerMargins(chatContainer, "chat");
+function computeWidgetSidePadding(width: number): number {
+	const outerPad = computeOuterCanvasMargin(width);
+	return outerPad > 0 && width >= 16 ? outerPad + 2 : outerPad;
+}
+
+function normalizeHostStringArrayWidget(component: Component): void {
+	if (!(component instanceof Container)) return;
+	if (
+		!getStringArrayWidgets().has(component) &&
+		!(component.children.length > 0 && component.children.every((child) => child instanceof Text))
+	) {
+		return;
+	}
+	for (const child of component.children) {
+		if (child instanceof Text) {
+			child.setPaddingX(0);
+		}
+	}
+}
+
+class InsetExtensionWidgetComponent implements Component, Focusable {
+	private lastPad = 0;
+	private lastInnerWidth = 0;
+
+	constructor(private readonly inner: Component) {
+		markSelfMarginedComponent(this);
+	}
+
+	get focused(): boolean {
+		return isFocusable(this.inner) ? this.inner.focused : false;
+	}
+
+	set focused(value: boolean) {
+		if (isFocusable(this.inner)) {
+			this.inner.focused = value;
+		}
+	}
+
+	invalidate(): void {
+		this.inner.invalidate?.();
+	}
+
+	render(width: number): string[] {
+		const pad = computeWidgetSidePadding(width);
+		const innerWidth = Math.max(1, width - pad * 2);
+		this.lastPad = pad;
+		this.lastInnerWidth = innerWidth;
+
+		const rawLines = this.inner.render(innerWidth);
+		return insetRenderedLines(rawLines, innerWidth, pad);
+	}
+
+	handleInput(data: string): void {
+		this.inner.handleInput?.(data);
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		return forwardInsetMouseEvent(this.inner, event, this.lastPad, this.lastInnerWidth, false);
+	}
+}
+
+function handleSetExtensionWidget(
+	self: unknown,
+	args: unknown[],
+	original: (...callArgs: unknown[]) => unknown,
+): unknown {
+	const result = original.apply(self, args);
+	const [key, content, options] = args as [
+		string,
+		unknown,
+		{ placement?: "aboveEditor" | "belowEditor" } | undefined,
+	];
+	if (Array.isArray(content)) {
+		const mode = self as HostModeContainers;
+		const targetMap =
+			options?.placement === "belowEditor"
+				? mode.extensionWidgetsBelow
+				: mode.extensionWidgetsAbove;
+		const created = targetMap?.get(key);
+		if (created && typeof created === "object") {
+			getStringArrayWidgets().add(created);
+		}
+	}
+	return result;
+}
+
+function handleRenderWidgetContainer(
+	self: unknown,
+	args: unknown[],
+	original: (...callArgs: unknown[]) => unknown,
+): unknown {
+	if (!isHostComposerSlotOwned()) {
+		return original.apply(self, args);
+	}
+	const [container, widgets, spacerWhenEmpty, leadingSpacer] = args as [
+		Container,
+		Map<string, Component>,
+		boolean,
+		boolean,
+	];
+	container.clear();
+	if (widgets.size === 0) {
+		if (spacerWhenEmpty) {
+			container.addChild(new Spacer(1));
+		}
+		return undefined;
+	}
+	if (leadingSpacer) {
+		container.addChild(new Spacer(1));
+	}
+	for (const component of widgets.values()) {
+		normalizeHostStringArrayWidget(component);
+		container.addChild(
+			component instanceof InsetExtensionWidgetComponent || isSelfMarginedComponent(component)
+				? component
+				: new InsetExtensionWidgetComponent(component),
+		);
+	}
+	return undefined;
 }
 
 /**
- * Installs uniform symmetric outer margins `x = 2 .. width - 3` for default
- * Pi components across all primary `InteractiveMode` containers.
+ * Idempotently installs symmetric outer canvas margins (`x = 2 .. width - 3`) across
+ * default Pi host containers (`chat`, `document`, `pending`, `status`, `editor`) and
+ * `aboveEditor` / `belowEditor` extension widgets from initial session startup.
  */
-export function installHostComponentMargins(options?: HostMarginOptions): void {
+export function installHostMargins(options?: HostMarginOptions): void {
 	if (options?.isComposerSlotOwned) {
 		getComposerSlotOwnershipState().isOwned = options.isComposerSlotOwned;
 	}
@@ -390,4 +520,20 @@ export function installHostComponentMargins(options?: HostMarginOptions): void {
 			return original.apply(self, args);
 		});
 	}
+
+	hookMethod(
+		modeProto,
+		"setExtensionWidget",
+		"hostMargins.tagStringArrayWidget",
+		handleSetExtensionWidget,
+		[Symbol.for("conarti.pi-ui.hook.chrome.tagStringArrayWidget")],
+	);
+
+	hookMethod(
+		modeProto,
+		"renderWidgetContainer",
+		"hostMargins.insetExtensionWidgets",
+		handleRenderWidgetContainer,
+		[Symbol.for("conarti.pi-ui.hook.chrome.insetExtensionWidgets")],
+	);
 }

@@ -302,3 +302,15 @@ export function getContainerChildLines(
 	const layout: unknown = Reflect.get(node, "childLines");
 	return isContainerChildLinesLayout(layout) ? layout : undefined;
 }
+
+/**
+ * Checks whether `node` belongs to a host `pi-tui` / `pi-coding-agent` class,
+ * falling back to `constructor.name` across module boundaries.
+ */
+export function isHostComponentKind(
+	node: unknown,
+	kind: abstract new (...args: never[]) => unknown,
+): boolean {
+	if (node instanceof kind) return true;
+	return typeof node === "object" && node !== null && node.constructor?.name === kind.name;
+}

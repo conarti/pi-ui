@@ -3,8 +3,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
-import { findChatContainer } from "../../shared/host-tui-tree.ts";
-import { isHostComponentKind } from "../../shared/viewport-anchor.ts";
+import { findChatContainer, isHostComponentKind } from "../../shared/host-tui-tree.ts";
 import type { RowRenderers, ToolRow } from "./custom.ts";
 import { refreshRowShell, syncNativeToolTimer } from "./rendering.ts";
 import type { ToolRuntime } from "./runtime.ts";

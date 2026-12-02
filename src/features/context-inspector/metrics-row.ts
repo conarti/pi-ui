@@ -18,8 +18,10 @@ import {
 	isLightTheme,
 	themeFgRgb,
 } from "../../shared/ansi.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
-import { markSelfMarginedComponent } from "../../shared/host-margins.ts";
+import {
+	computeOuterCanvasMargin,
+	markSelfMarginedComponent,
+} from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
