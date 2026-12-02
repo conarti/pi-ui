@@ -19,11 +19,10 @@ import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { dispatchLocalShortcut } from "../../shared/slot-arbitration.ts";
 import { t } from "../../shared/i18n.ts";
-import {
-	formatTurnTime,
-	type IndexedTurn,
-	type StickyDisplayMode,
-	type TranscriptTurnIndex,
+import type {
+	IndexedTurn,
+	StickyDisplayMode,
+	TranscriptTurnIndex,
 } from "../../shared/turn-index.ts";
 import {
 	renderUserPromptCardLines,
@@ -250,7 +249,7 @@ export class StickyPromptBar implements Component {
 			this.shell.theme(),
 			{
 				formattedTime: this.config.showTimestamp
-					? formatTurnTime(selection.activeTurn.timestamp)
+					? selection.activeTurn.formattedTime
 					: "",
 				hovered: this.hovered,
 				showCopyBadge: false,

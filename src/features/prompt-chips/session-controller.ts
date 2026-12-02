@@ -13,7 +13,6 @@ import {
 } from "../../shared/host-runtime.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import type { PromptPillFormatter } from "../../shared/prompt-pill-registry.ts";
 import { copyToClipboard } from "../../shared/runtime-hooks.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
@@ -22,7 +21,11 @@ import {
 	readImageFileAsBase64Sync,
 	tryReadImageFileSync,
 } from "./clipboard.ts";
-import { decorateComposerVisualSliceLine, formatSubmittedPromptWithPills } from "./formatting.ts";
+import {
+	decorateComposerVisualSliceLine,
+	formatSubmittedPromptWithPills,
+	type PromptPillFormatter,
+} from "./formatting.ts";
 import {
 	PromptChipOverlayController,
 	type PreviewImageSource,

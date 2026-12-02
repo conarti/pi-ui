@@ -9,17 +9,11 @@ import {
 } from "@earendil-works/pi-tui";
 import { bgRgb, fgRgb, isLightTheme, type RgbTuple } from "../../shared/ansi.ts";
 import type { ComposerVisualSlice } from "../../shared/composer-port.ts";
-import type {
-	PromptPillDescriptor,
-	PromptPillFormatContext,
-	PromptPillFormatResult,
-} from "../../shared/prompt-pill-registry.ts";
 import {
 	extractSkillInvocations,
 	renderStyledSkillChip,
-	toggleSkillPreviewPopup,
 	type ParsedSkillInvocation,
-} from "../../shared/skill-tags.ts";
+} from "../../shared/turn-index.ts";
 import { extensionForImageMime } from "./clipboard.ts";
 import { getActivePromptChipRegistry, type PromptChipRegistry } from "./registry.ts";
 import {
@@ -33,6 +27,32 @@ import {
 } from "./tokens.ts";
 
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
+
+export interface PromptPillDescriptor {
+	readonly id: string;
+	readonly label: string;
+	readonly onClick?: (screenX: number, screenY: number) => void;
+	readonly onHover?: (screenX: number, screenY: number) => void;
+}
+
+export interface PromptPillFormatContext {
+	readonly theme: Theme;
+	readonly isLight: boolean;
+	readonly surfaceRgb: RgbTuple;
+	readonly messageId?: string;
+	readonly timestamp?: number | string;
+	readonly surface: "transcript" | "sticky";
+}
+
+export interface PromptPillFormatResult {
+	readonly text: string;
+	readonly pills?: readonly PromptPillDescriptor[];
+}
+
+export type PromptPillFormatter = (
+	rawText: string,
+	context: PromptPillFormatContext,
+) => string | PromptPillFormatResult;
 const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
 const CHIP_DECORATION_RE = new RegExp(
 	`(?:(\\x1b_pi:c\\x07)?(\\x1b_pi:fc\\x07))?(${PROMPT_CHIP_TOKEN_BODY_SOURCE})(\\x1b_pi:\\/fc\\x07)?`,
@@ -363,6 +383,7 @@ export function renderSingleLineSubmittedPrompt(params: {
 	readonly hoveredId?: string | null;
 	readonly skillIdPrefix: string;
 	readonly registry?: PromptChipRegistry;
+	readonly onSkillClick?: (skill: ParsedSkillInvocation, screenX: number, screenY: number) => void;
 }): {
 	readonly text: string;
 	readonly width: number;
@@ -386,12 +407,13 @@ export function renderSingleLineSubmittedPrompt(params: {
 			localCol += 1;
 		}
 		const sw = visibleWidth(renderedSkill.styled);
-		if (skill.body || skill.location) {
+		if (params.onSkillClick && (skill.body || skill.location)) {
+			const handleSkillClick = params.onSkillClick;
 			pendingSkillHits.push({
 				id: skillId,
 				xOffset: localCol,
 				width: sw,
-				onClickAt: (sx, sy) => toggleSkillPreviewPopup(skill, sx, sy),
+				onClickAt: (sx, sy) => handleSkillClick(skill, sx, sy),
 			});
 		}
 		styledMsg += renderedSkill.styled;

@@ -8,7 +8,6 @@ import { Spacer, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { getPiUiConfigVersion } from "../../shared/pi-ui-config.ts";
-import { registerPromptPillFormatter } from "../../shared/prompt-pill-registry.ts";
 import {
 	claimHover,
 	copyToClipboard,
@@ -17,9 +16,10 @@ import {
 } from "../../shared/runtime-hooks.ts";
 import {
 	extractSkillInvocations,
+	formatTurnTime,
+	sanitizeTurnText,
 	serializeSkillBlockTag,
-} from "../../shared/skill-tags.ts";
-import { formatTurnTime, sanitizeTurnText } from "../../shared/turn-index.ts";
+} from "../../shared/turn-index.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import { getActivePromptChipRegistry } from "../prompt-chips/index.ts";
 import {
@@ -30,7 +30,6 @@ import {
 import { installHostSelectorPromptSanitizers } from "./selector-sanitizers.ts";
 
 export {
-	registerPromptPillFormatter,
 	renderUserPromptCardLines,
 	type PromptPillHitTarget,
 };

@@ -8,7 +8,7 @@ import {
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
-import { extractSkillInvocations } from "../../shared/skill-tags.ts";
+import { extractSkillInvocations } from "../../shared/turn-index.ts";
 import { reconstructTurnPromptText } from "../prompt-chips/index.ts";
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {

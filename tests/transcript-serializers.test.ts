@@ -12,8 +12,13 @@ import {
 	stripBlockquoteMarkers,
 	type MarkdownTableToken,
 } from "../src/shared/markdown-serializers.ts";
-import { extractSkillInvocations, shortenSkillPath } from "../src/shared/skill-tags.ts";
-import { formatTurnTime } from "../src/shared/turn-index.ts";
+import {
+	extractSkillInvocations,
+	formatTranscriptTimestamp,
+	formatTurnTime,
+	projectBranchTurns,
+	shortenSkillPath,
+} from "../src/shared/turn-index.ts";
 import {
 	classifyBlockActionMeta,
 	resolveMarkdownMouseOutcome,
@@ -97,6 +102,83 @@ describe("extractSkillInvocations", () => {
 			".agents/skills/tdd/SKILL.md",
 		);
 		expect(shortenSkillPath("/outside/path/SKILL.md", "/repo")).toBe("/outside/path/SKILL.md");
+	});
+});
+
+describe("projectBranchTurns (canonical Turn projection)", () => {
+	const now = new Date(2026, 10, 26, 12, 0);
+
+	it("projects canonical reconstructedPrompt, skills, previewText, title, and formattedTime via injected reconstructPrompt", () => {
+		const ts = new Date(2026, 10, 25, 19, 56).getTime();
+		const entries = [
+			{
+				type: "message",
+				id: "u1",
+				message: {
+					role: "user",
+					timestamp: ts,
+					content:
+						'<skill name="tdd" location="/repo/.agents/skills/tdd/SKILL.md">\nRed before green.\n</skill>\n\nExpanded paste body',
+				},
+			},
+			{
+				type: "message",
+				id: "a1",
+				message: { role: "assistant", content: "Done." },
+			},
+		];
+
+		const reconstructCalls: Array<{ raw: string; id?: string; cwd?: string }> = [];
+		const turns = projectBranchTurns(entries, {
+			cwd: "/repo",
+			timestampMode: "datetime",
+			now,
+			reconstructPrompt: (raw, opts) => {
+				reconstructCalls.push({ raw, id: opts?.messageId, cwd: opts?.cwd });
+				return "/tdd · [📋 Pasted #1 · 5 lines]";
+			},
+		});
+
+		expect(turns).toHaveLength(1);
+		expect(reconstructCalls).toHaveLength(1);
+		expect(reconstructCalls[0]).toMatchObject({ id: "u1", cwd: "/repo" });
+		expect(turns[0]).toMatchObject({
+			id: "u1",
+			ordinal: 1,
+			reconstructedPrompt: "/tdd · [📋 Pasted #1 · 5 lines]",
+			previewText: "/tdd · [📋 Pasted #1 · 5 lines]",
+			title: "/tdd · [📋 Pasted #1 · 5 lines]",
+			formattedTime: "25 Nov, 19:56",
+		});
+		expect(turns[0]!.skills).toHaveLength(1);
+		expect(turns[0]!.skills[0]).toMatchObject({
+			name: "tdd",
+			shortLocation: ".agents/skills/tdd/SKILL.md",
+		});
+	});
+
+	it("respects datetime, time, and off timestamp modes and preserves sequential ordinals across compaction", () => {
+		const t1 = new Date(2026, 10, 25, 9, 5).getTime();
+		const t2 = new Date(2025, 10, 25, 14, 30).getTime();
+		const entries = [
+			{ type: "message", id: "u1", message: { role: "user", timestamp: t1, content: "Before compaction" } },
+			{ type: "compaction", id: "cmp-1", summary: "Summary", firstKeptEntryId: "u2" },
+			{ type: "message", id: "u2", message: { role: "user", timestamp: t2, content: "After \x1b[31mcompaction\x1b[0m" } },
+			{ type: "message", id: "u-empty", message: { role: "user", timestamp: t2, content: "   " } },
+		];
+
+		const datetimeTurns = projectBranchTurns(entries, { timestampMode: "datetime", now });
+		expect(datetimeTurns.map((turn) => [turn.id, turn.ordinal, turn.formattedTime, turn.previewText])).toEqual([
+			["u1", 1, "25 Nov, 09:05", "Before compaction"],
+			["u2", 2, "25 Nov 2025, 14:30", "After compaction"],
+		]);
+
+		const timeTurns = projectBranchTurns(entries, { timestampMode: "time", now });
+		expect(timeTurns.map((turn) => turn.formattedTime)).toEqual(["09:05", "14:30"]);
+
+		const offTurns = projectBranchTurns(entries, { timestampMode: "off", now });
+		expect(offTurns.map((turn) => turn.formattedTime)).toEqual(["", ""]);
+		expect(formatTranscriptTimestamp(t1, "time", now)).toBe("09:05");
 	});
 });
 

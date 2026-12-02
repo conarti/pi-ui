@@ -54,7 +54,7 @@
 		"maxCyrillicComments": 3
 	},
 	"src/features/outline-rail/index.ts": {
-		"complexity": 24,
+		"complexity": 17,
 		"maxCyrillicComments": 1
 	},
 	"src/features/outline-rail/rail-view.ts": {

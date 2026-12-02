@@ -51,6 +51,7 @@ import {
 	renderSingleLineSubmittedPrompt,
 	restoreSubmittedPromptToDraft,
 } from "../prompt-chips/index.ts";
+import { toggleSkillPreviewPopup } from "../transcript/index.ts";
 
 export type { QueuedItemKind, QueuedMessageEntry };
 
@@ -235,6 +236,7 @@ function renderQueueEntryRow(params: QueueEntryRowParams): {
 		maxWidth: msgAvail,
 		hoveredId,
 		skillIdPrefix: `skill:${entry.kind}:${entry.index}`,
+		onSkillClick: toggleSkillPreviewPopup,
 	});
 	const msgStartCol = innerLeft + prefixW;
 	for (const sh of formattedPrompt.skillHits) {

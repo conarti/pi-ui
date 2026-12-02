@@ -2,11 +2,13 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { syncThinkingCycleKeybinding } from "../src/shared/pi-ui-config.ts";
 import {
 	getSessionWorkflow,
 	MODE_META,
 	normalizeSessionMode,
-	syncThinkingCycleKeybinding,
+	SESSION_ENTRY_TYPE,
+	SessionWorkflow,
 } from "../src/shared/session-workflow.ts";
 import {
 	createInteractiveHarness,
@@ -44,6 +46,55 @@ describe("Canonical Session Mode & Shift+Tab / Alt+T keybindings", () => {
 		expect(MODE_META["always-approve"].label).toBe("Always-approve");
 		expect(MODE_META.plan.label).toBe("Plan");
 		expect(MODE_META.auto.label).toBe("Auto");
+	});
+
+	it("governs SessionWorkflow mode, plan approval, preflight checks, and snapshot restore purely in-process", async () => {
+		const wf = new SessionWorkflow();
+		let activeTools = ["read", "edit", "write", "bash"];
+		const toolPort = {
+			getActiveTools: () => activeTools,
+			setActiveTools: (next: string[]) => {
+				activeTools = next;
+			},
+		};
+
+		wf.setMode("plan", toolPort);
+		expect(activeTools).toEqual(["read", "bash"]);
+		expect(wf.withheldWriteTools).toEqual(["edit", "write"]);
+
+		const blocked = await wf.preflightToolCall(
+			{ toolName: "bash", input: { command: "rm -rf tmp" }, tools: toolPort },
+			async () => "allow",
+		);
+		expect(blocked?.block).toBe(true);
+
+		const allowedRead = await wf.preflightToolCall(
+			{ toolName: "bash", input: { command: "git status" }, tools: toolPort },
+			async () => "block",
+		);
+		expect(allowedRead).toBeUndefined();
+
+		expect(wf.capturePlan("1. First step\n2. Second step")).toBe(true);
+		wf.setPlanComment(0, "Clarify edge case");
+		const approved = wf.approvePlan(toolPort);
+		expect(approved.ok).toBe(true);
+		expect(wf.mode).toBe("always-approve");
+		expect(activeTools).toEqual(["read", "bash", "edit", "write"]);
+
+		const persisted: Array<{ type: string; customType: string; data: unknown }> = [];
+		wf.persist({
+			appendEntry: (customType, data) => persisted.push({ type: "custom", customType, data }),
+		});
+		expect(persisted[0]?.customType).toBe(SESSION_ENTRY_TYPE);
+
+		const restoredWf = new SessionWorkflow();
+		expect(restoredWf.restore(persisted, false)).toEqual({ restored: true });
+		expect(restoredWf.mode).toBe("always-approve");
+		expect(restoredWf.planSteps).toHaveLength(2);
+		expect(restoredWf.markCompletedSteps("[DONE:1] [DONE:2]")).toEqual({
+			changed: 2,
+			allCompleted: true,
+		});
 	});
 
 	it("synchronizes app.thinking.cycle to alt+t when unconfigured or still shift+tab without clobbering custom bindings", () => {
