@@ -6,11 +6,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Spacer, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
+import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { getPiUiConfigVersion } from "../../shared/pi-ui-config.ts";
 import {
 	claimHover,
-	copyToClipboard,
 	createCopyFeedbackTimerRegistry,
 	hookMethod,
 } from "../../shared/runtime-hooks.ts";

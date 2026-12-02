@@ -10,12 +10,12 @@ import {
 	visibleWidth,
 	type Component,
 	type Focusable,
-	type TUI,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { blueBgRgb, fgRgb } from "../../shared/ansi.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { getTopmostVisibleOverlay } from "../../shared/host-tui-tree.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	createBracketedPasteTracker,
@@ -739,11 +739,7 @@ export function registerCommandPaletteFeature(pi: ExtensionAPI): void {
 		const resolveCtrlKDisposition = (): "passthrough" | "consume" | "open" => {
 			const hostTui = getActiveHostRuntime()?.tui;
 			if (hostTui) {
-				const inspectable = hostTui as TUI & { getTopmostVisibleOverlay?: () => unknown };
-				if (
-					typeof inspectable.getTopmostVisibleOverlay === "function" &&
-					inspectable.getTopmostVisibleOverlay()
-				) {
+				if (getTopmostVisibleOverlay(hostTui)) {
 					return "passthrough";
 				}
 				if (hasBlockingModalOverlay(hostTui)) {

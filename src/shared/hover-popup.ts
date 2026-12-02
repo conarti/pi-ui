@@ -28,6 +28,11 @@ import {
 	type ThemeSurfacePalette,
 } from "./ansi.ts";
 import { getGlobalSlot } from "./global-slot.ts";
+import {
+	findRenderedOverlayRect,
+	pruneComponentFromRenderedOverlays,
+	unwrapHostTui,
+} from "./host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
 import { claimHover, hookMethod } from "./runtime-hooks.ts";
 
@@ -176,42 +181,6 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "obj
 const isPointInRect = (x: number, y: number, r: AnchoredPopupRect): boolean =>
 	x >= r.col && x < r.col + r.width && y >= r.row && y < r.row + r.height;
 
-/**
- * Разворачивает Proxy-ссылку `InteractiveMode` до фактического рендерера без импорта `host-runtime.ts`.
- */
-function unwrapRenderer(tui: TUI): object {
-	const valueOfFn = Reflect.get(tui, "valueOf");
-	if (typeof valueOfFn === "function") {
-		const unwrapped: unknown = Reflect.apply(valueOfFn, tui, []);
-		if (isRecord(unwrapped)) return unwrapped;
-	}
-	return tui;
-}
-
-function entryComponentOf(item: unknown): unknown {
-	const entry: unknown = isRecord(item) ? Reflect.get(item, "entry") : undefined;
-	return isRecord(entry) ? Reflect.get(entry, "component") : undefined;
-}
-
-function pruneComponentFromRenderedOverlays(renderer: object | undefined, component: Component | undefined): void {
-	const layouts: unknown = renderer && component ? Reflect.get(renderer, "renderedOverlayLayouts") : undefined;
-	if (!renderer || !Array.isArray(layouts)) return;
-	Reflect.set(renderer, "renderedOverlayLayouts", layouts.filter((item) => entryComponentOf(item) !== component));
-}
-
-function findRenderedOverlayRect(renderer: object, component: Component): AnchoredPopupRect | undefined {
-	const layouts: unknown = Reflect.get(renderer, "renderedOverlayLayouts");
-	if (!Array.isArray(layouts)) return undefined;
-	for (const item of layouts) {
-		if (!isRecord(item) || entryComponentOf(item) !== component) continue;
-		const { col, row, width, height } = item;
-		if (typeof col === "number" && typeof row === "number" && typeof width === "number" && typeof height === "number") {
-			return { col, row, width, height };
-		}
-	}
-	return undefined;
-}
-
 function safeHideHandle(handle: OverlayHandle | undefined): void {
 	if (!handle) return;
 	try {
@@ -350,7 +319,7 @@ class ManagedHoverPopupController {
 			this.hideInternal({ fromRender });
 			return false;
 		}
-		const nextRenderer = unwrapRenderer(tui);
+		const nextRenderer = unwrapHostTui(tui);
 		if (this.state && this.state.renderer !== nextRenderer) this.hideInternal({ fromRender });
 		const prev = this.state;
 		const remount = Boolean(opts.remountOnShow || (prev && prev.component !== component));

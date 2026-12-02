@@ -9,7 +9,8 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Markdown, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
-import { findChatContainer, getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
+import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
+import { findChatContainer } from "../../shared/host-tui-tree.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
 import { captureViewport, isHostComponentKind } from "../../shared/viewport-anchor.ts";
 import { isThinkingBlock } from "../transcript/index.ts";

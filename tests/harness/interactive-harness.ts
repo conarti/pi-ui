@@ -79,7 +79,7 @@ import {
 	type ExternalOpenResult,
 	type HostClipboardProvider,
 	type HostExternalOpener,
-} from "../../src/shared/host-runtime.ts";
+} from "../../src/shared/host-os-adapters.ts";
 import { captureTerminalScreen, type TerminalScreenSnapshot } from "./terminal-screen.ts";
 import { assertFrameInvariants } from "./frame-invariants.ts";
 

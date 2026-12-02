@@ -4,39 +4,23 @@ import {
 	sliceByColumn,
 	stripTerminalSequences,
 	visibleWidth,
-	type Component,
-	type OverlayOptions,
 	type TUI,
 } from "@earendil-works/pi-tui";
 import { computeOuterCanvasMargin } from "../../src/shared/fullscreen-layout.ts";
 import {
 	getActiveHostRuntime,
 	getActiveViewportGeometry,
-	getFocusedHostComponent,
-	isSameHostTui,
-	unwrapHostTui,
 } from "../../src/shared/host-runtime.ts";
+import {
+	getFocusedHostComponent,
+	getRenderedOverlayLayouts,
+	isSameHostTui,
+	type RenderedOverlayLayout,
+} from "../../src/shared/host-tui-tree.ts";
 import { isSlotOwnedByPiUi } from "../../src/shared/slot-arbitration.ts";
 import { getActiveComposerEditor } from "../../src/features/chrome/composer.ts";
 import { StickyPromptBar } from "../../src/features/sticky-prompt/index.ts";
 import { parseTerminalFrame } from "./terminal-screen.ts";
-
-interface RenderedOverlayBox {
-	readonly entry?: {
-		readonly component?: Component;
-		readonly options?: OverlayOptions;
-	};
-	readonly col: number;
-	readonly row: number;
-	readonly width: number;
-	readonly height: number;
-}
-
-interface InspectableAltRenderer {
-	readonly mode?: string;
-	readonly getScreenLines?: () => string[];
-	readonly renderedOverlayLayouts?: readonly RenderedOverlayBox[];
-}
 
 export interface FrameInvariantContext {
 	readonly tui: TUI;
@@ -50,7 +34,7 @@ export interface FrameInvariantContext {
 const OUTLINE_RAIL_GLYPH_RE = /^[\s▲▼─━]*$/u;
 
 function isCellCoveredByOverlay(
-	overlays: readonly RenderedOverlayBox[],
+	overlays: readonly RenderedOverlayLayout[],
 	col: number,
 	row: number,
 ): boolean {
@@ -67,7 +51,7 @@ function isCellCoveredByOverlay(
 	return false;
 }
 
-function isRowTouchedByOverlay(overlays: readonly RenderedOverlayBox[], row: number): boolean {
+function isRowTouchedByOverlay(overlays: readonly RenderedOverlayLayout[], row: number): boolean {
 	for (const ov of overlays) {
 		if (row >= ov.row && row < ov.row + ov.height) {
 			return true;
@@ -80,7 +64,7 @@ function assertMarginSliceBlank(
 	line: string,
 	startCol: number,
 	sliceWidth: number,
-	overlays: readonly RenderedOverlayBox[],
+	overlays: readonly RenderedOverlayLayout[],
 	row: number,
 	zoneLabel: string,
 	allowOutlineGlyphs = false,
@@ -101,7 +85,7 @@ function assertMarginSliceBlank(
 
 function assertOuterMarginCellsDefaultBg(
 	snapshot: ReturnType<typeof parseTerminalFrame>,
-	overlays: readonly RenderedOverlayBox[],
+	overlays: readonly RenderedOverlayLayout[],
 	row: number,
 	outerPad: number,
 	columns: number,
@@ -130,7 +114,7 @@ function assertOuterMarginCellsDefaultBg(
 function assertTranscriptViewportMargins(params: {
 	readonly lines: readonly string[];
 	readonly snapshot: ReturnType<typeof parseTerminalFrame>;
-	readonly overlays: readonly RenderedOverlayBox[];
+	readonly overlays: readonly RenderedOverlayLayout[];
 	readonly boxRect: { readonly y: number; readonly height: number };
 	readonly stickyRect?: { readonly y: number; readonly height: number };
 	readonly rows: number;
@@ -193,7 +177,6 @@ export function assertIsolatedAgentDirInvariant(): void {
 export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 	assertIsolatedAgentDirInvariant();
 	const { tui, columns, rows, loadDefaultExtension, trueColor, closedOverlayComponents } = ctx;
-	const rawRenderer = unwrapHostTui(tui) as unknown as InspectableAltRenderer;
 
 	/* Инвариант фокуса: закрытый оверлей никогда не остаётся текущим focusedComponent */
 	const focused = getFocusedHostComponent(tui);
@@ -240,9 +223,7 @@ export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 		);
 	}
 
-	const overlays = Array.isArray(rawRenderer.renderedOverlayLayouts)
-		? rawRenderer.renderedOverlayLayouts
-		: [];
+	const overlays = getRenderedOverlayLayouts(tui);
 	const outerPad = computeOuterCanvasMargin(columns);
 	const geo = getActiveViewportGeometry(tui);
 	const boxRect = geo?.boxRect;

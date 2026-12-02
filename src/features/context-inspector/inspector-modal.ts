@@ -25,6 +25,7 @@ import {
 	buildContextWindowSnapshot,
 	type ContextWindowSnapshot,
 } from "../../shared/context-window.ts";
+import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	createModalCard,
@@ -32,7 +33,6 @@ import {
 	type ModalActionPill,
 	type ModalCardTabSpec,
 } from "../../shared/modal-card.ts";
-import { copyToClipboard } from "../../shared/runtime-hooks.ts";
 import {
 	aggregateSessionTelemetry,
 	buildSessionUsageMarkdownTable,

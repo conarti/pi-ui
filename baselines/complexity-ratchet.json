@@ -246,7 +246,7 @@
 		"maxDoubleCasts": 1
 	},
 	"src/shared/fullscreen-layout.ts": {
-		"maxLines": 1063,
+		"maxLines": 1022,
 		"complexity": 101,
 		"maxDepth": 9,
 		"maxParams": 9,

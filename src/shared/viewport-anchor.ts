@@ -7,7 +7,9 @@ import {
 	stripTerminalSequences,
 	TuiAltScreen,
 } from "@earendil-works/pi-tui";
+import { getGlobalSlot } from "./global-slot.ts";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "./host-runtime.ts";
+import { findScrollViewLayoutBox, readLayoutRoot } from "./host-tui-tree.ts";
 import { hookMethod } from "./runtime-hooks.ts";
 
 const STATE_KEY = Symbol.for("pi-compact-tools.viewport.state");
@@ -29,15 +31,7 @@ interface ScrollViewLike {
 	scrollTo(scrollTop: number, options?: { disableFollow?: boolean }): void;
 }
 
-interface LayoutBox {
-	scrollView?: unknown;
-	scrollContentLines?: string[];
-	rect?: { width: number };
-	children?: LayoutBox[];
-}
-
 interface TuiLike {
-	currentLayout?: { root?: LayoutBox };
 	terminal?: { columns?: number };
 	getPrimaryScrollView?(): ScrollViewLike | undefined;
 	doRender?(...args: unknown[]): unknown;
@@ -71,13 +65,7 @@ export function isHostComponentKind(
 }
 
 function sharedState(): ViewportState {
-	const holder = globalThis as Record<symbol, ViewportState | undefined>;
-	let state = holder[STATE_KEY];
-	if (!state) {
-		state = {};
-		holder[STATE_KEY] = state;
-	}
-	return state;
+	return getGlobalSlot<ViewportState>(STATE_KEY, () => ({}));
 }
 
 function hasText(line: string | undefined): boolean {
@@ -149,16 +137,6 @@ export function findAnchorTop(
 	return undefined;
 }
 
-function findScrollBox(box: LayoutBox | undefined, scrollView: ScrollViewLike): LayoutBox | undefined {
-	if (!box) return undefined;
-	if (box.scrollView === scrollView) return box;
-	for (const child of box.children ?? []) {
-		const match = findScrollBox(child, scrollView);
-		if (match) return match;
-	}
-	return undefined;
-}
-
 /**
  * Снимает снимок видимых строк полноэкранного `ScrollView` перед релейаутом транскрипта,
  * чтобы следующий кадр восстановил позицию чтения без визуального прыжка.
@@ -169,7 +147,7 @@ export function captureViewport(): void {
 	const tui = state.tui;
 	const scrollView = tui?.getPrimaryScrollView?.();
 	if (!tui || !scrollView || scrollView.isFollowingEnd) return;
-	const box = findScrollBox(tui.currentLayout?.root, scrollView);
+	const box = findScrollViewLayoutBox(readLayoutRoot(tui), scrollView);
 	if (!box?.scrollContentLines || !box.rect) return;
 	state.pending = {
 		scrollView,

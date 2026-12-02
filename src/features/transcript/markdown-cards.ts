@@ -9,6 +9,7 @@ import {
 	getThemeSurfacePalette,
 	themeFgRgb,
 } from "../../shared/ansi.ts";
+import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import type { InspectableLinkTarget } from "../../shared/link-targets.ts";
@@ -17,7 +18,6 @@ import {
 } from "../../shared/markdown-serializers.ts";
 import {
 	claimHover,
-	copyToClipboard,
 	createCopyFeedbackTimerRegistry,
 	hookMethod,
 } from "../../shared/runtime-hooks.ts";

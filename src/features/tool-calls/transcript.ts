@@ -2,7 +2,8 @@ import {
 	ToolExecutionComponent,
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { findChatContainer, getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
+import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
+import { findChatContainer } from "../../shared/host-tui-tree.ts";
 import { isHostComponentKind } from "../../shared/viewport-anchor.ts";
 import type { RowRenderers, ToolRow } from "./custom.ts";
 import { refreshRowShell, syncNativeToolTimer } from "./rendering.ts";

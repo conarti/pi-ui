@@ -9,7 +9,7 @@ import {
 	sniffSupportedImageMimeType,
 	SUPPORTED_DIRECT_IMAGE_MIMES,
 	type ClipboardImagePayload,
-} from "../../shared/host-runtime.ts";
+} from "../../shared/host-os-adapters.ts";
 import { decodeBracketedPasteControlSequences, type RegisterImageChipInput } from "./tokens.ts";
 
 const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);

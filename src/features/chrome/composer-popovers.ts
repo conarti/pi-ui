@@ -23,8 +23,8 @@ import {
 import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { resolveComponentScreenY } from "../../shared/host-layout.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { resolveComponentScreenY } from "../../shared/host-tui-tree.ts";
 import { t } from "../../shared/i18n.ts";
 import { createBracketedPasteTracker, matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import {

@@ -6,7 +6,8 @@ import { Spacer } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
-import { getActiveHostRuntime, unwrapHostTui } from "../src/shared/host-runtime.ts";
+import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
+import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { updatePiUiUserConfig } from "../src/shared/pi-ui-config.ts";
 import {

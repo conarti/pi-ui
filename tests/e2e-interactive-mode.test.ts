@@ -12,7 +12,8 @@ import { Type } from "typebox";
 import { COMPOSER_PLACEHOLDER, getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import { clearRecordedThinkingTimings } from "../src/features/transcript/thinking-block.ts";
 import { stopAllAnimations } from "../src/shared/animation-scheduler.ts";
-import { getActiveHostRuntime, unwrapHostTui } from "../src/shared/host-runtime.ts";
+import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
+import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import {
 	contentText,

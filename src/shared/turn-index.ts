@@ -9,6 +9,7 @@ import {
 import { Container, stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 import { getThemeSurfacePalette, mixRgb, themeBgRgb, themeFgRgb } from "./ansi.ts";
 import type { FullscreenShellContext } from "./fullscreen-layout.ts";
+import { getContainerChildLines, type ContainerChildLinesLayout } from "./host-tui-tree.ts";
 import { t } from "./i18n.ts";
 import {
 	getPiUiConfigVersion,
@@ -365,28 +366,6 @@ export function projectBranchTurns(
 	options: TurnProjectionOptions = {},
 ): BranchTurn[] {
 	return appendBranchTurns([], entries, entries, options);
-}
-
-interface ContainerChildLinesLayout {
-	readonly width: number;
-	readonly children: readonly Component[];
-	readonly parts: readonly (readonly string[])[];
-	readonly lines: readonly string[];
-}
-
-function isContainerChildLinesLayout(value: unknown): value is ContainerChildLinesLayout {
-	return (
-		isObjectRecord(value) &&
-		typeof value.width === "number" &&
-		Array.isArray(value.children) &&
-		Array.isArray(value.parts) &&
-		Array.isArray(value.lines)
-	);
-}
-
-function getContainerChildLines(node: Container): ContainerChildLinesLayout | undefined {
-	const layout: unknown = Reflect.get(node, "childLines");
-	return isContainerChildLinesLayout(layout) ? layout : undefined;
 }
 
 function isWalkableContainer(node: Component): node is Container {
