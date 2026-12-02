@@ -11,6 +11,7 @@ import type { OutlineRailComponent } from "../src/features/outline-rail/rail-vie
 import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
 import { registerPromptPillFormatter } from "../src/features/prompt-chips/index.ts";
 import { renderPill } from "../src/shared/ansi.ts";
+import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import {
@@ -44,7 +45,7 @@ function buildLines(prefix: string, count: number): string {
 }
 
 function getRailGeometry(): NonNullable<OutlineRailComponent["geometry"]> {
-	const rail = getActiveHostRuntime()?.viewportSlots?.rightRail as OutlineRailComponent | undefined;
+	const rail = getActiveViewportSlots()?.rightRail as OutlineRailComponent | undefined;
 	if (!rail?.geometry) {
 		throw new Error("Expected OutlineRail geometry to be active");
 	}
@@ -274,7 +275,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 			const runtime = getActiveHostRuntime()!;
 			const scroll = runtime.scroll!;
 			const theme = runtime.theme();
-			const rail = runtime.viewportSlots!.rightRail as OutlineRailComponent;
+			const rail = getActiveViewportSlots(runtime.tui)!.rightRail as OutlineRailComponent;
 
 			scroll.scrollTo(rail.offsetOf(1) + 2, { disableFollow: true });
 			const headerRows = 3;
@@ -399,7 +400,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 			).join("\n");
 			expect(recollapsedTopSix).not.toContain("Line four hidden while collapsed");
 
-			const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+			const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 			const turn2Start = rail.offsetOf(1);
 			scroll.scrollTo(turn2Start - 3, { disableFollow: true });
 			const pushedScreen = harness.screen();
@@ -479,7 +480,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		const turn1Start = rail.offsetOf(0);
 
 		let kittyDocRow = -1;
@@ -539,7 +540,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		scroll.scrollTo(rail.offsetOf(0) + 2, { disableFollow: true });
 		harness.flushFrame();
 
@@ -613,7 +614,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		const turn1Start = rail.offsetOf(0);
 
 		scroll.scrollTo(turn1Start + 1, { disableFollow: true });
@@ -698,7 +699,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		scroll.scrollTo(0, { disableFollow: true });
 		expect(harness.screen().text()).toContain("日本語テスト");
 
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		const turn1Start = rail.offsetOf(0);
 		const turn2Start = rail.offsetOf(1);
 
@@ -789,7 +790,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(downRow).toBeGreaterThan(upRow);
 		expect(railSlices.slice(upRow + 1, downRow)).toEqual([" ─", "━━"]);
 
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		await harness.mouseMove(45, upRow + 1);
 		const hovered = harness.screen();
 		expect(hovered.sliceText(upRow, 44, 46)).toBe(" ▲");
@@ -824,7 +825,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const lightScroll = getActiveHostRuntime()!.scroll!;
-		const lightRail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const lightRail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		lightScroll.scrollTo(2, { disableFollow: true });
 		const lightTextScreen = harness.screen();
 		const lightGeo = lightRail.geometry!;
@@ -861,7 +862,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		});
 
 		const darkScroll = getActiveHostRuntime()!.scroll!;
-		const darkRail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const darkRail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		for (let top = 0; top <= 8; top++) {
 			darkScroll.scrollTo(top, { disableFollow: true });
 			const withRail = harness.screen();
@@ -883,5 +884,120 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 				}
 			}
 		}
+	});
+
+	it("routes Skill Chip hover/click, Prompt Chip hover/click, and lower visible row clicks accurately inside Sticky Prompt during upward push displacement (pushOffset > 0)", async () => {
+		const nowYear = new Date().getFullYear();
+		const t1 = new Date(nowYear, 10, 25, 14, 20).getTime();
+		const t2 = t1 + 60_000;
+		const skillPrompt = [
+			`<skill name="tdd" location="/workspace/.agents/skills/tdd/SKILL.md">`,
+			"# TDD Push Test",
+			"push-skill-sentinel: verify unshifted sticky coordinates",
+			"</skill>",
+			"",
+			"First sticky skill line",
+			"Second sticky skill line",
+			"Third sticky skill line",
+			"Fourth hidden skill line",
+		].join("\n");
+		const longReply = Array.from({ length: 28 }, (_, idx) => `push-reply-line-${idx + 1}`).join("\n");
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 96,
+			height: 24,
+			initialEntries: [
+				makeUserEntry("u1", null, skillPrompt, t1),
+				makeAssistantEntry("a1", "u1", longReply, t1 + 1000),
+			],
+			responses: [
+				fauxAssistantMessage(longReply),
+				fauxAssistantMessage(longReply),
+			],
+		});
+
+		/* Submit Turn 2 with a Prompt Chip on row 2 and 4 lines so its Sticky Prompt truncates */
+		await harness.typeText("Turn two header line");
+		await harness.pressKey("\x1b[13;2u");
+		await harness.typeText("Second line with ");
+		await harness.paste("PASTE_SENTINEL_1\nPASTE_SENTINEL_2\nPASTE_SENTINEL_3\nPASTE_SENTINEL_4", true);
+		await harness.pressKey("\x1b[13;2u");
+		await harness.typeText("Third sticky card line");
+		await harness.pressKey("\x1b[13;2u");
+		await harness.typeText("Fourth hidden truncated line");
+		await harness.pressKey("\r");
+		await harness.waitForIdle();
+
+		await harness.submitInput("Third turn pushing sticky upward");
+
+		const scroll = getActiveHostRuntime()!.scroll!;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
+		const turn2Start = rail.offsetOf(1);
+		const turn3Start = rail.offsetOf(2);
+		expect(turn2Start).toBeGreaterThan(8);
+		expect(turn3Start).toBeGreaterThan(turn2Start + 8);
+
+		/* 1. Turn 1 Sticky Prompt at pushOffset = 1 (fullHeight = 5, visibleHeight = 4): /tdd sits at screen y = 3 (localY = 0) */
+		scroll.scrollTo(turn2Start - 4, { disableFollow: true });
+		const skillPushScreen = harness.screen();
+		const skillCol = skillPushScreen.rowText(3).indexOf("/tdd");
+		expect(skillCol).toBeGreaterThan(2);
+
+		await harness.mouseMove(skillCol + 1, 3);
+		await harness.mouseClick(skillCol + 1, 3);
+		expect(harness.screen().text()).toContain("push-skill-sentinel");
+		await harness.sendInput("\x1b");
+		expect(harness.screen().text()).not.toContain("push-skill-sentinel");
+
+		/* 2. Turn 2 Sticky Prompt at pushOffset = 1 (fullHeight = 5, visibleHeight = 4): Prompt Chip sits at screen y = 4 (localY = 1) */
+		scroll.scrollTo(turn3Start - 4, { disableFollow: true });
+		const pastePush1Screen = harness.screen();
+		const pasteCol = pastePush1Screen.rowText(4).indexOf("[📋 Pasted #1 · 4 lines]");
+		expect(pasteCol).toBeGreaterThan(2);
+
+		/* Hovering Prompt Chip at localY = 1 under pushOffset = 1 opens its Hover Popup immediately; clicking also opens it */
+		await harness.mouseMove(pasteCol + 2, 4);
+		expect(harness.screen().text()).toContain("PASTE_SENTINEL_1");
+		await harness.sendInput("\x1b");
+		expect(harness.screen().text()).not.toContain("PASTE_SENTINEL_1");
+		await harness.mouseClick(pasteCol + 2, 4);
+		expect(harness.screen().text()).toContain("PASTE_SENTINEL_1");
+		await harness.sendInput("\x1b");
+		expect(harness.screen().text()).not.toContain("PASTE_SENTINEL_1");
+
+		/* 3. Turn 2 Sticky Prompt at pushOffset = 2 (distanceToNext = 3, visibleHeight = 3): lower visible row localY = 1 (screen y = 4) has localY + pushOffset >= visibleHeight */
+		scroll.scrollTo(turn3Start - 3, { disableFollow: true });
+		const pastePush2Screen = harness.screen();
+		expect(pastePush2Screen.rowText(3)).toContain("[📋 Pasted #1 · 4 lines]");
+		expect(pastePush2Screen.rowText(4)).toContain("Third sticky card line");
+		expect(pastePush2Screen.text()).not.toContain("Fourth hidden truncated line");
+
+		await harness.mouseClick(10, 4);
+		expect(harness.screen().text()).toContain("Fourth hidden truncated line");
+
+		/* 4. Untruncated Sticky Prompt at pushOffset = 2 (fullHeight = 4, visibleHeight = 2): clicking lower visible row localY = 1 (screen y = 4) jumps to Turn 1 start */
+		await harness.dispose();
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 96,
+			height: 24,
+			initialEntries: [
+				makeUserEntry("u1", null, "Short first line\nShort second line", t1),
+				makeAssistantEntry("a1", "u1", longReply, t1 + 1000),
+				makeUserEntry("u2", "a1", "Second turn", t2),
+				makeAssistantEntry("a2", "u2", longReply, t2 + 1000),
+			],
+		});
+
+		const scroll2 = getActiveHostRuntime()!.scroll!;
+		const rail2 = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
+		const turn1Start2 = rail2.offsetOf(0);
+		const turn2Start2 = rail2.offsetOf(1);
+		scroll2.scrollTo(turn2Start2 - 2, { disableFollow: true });
+		const shortPushScreen = harness.screen();
+		expect(shortPushScreen.rowText(3)).toContain("Short second line");
+		await harness.mouseClick(10, 4);
+		expect(scroll2.scrollTop).toBe(turn1Start2);
 	});
 });

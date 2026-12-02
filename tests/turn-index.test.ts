@@ -7,6 +7,7 @@ import { Container, type Component } from "@earendil-works/pi-tui";
 import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
 import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
 import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
+import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { TranscriptTurnIndex } from "../src/shared/turn-index.ts";
@@ -40,7 +41,7 @@ function findFirstMountedUserCard(root: Component | undefined): UserMessageCompo
 }
 
 function getRailGeometry(): NonNullable<OutlineRailComponent["geometry"]> {
-	const rail = getActiveHostRuntime()?.viewportSlots?.rightRail as OutlineRailComponent | undefined;
+	const rail = getActiveViewportSlots()?.rightRail as OutlineRailComponent | undefined;
 	if (!rail?.geometry) {
 		throw new Error("Expected OutlineRail geometry to be computed in fullscreen viewport");
 	}
@@ -546,7 +547,7 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 
 		const rt = getActiveHostRuntime()!;
 		const scroll = rt.scroll!;
-		const turns = (rt.viewportSlots?.topSlot as unknown as { turnIndex: { getTurns: (w?: number) => Array<{ start: number; end: number; height: number; mounted: boolean }> } }).turnIndex.getTurns(110);
+		const turns = (getActiveViewportSlots(rt.tui)?.topSlot as unknown as { turnIndex: { getTurns: (w?: number) => Array<{ start: number; end: number; height: number; mounted: boolean }> } }).turnIndex.getTurns(110);
 		const mounted = turns.filter((t) => t.mounted);
 		expect(mounted).toHaveLength(2);
 		const second = mounted[1]!;

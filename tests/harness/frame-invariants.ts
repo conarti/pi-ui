@@ -6,11 +6,12 @@ import {
 	visibleWidth,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { computeOuterCanvasMargin } from "../../src/shared/host-margins.ts";
 import {
-	getActiveHostRuntime,
 	getActiveViewportGeometry,
-} from "../../src/shared/host-runtime.ts";
+	getActiveViewportSlots,
+} from "../../src/shared/fullscreen-layout.ts";
+import { computeOuterCanvasMargin } from "../../src/shared/host-margins.ts";
+import { getActiveHostRuntime } from "../../src/shared/host-runtime.ts";
 import {
 	getFocusedHostComponent,
 	getRenderedOverlayLayouts,
@@ -265,7 +266,7 @@ export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 	}
 
 	/* 3. Геометрия Sticky Prompt и защита от перекрытия собственного длинного промпта */
-	const topSlot = runtime.viewportSlots?.topSlot;
+	const topSlot = getActiveViewportSlots(tui)?.topSlot;
 	if (topSlot instanceof StickyPromptBar) {
 		const fullH = topSlot.lastRenderedHeight;
 		const visH = topSlot.lastVisibleHeight;

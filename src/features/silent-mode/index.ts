@@ -1,6 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
-import { ViewportAnchorController } from "../../shared/viewport-anchor.ts";
 import {
 	isSilentModeActive,
 	SilentModeController,
@@ -55,7 +54,6 @@ export function createSilentSessionChrome(
 ) {
 	const thinkingCycle = new ThinkingCycleController(pi, isThinkingTransformEnabled);
 	const progress = new WorkingProgressController(pi);
-	const viewport = new ViewportAnchorController();
 	const silent = new SilentModeController(pi);
 
 	return {
@@ -66,7 +64,6 @@ export function createSilentSessionChrome(
 			failures: SessionChromeFailure[],
 		): void {
 			const resolvedHost = options.host ?? getActiveHostRuntime();
-			attempt(failures, "viewport bind", () => viewport.bind(ctx, resolvedHost));
 			if (policy.working) {
 				attempt(failures, "progress bind", () => progress.bind(ctx, options.resume));
 			}
@@ -111,7 +108,6 @@ export function createSilentSessionChrome(
 				progress.dispose(options.preservePhase === true),
 			);
 			attempt(failures, "silent cleanup", () => silent.dispose());
-			attempt(failures, "viewport cleanup", () => viewport.dispose());
 		},
 	};
 }

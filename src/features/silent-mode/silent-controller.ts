@@ -9,10 +9,10 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Markdown, MouseRegion, Spacer, Text } from "@earendil-works/pi-tui";
+import { preserveViewportAnchor } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { findChatContainer, isHostComponentKind } from "../../shared/host-tui-tree.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
-import { captureViewport } from "../../shared/viewport-anchor.ts";
 import { isThinkingBlock } from "../transcript/index.ts";
 import { SilentActivityAnimator } from "./activity.ts";
 
@@ -326,7 +326,7 @@ export class SilentModeController {
 			this.context?.ui.notify("Silent mode is unavailable in this version of Pi", "warning");
 			return false;
 		}
-		if (enabled !== state.enabled) captureViewport();
+		if (enabled !== state.enabled) preserveViewportAnchor();
 		state.enabled = enabled;
 		this.activity.setEnabled(enabled);
 		state.active = this.context !== undefined;

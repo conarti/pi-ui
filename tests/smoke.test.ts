@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HStack, ScrollView, VStack } from "@earendil-works/pi-tui";
 import { isLightTheme } from "../src/shared/ansi.ts";
+import {
+	getActiveViewportGeometry,
+	getActiveViewportSlots,
+} from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import {
 	createInteractiveHarness,
@@ -57,9 +61,10 @@ describe("conartiPiUi end-to-end InteractiveMode smoke", () => {
 		expect(rootEntries.some((entry) => entry.component instanceof HStack)).toBe(false);
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
 		expect(runtime!.scroll?.scrollbar).toBe("hidden");
-		expect(runtime!.viewportSlots?.pinnedHeader).toBeDefined();
-		expect(runtime!.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime!.viewportSlots?.rightRail).toBeDefined();
+		const slots = getActiveViewportSlots(runtime!.tui);
+		expect(slots?.pinnedHeader).toBeDefined();
+		expect(slots?.topSlot).toBeDefined();
+		expect(slots?.rightRail).toBeDefined();
 
 		const slashNames = new Set(
 			harness.session.extensionRunner?.getRegisteredCommands().map((cmd) => cmd.name) ?? [],
@@ -98,8 +103,9 @@ describe("conartiPiUi end-to-end InteractiveMode smoke", () => {
 		const targetPos = readyScreen.findText("Selectable target sentence");
 		expect(targetPos).toBeDefined();
 
-		const railGeo = getActiveHostRuntime()!.viewportSlots!.rightRail!.geometry!;
-		const railScreenDownY = 3 + railGeo.downY;
+		const railGeo = getActiveViewportGeometry()?.rail;
+		expect(railGeo?.downY).toBeDefined();
+		const railScreenDownY = 3 + railGeo!.downY!;
 		await harness.mouseDrag(
 			targetPos!.col,
 			targetPos!.row,

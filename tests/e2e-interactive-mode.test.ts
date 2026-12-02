@@ -12,6 +12,7 @@ import { Type } from "typebox";
 import { COMPOSER_PLACEHOLDER, getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import { clearRecordedThinkingTimings } from "../src/features/transcript/thinking-block.ts";
 import { stopAllAnimations } from "../src/shared/animation-scheduler.ts";
+import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
@@ -782,7 +783,7 @@ describe("End-to-end @conarti/pi-ui surfaces in real InteractiveMode", () => {
 		expect(await harness.setTuiMode("regular")).toBe(true);
 		expect(runtime.isFullscreen).toBe(false);
 		expect(runtime.scroll).toBeUndefined();
-		expect(runtime.viewportSlots).toBeUndefined();
+		expect(getActiveViewportSlots(runtime.tui)).toBeUndefined();
 
 		await harness.submitInput("Turn while in regular mode");
 		expect(harness.screen().text()).toContain("Regular mode turn succeeded.");
@@ -796,8 +797,8 @@ describe("End-to-end @conarti/pi-ui surfaces in real InteractiveMode", () => {
 		expect(secondAltRenderer).not.toBe(firstAltRenderer);
 		expect(runtime.isFullscreen).toBe(true);
 		expect(runtime.scroll).toBeInstanceOf(ScrollView);
-		expect(runtime.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportSlots(runtime.tui)?.topSlot).toBeDefined();
+		expect(getActiveViewportSlots(runtime.tui)?.rightRail).toBeDefined();
 
 		const railStart = harness.width - 2;
 		const railEnd = harness.width;

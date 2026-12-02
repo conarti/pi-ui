@@ -22,7 +22,13 @@ import {
 	TuiAltScreen,
 	VStack,
 } from "@earendil-works/pi-tui";
-import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
+import {
+	findAnchorTop,
+	getActiveViewportGeometry,
+	getActiveViewportSlots,
+	preserveViewportAnchor,
+} from "../src/shared/fullscreen-layout.ts";
+import { getActiveHostRuntime, type HostModeSnapshot } from "../src/shared/host-runtime.ts";
 import {
 	findChatContainer,
 	findPrimaryScroll,
@@ -111,8 +117,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
 		expect(runtime!.scroll?.scrollbar).toBe("hidden");
 		expect(runtime!.chatContainer).toBeDefined();
-		expect(runtime!.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime!.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportSlots(runtime!.tui)?.topSlot).toBeDefined();
+		expect(getActiveViewportSlots(runtime!.tui)?.rightRail).toBeDefined();
 
 		const layoutRoot = (harness.tui as unknown as { layoutRoot?: unknown }).layoutRoot;
 		expect(layoutRoot).toBeInstanceOf(VStack);
@@ -144,7 +150,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(runtime).toBeDefined();
 		expect(runtime!.isFullscreen).toBe(false);
 		expect(runtime!.scroll).toBeUndefined();
-		expect(runtime!.viewportSlots).toBeUndefined();
+		expect(getActiveViewportSlots(runtime!.tui)).toBeUndefined();
 		expect(runtime!.chatContainer).toBeDefined();
 
 		await harness.submitInput("Prompt in regular mode 1");
@@ -154,8 +160,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(switchedToFullscreen).toBe(true);
 		expect(runtime!.isFullscreen).toBe(true);
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
-		expect(runtime!.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime!.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportSlots(runtime!.tui)?.topSlot).toBeDefined();
+		expect(getActiveViewportSlots(runtime!.tui)?.rightRail).toBeDefined();
 		expect(hasRenderedOutlineRail(harness)).toBe(true);
 
 		const firstAltRenderer = unwrapHostTui(harness.tui);
@@ -176,7 +182,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(switchedToRegular).toBe(true);
 		expect(runtime!.isFullscreen).toBe(false);
 		expect(runtime!.scroll).toBeUndefined();
-		expect(runtime!.viewportSlots).toBeUndefined();
+		expect(getActiveViewportSlots(runtime!.tui)).toBeUndefined();
 
 		const switchedBackToFullscreen = await harness.setTuiMode("fullscreen");
 		expect(switchedBackToFullscreen).toBe(true);
@@ -184,8 +190,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(secondAltRenderer).toBeInstanceOf(TuiAltScreen);
 		expect(secondAltRenderer).not.toBe(firstAltRenderer);
 		expect(runtime!.isFullscreen).toBe(true);
-		expect(runtime!.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime!.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportSlots(runtime!.tui)?.topSlot).toBeDefined();
+		expect(getActiveViewportSlots(runtime!.tui)?.rightRail).toBeDefined();
 		expect(hasRenderedOutlineRail(harness)).toBe(true);
 
 		await harness.mouseWheel("up", 40, 10, 8);
@@ -530,5 +536,209 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(isHostComponentKind(undefined, Text)).toBe(false);
 		expect(isHostComponentKind("Text", Text)).toBe(false);
 		expect(isHostComponentKind({}, Text)).toBe(false);
+	});
+
+	it("notifies onModeChange subscribers across initial snapshot, switchTuiMode, setLayoutRoot, beforeTerminalStart, /reload, and dispose without stacking hooks", async () => {
+		harness = await createInteractiveHarness({
+			tuiMode: "regular",
+			theme: "dark",
+			width: 110,
+			height: 26,
+			responses: [
+				fauxAssistantMessage(buildMultiLineText("ModeHookTurn1", 16)),
+				fauxAssistantMessage(buildMultiLineText("ModeHookTurn2", 16)),
+			],
+		});
+
+		const runtime = getActiveHostRuntime()!;
+		const events: Array<{ reason: HostModeSnapshot["reason"]; isFullscreen: boolean; disposed: boolean }> = [];
+		const unsubscribe = runtime.onModeChange((snapshot) => {
+			events.push({
+				reason: snapshot.reason,
+				isFullscreen: snapshot.isFullscreen,
+				disposed: snapshot.disposed,
+			});
+		});
+
+		expect(events).toEqual([{ reason: "initial", isFullscreen: false, disposed: false }]);
+		expect(getActiveViewportGeometry(runtime.tui)).toBeUndefined();
+
+		await harness.submitInput("Mode change prompt 1");
+		await harness.submitInput("Mode change prompt 2");
+
+		/* regular -> fullscreen triggers switchTuiMode (and beforeTerminalStart during renderer start) */
+		expect(await harness.setTuiMode("fullscreen")).toBe(true);
+		expect(events.some((ev) => ev.reason === "switchTuiMode" && ev.isFullscreen)).toBe(true);
+		expect(events.some((ev) => ev.reason === "beforeTerminalStart" && ev.isFullscreen)).toBe(true);
+		const geoAfterFs = getActiveViewportGeometry(runtime.tui);
+		expect(geoAfterFs?.boxRect.y).toBe(3);
+		expect(geoAfterFs?.railRect).toBeDefined();
+
+		/* setLayoutRoot on the active TuiAltScreen notifies subscribers */
+		const rawAlt = unwrapHostTui(runtime.tui) as TuiAltScreen;
+		const countBeforeSetLayout = events.length;
+		rawAlt.setLayoutRoot(Reflect.get(rawAlt, "layoutRoot") as Parameters<TuiAltScreen["setLayoutRoot"]>[0]);
+		expect(events.slice(countBeforeSetLayout).some((ev) => ev.reason === "setLayoutRoot")).toBe(true);
+
+		/* stop() + start() triggers beforeTerminalStart notification */
+		const countBeforeRestart = events.length;
+		runtime.tui.stop();
+		runtime.tui.start();
+		expect(events.slice(countBeforeRestart).some((ev) => ev.reason === "beforeTerminalStart")).toBe(true);
+
+		/* fullscreen -> regular detaches viewport geometry */
+		expect(await harness.setTuiMode("regular")).toBe(true);
+		expect(events.at(-1)).toMatchObject({ reason: "switchTuiMode", isFullscreen: false, disposed: false });
+		expect(getActiveViewportGeometry(runtime.tui)).toBeUndefined();
+
+		/* Unsubscribing stops further notifications */
+		unsubscribe();
+		const countAfterUnsub = events.length;
+		expect(await harness.setTuiMode("fullscreen")).toBe(true);
+		expect(events.length).toBe(countAfterUnsub);
+
+		/* Hot /reload disposes previous runtime and mounts fresh viewport slots cleanly */
+		const postSwitchEvents: HostModeSnapshot["reason"][] = [];
+		runtime.onModeChange((snapshot) => {
+			postSwitchEvents.push(snapshot.reason);
+		});
+		await harness.reload();
+		expect(postSwitchEvents).toContain("dispose");
+
+		const reloadedRuntime = getActiveHostRuntime()!;
+		expect(reloadedRuntime).not.toBe(runtime);
+		expect(reloadedRuntime.isFullscreen).toBe(true);
+		expect(getActiveViewportSlots(reloadedRuntime.tui)?.topSlot).toBeDefined();
+		expect(getActiveViewportSlots(reloadedRuntime.tui)?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(reloadedRuntime.tui)?.boxRect.y).toBe(3);
+
+		/* Verify hooks did not stack: switch regular -> fullscreen once emits exactly one switchTuiMode event */
+		const reloadEvents: HostModeSnapshot["reason"][] = [];
+		const unsubReloaded = reloadedRuntime.onModeChange((snapshot) => {
+			reloadEvents.push(snapshot.reason);
+		});
+		expect(await harness.setTuiMode("regular")).toBe(true);
+		expect(reloadEvents.filter((r) => r === "switchTuiMode")).toHaveLength(1);
+		unsubReloaded();
+	});
+
+	it("preserves the anchored reading line across Ctrl+O, Ctrl+T, Tool Density group folding, and Silent Mode toggles even when Silent Mode was never toggled", async () => {
+		const cwd = createProjectDir();
+		writeFileSync(
+			join(cwd, "alpha.txt"),
+			Array.from({ length: 18 }, (_, idx) => `alpha-file-row-${idx + 1}`).join("\n"),
+			"utf8",
+		);
+		writeFileSync(
+			join(cwd, "beta.txt"),
+			Array.from({ length: 18 }, (_, idx) => `beta-file-row-${idx + 1}`).join("\n"),
+			"utf8",
+		);
+
+		const longThinking = Array.from({ length: 12 }, (_, idx) => `thinking-detail-${idx + 1}`).join("\n");
+		const anchorTail = [
+			...Array.from({ length: 6 }, (_, idx) => `lead-paragraph-${idx + 1}`),
+			"ANCHOR_SENTINEL_ROW_A: keep this exact reading line stable",
+			"ANCHOR_SENTINEL_ROW_B: second line of anchor pair",
+			...Array.from({ length: 24 }, (_, idx) => `trailing-paragraph-${idx + 1}`),
+		].join("\n");
+
+		harness = await createInteractiveHarness({
+			cwd,
+			theme: "dark",
+			width: 108,
+			height: 22,
+			responses: [
+				fauxAssistantMessage(buildMultiLineText("PreludeTurn", 16)),
+				fauxAssistantMessage(
+					[
+						fauxThinking(longThinking),
+						fauxToolCall("read", { path: "alpha.txt" }),
+						fauxToolCall("read", { path: "beta.txt" }),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage(anchorTail),
+			],
+		});
+
+		await harness.submitInput("Earlier turn to keep transcript tall in Silent Mode");
+		await harness.submitInput("Inspect alpha and beta with anchor tail");
+		expect(typeof preserveViewportAnchor).toBe("function");
+		expect(findAnchorTop(["a", "x", "y"], 1, 2, ["a", "b", "c", "x", "y"])).toBe(3);
+
+		const scroll = getActiveHostRuntime()!.scroll!;
+
+		/* Scroll past the thinking and tool blocks so lead-paragraph-1 is scrolled above scrollTop and ANCHOR_SENTINEL_ROW_A sits in view */
+		let anchorRow = -1;
+		for (let top = 1; top <= 80; top += 1) {
+			scroll.scrollTo(top, { disableFollow: true });
+			const sc = harness.screen();
+			const hit = sc.findText("ANCHOR_SENTINEL_ROW_A");
+			if (hit && hit.row >= 8 && hit.row <= 12 && !sc.findText("lead-paragraph-1")) {
+				anchorRow = hit.row;
+				break;
+			}
+		}
+		expect(anchorRow).toBeGreaterThanOrEqual(8);
+		expect(scroll.isFollowingEnd).toBe(false);
+
+		/* 1. Ctrl+T (app.thinking.toggle) collapses/expands thinking above viewport while keeping anchorRow stable */
+		const topBeforeThinking = scroll.scrollTop;
+		await harness.pressKey("\x14");
+		const afterThinkingHit = harness.screen().findText("ANCHOR_SENTINEL_ROW_A");
+		expect(afterThinkingHit).toBeDefined();
+		expect(afterThinkingHit!.row).toBe(anchorRow);
+		expect(scroll.scrollTop).not.toBe(topBeforeThinking);
+
+		await harness.pressKey("\x14");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(anchorRow);
+
+		/* 2. Ctrl+O (app.tools.expand) expands/collapses tool output above viewport while keeping anchorRow stable */
+		const topBeforeTools = scroll.scrollTop;
+		await harness.pressKey("\x0f");
+		const afterToolsHit = harness.screen().findText("ANCHOR_SENTINEL_ROW_A");
+		expect(afterToolsHit).toBeDefined();
+		expect(afterToolsHit!.row).toBe(anchorRow);
+		expect(scroll.scrollTop).toBeGreaterThan(topBeforeTools);
+
+		await harness.pressKey("\x0f");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(anchorRow);
+
+		/* 3. Expanding a Tool Density group keeps its anchored header row stable on screen */
+		let groupRow = -1;
+		for (let top = 0; top <= 60; top += 1) {
+			scroll.scrollTo(top, { disableFollow: true });
+			const gHit = harness.screen().findText("Explored 2 files");
+			if (gHit && gHit.row >= 7 && gHit.row <= 10) {
+				groupRow = gHit.row;
+				break;
+			}
+		}
+		expect(groupRow).toBeGreaterThanOrEqual(6);
+		const groupCol = harness.screen().findText("Explored 2 files")!.col;
+		await harness.mouseClick(groupCol + 2, groupRow);
+		expect(harness.screen().text()).toContain("Read alpha.txt");
+		expect(harness.screen().findText("Explored 2 files")?.row).toBe(groupRow);
+
+		/* 4. Toggling Silent Mode on and off while scrolled mid-transcript keeps ANCHOR_SENTINEL_ROW_A anchored */
+		let silentAnchorRow = -1;
+		for (let top = 1; top <= 80; top += 1) {
+			scroll.scrollTo(top, { disableFollow: true });
+			const sc = harness.screen();
+			const hit = sc.findText("ANCHOR_SENTINEL_ROW_A");
+			if (hit && hit.row >= 8 && hit.row <= 12 && !sc.findText("lead-paragraph-1")) {
+				silentAnchorRow = hit.row;
+				break;
+			}
+		}
+		expect(silentAnchorRow).toBeGreaterThanOrEqual(8);
+		const topBeforeSilent = scroll.scrollTop;
+		await harness.submitInput("/silent on");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(silentAnchorRow);
+		expect(scroll.scrollTop).toBeLessThan(topBeforeSilent);
+
+		await harness.submitInput("/silent off");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(silentAnchorRow);
 	});
 });

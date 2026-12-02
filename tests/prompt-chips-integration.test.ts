@@ -10,6 +10,7 @@ import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import type { PersistedPromptChipsPayload } from "../src/features/prompt-chips/registry.ts";
 import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
 import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
+import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
 import type { HostClipboardProvider } from "../src/shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
@@ -431,7 +432,7 @@ describe("Prompt Chips end-to-end (real InteractiveMode)", () => {
 		expect(persistedChipEntries).toHaveLength(2);
 
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		scroll.scrollTo(rail.offsetOf(0), { disableFollow: true });
 
 		const topScreen = harness.screen();
@@ -473,7 +474,7 @@ describe("Prompt Chips end-to-end (real InteractiveMode)", () => {
 
 		await harness.reload();
 		const postReloadScroll = getActiveHostRuntime()!.scroll!;
-		const postReloadRail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const postReloadRail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 
 		postReloadScroll.scrollTo(postReloadRail.offsetOf(0), { disableFollow: true });
 		expect(harness.screen().text()).toContain("Review [🖼 Image #1] and [📋 Pasted #2 · 5 lines]");
@@ -1145,7 +1146,7 @@ describe("Prompt Chips end-to-end (real InteractiveMode)", () => {
 
 		const checkRailPreviews = async () => {
 			const headerRows = 3;
-			const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+			const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 			const geo = rail.geometry!;
 			expect(geo.windowEnd - geo.windowStart).toBe(4);
 

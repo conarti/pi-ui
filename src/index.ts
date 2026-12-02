@@ -50,6 +50,7 @@ import {
 	registerSlotArbitrationFeature,
 } from "./features/slot-arbitration/index.ts";
 import { registerTranscriptFeature } from "./features/transcript/index.ts";
+import { mountFullscreenViewport } from "./shared/fullscreen-layout.ts";
 import { installHostMargins } from "./shared/host-margins.ts";
 import { acquireHostRuntime, disposeActiveHostRuntime, getActiveHostRuntime } from "./shared/host-runtime.ts";
 import { getFocusedHostComponent } from "./shared/host-tui-tree.ts";
@@ -178,7 +179,7 @@ function mountFullscreenViewportSlots(
 	hostRuntime: Awaited<ReturnType<typeof acquireHostRuntime>>,
 	onActiveStickyBarChange: (bar: StickyPromptBar | undefined) => void,
 ): (() => void) | undefined {
-	return hostRuntime?.mountViewportSlots((shell) => {
+	return mountFullscreenViewport(hostRuntime, (shell) => {
 		const turnIndex = new TranscriptTurnIndex({
 			shell,
 			getBranch: () => ctx.sessionManager.getBranch(),

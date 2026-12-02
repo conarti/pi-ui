@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { resetCapabilitiesCache, setCapabilities, setCapabilityOverrides } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
+import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
 import { defaultHostExternalOpener } from "../src/shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import {
@@ -262,7 +263,7 @@ describe("Skill Chip absorption, SKILL.md Hover Popup, Outline Rail preview, and
 		expect(harness.screen().text()).not.toContain("skill-rule-01");
 
 		/* В Outline Rail предпросмотр показывает /<skill> · <text> */
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		expect(rail.geometry).toBeDefined();
 		const tick0Row = 3 + rail.geometry!.ticksY;
 		await harness.mouseMove(95, tick0Row);
@@ -736,7 +737,7 @@ describe("Link [text](url) and file path:line [Open] [Copy] Hover Popups", () =>
 		expect(openedPaths[0]!.line).toBe(18);
 
 		/* Превью правого меню промптов (Outline Rail) показывает дату и время в верхней рамке и умеет отключать их */
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		const geo = rail.geometry!;
 		await harness.mouseMove(99, 3 + geo.ticksY);
 		const previewBodyBefore = harness.screen().findText("│ First prompt in history")!;
@@ -745,7 +746,7 @@ describe("Link [text](url) and file path:line [Open] [Copy] Hover Popups", () =>
 
 		await harness.mouseMove(10, 10);
 		await harness.submitInput("/outline timestamps off");
-		const geoAfter = (getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent).geometry!;
+		const geoAfter = (getActiveViewportSlots()!.rightRail as OutlineRailComponent).geometry!;
 		await harness.mouseMove(99, 3 + geoAfter.ticksY);
 		const previewBodyAfter = harness.screen().findText("│ First prompt in history")!;
 		expect(previewBodyAfter).toBeDefined();
@@ -756,7 +757,7 @@ describe("Link [text](url) and file path:line [Open] [Copy] Hover Popups", () =>
 		await harness.pressKey("\x0b");
 		await harness.typeText("Outline Timestamps");
 		await harness.pressKey("\r");
-		const geoReenabled = (getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent).geometry!;
+		const geoReenabled = (getActiveViewportSlots()!.rightRail as OutlineRailComponent).geometry!;
 		await harness.mouseMove(99, 3 + geoReenabled.ticksY);
 		const previewBodyReenabled = harness.screen().findText("│ First prompt in history")!;
 		expect(previewBodyReenabled).toBeDefined();

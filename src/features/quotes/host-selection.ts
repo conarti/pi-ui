@@ -6,6 +6,7 @@ import {
 	visibleWidth,
 	type TUI,
 } from "@earendil-works/pi-tui";
+import { getActiveViewportGeometry } from "../../shared/fullscreen-layout.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import {
@@ -234,14 +235,6 @@ function readTrimmedFocusLineWidth(
 		: 0;
 }
 
-function readStickyVisibleHeight(
-	runtime: NonNullable<ReturnType<typeof getActiveHostRuntime>>,
-): number {
-	const topSlot = runtime.viewportSlots?.topSlot;
-	const raw = isObjectRecord(topSlot) ? Reflect.get(topSlot, "lastVisibleHeight") : 0;
-	return typeof raw === "number" ? raw : 0;
-}
-
 function measureViewportGeometry(
 	self: TuiAltScreen,
 	runtime: NonNullable<ReturnType<typeof getActiveHostRuntime>>,
@@ -255,19 +248,13 @@ function measureViewportGeometry(
 		? findScrollViewLayoutBox(layoutRoot, activeScrollView)?.rect
 		: undefined;
 	const termRows = Math.max(8, self.terminal?.rows ?? 30);
-	const termCols = Math.max(8, self.terminal?.columns ?? 80);
-	const railVisible = Boolean(
-		runtime.viewportSlots?.rightRail?.isVisible({
-			width: activeScrollBox?.width ?? termCols,
-			height: activeScrollBox?.height ?? termRows,
-		}),
-	);
+	const viewportGeo = getActiveViewportGeometry(self);
 	return {
 		primaryScrollBox,
 		activeScrollBox,
 		termRows,
-		stickyVisibleHeight: readStickyVisibleHeight(runtime),
-		railVisible,
+		stickyVisibleHeight: viewportGeo?.sticky?.visibleHeight ?? 0,
+		railVisible: Boolean(viewportGeo?.rail),
 	};
 }
 

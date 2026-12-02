@@ -249,28 +249,18 @@
 		"maxCyrillicComments": 2
 	},
 	"src/shared/fullscreen-layout.ts": {
-		"maxLines": 1022,
-		"complexity": 101,
-		"maxDepth": 9,
-		"maxParams": 9,
+		"maxLines": 1005,
+		"complexity": 61,
+		"maxDepth": 6,
+		"maxParams": 7,
 		"allowLegacyExplicitAny": true,
-		"maxLinesPerFunction": 222,
-		"maxDoubleCasts": 1,
-		"maxCyrillicComments": 5
+		"maxLinesPerFunction": 160
 	},
 	"src/shared/global-slot.ts": {
 		"maxCyrillicComments": 1
 	},
 	"src/shared/host-margins.ts": {
 		"maxCyrillicComments": 6
-	},
-	"src/shared/host-runtime.ts": {
-		"maxLines": 950,
-		"maxLinesPerFunction": 232,
-		"allowLegacyExplicitAny": true,
-		"complexity": 35,
-		"maxDoubleCasts": 4,
-		"maxCyrillicComments": 12
 	},
 	"src/shared/i18n.ts": {
 		"maxCyrillicComments": 3
@@ -332,9 +322,6 @@
 		"maxLinesPerFunction": 126,
 		"maxDoubleCasts": 5,
 		"maxCyrillicComments": 2
-	},
-	"src/shared/viewport-anchor.ts": {
-		"maxCyrillicComments": 5
 	},
 	"tests/animation-scheduler.test.ts": {
 		"maxCyrillicComments": 13

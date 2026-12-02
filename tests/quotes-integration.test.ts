@@ -6,6 +6,7 @@ import { Spacer } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
+import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
@@ -486,7 +487,7 @@ describe("Native Quote Prompt Chips, Alt+Q, /quote, /quotes, and Selection Hover
 		await harness.reload();
 
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		scroll.scrollTo(rail.offsetOf(0), { disableFollow: true });
 
 		const topScreen = harness.screen();
@@ -682,7 +683,7 @@ describe("Native Quote Prompt Chips, Alt+Q, /quote, /quotes, and Selection Hover
 
 		const editor = getActiveComposerEditor()!;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
+		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		scroll.scrollTo(rail.offsetOf(0) + 4, { disableFollow: true });
 
 		const bodyRowHit = harness.screen().findText("Body turn one row");

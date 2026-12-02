@@ -19,7 +19,6 @@ import {
 import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
 import {
 	computeStickyPushOffset,
-	computeTranscriptContentWidth,
 	cropKittyLineBelowSticky,
 	extractActiveBgSgrAtColumn,
 	stripInlineImageSequences,
@@ -115,12 +114,7 @@ describe("Viewport chrome pure geometry and push-offset math", () => {
 		});
 	});
 
-	it("preserves full native ScrollView content width whether Outline Rail is visible or hidden, and extracts active background SGR at target columns", () => {
-		expect(computeTranscriptContentWidth(120, true, (w) => w)).toBe(120);
-		expect(computeTranscriptContentWidth(120, true, (w) => w - 1)).toBe(119);
-		expect(computeTranscriptContentWidth(120, false, (w) => w)).toBe(120);
-		expect(computeTranscriptContentWidth(120, false, (w) => w - 1)).toBe(119);
-
+	it("extracts active background SGR at target columns across truecolor, 256-color, and plain rows", () => {
 		const cardRow = "\x1b[48;2;27;35;50m  \x1b[38;2;220;229;242mPrompt row       \x1b[39m  \x1b[49m";
 		expect(extractActiveBgSgrAtColumn(cardRow, 18)).toBe("\x1b[48;2;27;35;50m");
 		expect(extractActiveBgSgrAtColumn(cardRow, 25)).toBe("");
