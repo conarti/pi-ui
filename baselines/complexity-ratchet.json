@@ -62,15 +62,6 @@
 	"src/features/context-inspector/telemetry.ts": {
 		"maxCyrillicComments": 3
 	},
-	"src/features/outline-rail/index.ts": {
-		"complexity": 17,
-		"maxCyrillicComments": 1
-	},
-	"src/features/outline-rail/rail-view.ts": {
-		"maxParams": 7,
-		"complexity": 36,
-		"allowLegacyExplicitAny": true
-	},
 	"src/features/plan-approval/approval-overlay.ts": {
 		"maxLinesPerFunction": 265,
 		"complexity": 26
@@ -131,12 +122,6 @@
 		"maxLinesPerFunction": 292,
 		"complexity": 21,
 		"maxCyrillicComments": 2
-	},
-	"src/features/sticky-prompt/index.ts": {
-		"complexity": 19
-	},
-	"src/features/sticky-prompt/sticky-state.ts": {
-		"maxCyrillicComments": 9
 	},
 	"src/features/subagent/batch-card.ts": {
 		"maxCyrillicComments": 2
@@ -229,8 +214,7 @@
 		"maxCyrillicComments": 3
 	},
 	"src/index.ts": {
-		"maxLinesPerFunction": 143,
-		"maxCyrillicComments": 9
+		"maxCyrillicComments": 4
 	},
 	"src/shared/animation-scheduler.ts": {
 		"maxCyrillicComments": 6
@@ -246,18 +230,11 @@
 		"maxCyrillicComments": 2
 	},
 	"src/shared/fullscreen-layout.ts": {
-		"maxLines": 1005,
-		"complexity": 61,
-		"maxDepth": 6,
-		"maxParams": 7,
-		"allowLegacyExplicitAny": true,
-		"maxLinesPerFunction": 160
+		"maxLines": 966,
+		"complexity": 26
 	},
 	"src/shared/global-slot.ts": {
 		"maxCyrillicComments": 1
-	},
-	"src/shared/host-margins.ts": {
-		"maxCyrillicComments": 6
 	},
 	"src/shared/i18n.ts": {
 		"maxCyrillicComments": 3
@@ -341,7 +318,7 @@
 		"maxCyrillicComments": 1
 	},
 	"tests/harness/frame-invariants.ts": {
-		"maxCyrillicComments": 12
+		"maxCyrillicComments": 11
 	},
 	"tests/harness/interactive-harness.ts": {
 		"maxCyrillicComments": 14
@@ -417,9 +394,6 @@
 	},
 	"tests/turn-index.test.ts": {
 		"maxCyrillicComments": 10
-	},
-	"tests/viewport-chrome-geometry.test.ts": {
-		"maxCyrillicComments": 2
 	},
 	"tests/viewport-chrome.test.ts": {
 		"maxCyrillicComments": 1

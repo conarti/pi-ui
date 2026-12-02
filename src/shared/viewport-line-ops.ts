@@ -5,9 +5,16 @@ import {
 	sliceByColumn,
 	stripTerminalSequences,
 	visibleWidth,
+	type TUI,
+	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { getThemeSurfacePalette, themeFgRgb } from "./ansi.ts";
-import type { LayoutRect, RenderedOverlayLayout } from "./host-tui-tree.ts";
+import {
+	getRenderedOverlayLayouts,
+	getTopmostVisibleOverlay,
+	type LayoutRect,
+	type RenderedOverlayLayout,
+} from "./host-tui-tree.ts";
 
 const KITTY_IMAGE_SEQ_RE = /\x1b_G[^\x1b]*\x1b\\/g;
 const ITERM2_IMAGE_SEQ_RE = /(?:\x1b\[\d+A)?\x1b\]1337;File=[^\x07]*\x07/g;
@@ -584,4 +591,106 @@ export function findAnchorTop(
 		if (best !== undefined) return Math.max(0, best - (row - top));
 	}
 	return undefined;
+}
+
+export interface RawSgrMouse {
+	readonly button: number;
+	readonly x: number;
+	readonly y: number;
+	readonly release: boolean;
+}
+
+export interface WheelMouseEventLike {
+	readonly type?: string;
+	readonly screenX?: number;
+	readonly screenY?: number;
+	readonly wheelDelta?: number;
+	readonly button?: string;
+	readonly shift?: boolean;
+	readonly alt?: boolean;
+	readonly ctrl?: boolean;
+}
+
+export type AltScreenHookTarget = TUI & {
+	scrollToEndIndicatorRect?: { readonly row: number; readonly column: number; readonly width: number };
+	mouseCapture?: unknown;
+	mousePressTarget?: unknown;
+	scrollbarDrag?: unknown;
+	selectionPressActive?: boolean;
+	clearTextSelection?(): void;
+	getSelectionBounds?(): { start?: { scrollView?: unknown } } | undefined;
+};
+
+export interface ChromeMouseEventParams {
+	readonly type: TuiMouseEvent["type"];
+	readonly button: TuiMouseEvent["button"];
+	readonly localX: number;
+	readonly localY: number;
+	readonly raw: RawSgrMouse;
+	readonly width: number;
+	readonly height: number;
+}
+
+export function isPointInRect(rect: LayoutRect | undefined, x: number, y: number): boolean {
+	return Boolean(
+		rect && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height,
+	);
+}
+
+export function decodeButtonName(button: number): "left" | "middle" | "right" | "none" {
+	const code = button & 3;
+	return code === 0 ? "left" : code === 1 ? "middle" : code === 2 ? "right" : "none";
+}
+
+export function createChromeMouseEvent(params: ChromeMouseEventParams): TuiMouseEvent {
+	const { type, button, localX, localY, raw, width, height } = params;
+	return {
+		type,
+		button,
+		x: localX,
+		y: localY,
+		screenX: raw.x,
+		screenY: raw.y,
+		width,
+		height,
+		shift: (raw.button & 4) !== 0,
+		alt: (raw.button & 8) !== 0,
+		ctrl: (raw.button & 16) !== 0,
+		...(type === "click" ? { clickCount: 1 } : {}),
+	};
+}
+
+export function isCoveredByScrollToEndIndicator(
+	self: AltScreenHookTarget,
+	screenX: number,
+	screenY: number,
+): boolean {
+	const rect = self.scrollToEndIndicatorRect;
+	if (!rect) return false;
+	return screenY === rect.row && screenX >= rect.column && screenX < rect.column + rect.width;
+}
+
+export function forwardWheelToTopmostModal(
+	self: { requestRender?: () => void },
+	event: WheelMouseEventLike & { readonly screenX: number; readonly screenY: number },
+): boolean {
+	const topmostModal = getTopmostVisibleOverlay(self);
+	if (!topmostModal) return false;
+	const layout = getRenderedOverlayLayouts(self).find((item) => item.entry === topmostModal);
+	const modalComp = topmostModal.component as
+		| { handleMouse?: (ev: unknown) => { handled?: boolean; render?: boolean } | undefined }
+		| undefined;
+	if (layout && typeof modalComp?.handleMouse === "function") {
+		const res = modalComp.handleMouse({
+			...event,
+			x: event.screenX - layout.col,
+			y: event.screenY - layout.row,
+			width: layout.width,
+			height: layout.height,
+		});
+		if (res?.render) {
+			self.requestRender?.();
+		}
+	}
+	return true;
 }

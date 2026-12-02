@@ -4,14 +4,19 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Container, type Component } from "@earendil-works/pi-tui";
-import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
-import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
-import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
-import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
+import { resetOutlineSettings } from "../src/features/outline-rail/index.ts";
+import { resetStickyConfig } from "../src/features/sticky-prompt/index.ts";
+import {
+	getActiveViewportGeometry,
+	type ActiveOutlineRailGeometry,
+} from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { createTurnSession } from "../src/shared/turn-session.ts";
-import { createTurnViewport } from "../src/shared/turn-viewport.ts";
+import {
+	collectStructuralUserMetrics,
+	createTurnViewport,
+} from "../src/shared/turn-viewport.ts";
 import { reconstructTurnPromptText } from "../src/features/prompt-chips/index.ts";
 import {
 	createInteractiveHarness,
@@ -41,12 +46,12 @@ function findFirstMountedUserCard(root: Component | undefined): UserMessageCompo
 	return undefined;
 }
 
-function getRailGeometry(): NonNullable<OutlineRailComponent["geometry"]> {
-	const rail = getActiveViewportSlots()?.rightRail as OutlineRailComponent | undefined;
-	if (!rail?.geometry) {
+function getRailGeometry(): ActiveOutlineRailGeometry {
+	const rail = getActiveViewportGeometry()?.rail;
+	if (!rail) {
 		throw new Error("Expected OutlineRail geometry to be computed in fullscreen viewport");
 	}
-	return rail.geometry;
+	return rail;
 }
 
 describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real InteractiveMode)", () => {
@@ -54,12 +59,8 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 
 	afterEach(async () => {
 		vi.restoreAllMocks();
-		const stickyCfg = getStickyConfig();
-		stickyCfg.enabled = true;
-		stickyCfg.showTimestamp = true;
-		stickyCfg.showNavigation = false;
-		stickyCfg.mode = "auto";
-		getOutlineSettings().enabled = true;
+		resetStickyConfig();
+		resetOutlineSettings();
 
 		if (harness) {
 			await harness.dispose();
@@ -548,8 +549,10 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 
 		const rt = getActiveHostRuntime()!;
 		const scroll = rt.scroll!;
-		const turns = (getActiveViewportSlots(rt.tui)?.topSlot as unknown as { turnIndex: { getTurns: (w?: number) => Array<{ start: number; end: number; height: number; mounted: boolean }> } }).turnIndex.getTurns(110);
-		const mounted = turns.filter((t) => t.mounted);
+		const mounted = collectStructuralUserMetrics(
+			scroll.children[0]!,
+			scroll.getContentWidth(110),
+		);
 		expect(mounted).toHaveLength(2);
 		const second = mounted[1]!;
 		expect(second.height).toBe(9);

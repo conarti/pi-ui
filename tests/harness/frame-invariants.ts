@@ -6,10 +6,7 @@ import {
 	visibleWidth,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import {
-	getActiveViewportGeometry,
-	getActiveViewportSlots,
-} from "../../src/shared/fullscreen-layout.ts";
+import { getActiveViewportGeometry } from "../../src/shared/fullscreen-layout.ts";
 import { computeOuterCanvasMargin } from "../../src/shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../src/shared/host-runtime.ts";
 import {
@@ -20,7 +17,6 @@ import {
 } from "../../src/shared/host-tui-tree.ts";
 import { isSlotOwnedByPiUi } from "../../src/features/slot-arbitration/index.ts";
 import { getActiveComposerEditor } from "../../src/features/chrome/composer.ts";
-import { StickyPromptBar } from "../../src/features/sticky-prompt/index.ts";
 import { parseTerminalFrame } from "./terminal-screen.ts";
 
 export interface FrameInvariantContext {
@@ -265,12 +261,15 @@ export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 		}
 	}
 
-	/* 3. Геометрия Sticky Prompt и защита от перекрытия собственного длинного промпта */
-	const topSlot = getActiveViewportSlots(tui)?.topSlot;
-	if (topSlot instanceof StickyPromptBar) {
-		const fullH = topSlot.lastRenderedHeight;
-		const visH = topSlot.lastVisibleHeight;
-		const push = topSlot.lastPushOffset;
+	/* 3. Sticky Prompt geometry bounds and auto-mode non-self-overlap invariant */
+	if (geo?.sticky) {
+		const {
+			fullHeight: fullH,
+			visibleHeight: visH,
+			pushOffset: push,
+			mode,
+			activeTurn,
+		} = geo.sticky;
 		if (push < 0 || push > fullH) {
 			throw new Error(
 				`[FrameInvariant] StickyPrompt pushOffset out of bounds: pushOffset=${push}, fullHeight=${fullH}`,
@@ -281,10 +280,9 @@ export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 				`[FrameInvariant] StickyPrompt visibleHeight out of bounds: visibleHeight=${visH}, fullHeight=${fullH}, pushOffset=${push}`,
 			);
 		}
-		const activeTurn = topSlot.getActivePrompt();
 		const scrollTop = runtime.scroll?.scrollTop ?? 0;
 		if (
-			topSlot.config.mode === "auto" &&
+			mode === "auto" &&
 			activeTurn &&
 			visH > 0 &&
 			activeTurn.start <= scrollTop &&

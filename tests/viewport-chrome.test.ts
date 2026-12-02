@@ -6,14 +6,25 @@ import {
 	stripTerminalSequences,
 	VStack,
 } from "@earendil-works/pi-tui";
-import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
-import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
-import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
+import {
+	getOutlineSettings,
+	resetOutlineSettings,
+	updateOutlineSettings,
+} from "../src/features/outline-rail/index.ts";
+import {
+	getStickyConfig,
+	resetStickyConfig,
+	updateStickyConfig,
+} from "../src/features/sticky-prompt/index.ts";
 import { registerPromptPillFormatter } from "../src/features/prompt-chips/index.ts";
 import { renderPill } from "../src/shared/ansi.ts";
-import { getActiveViewportSlots } from "../src/shared/fullscreen-layout.ts";
+import {
+	getActiveViewportGeometry,
+	type ActiveOutlineRailGeometry,
+} from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
+import { collectStructuralUserMetrics } from "../src/shared/turn-viewport.ts";
 import {
 	createInteractiveHarness,
 	fauxAssistantMessage,
@@ -44,12 +55,19 @@ function buildLines(prefix: string, count: number): string {
 	return Array.from({ length: count }, (_, idx) => `${prefix}-${idx + 1}`).join("\n");
 }
 
-function getRailGeometry(): NonNullable<OutlineRailComponent["geometry"]> {
-	const rail = getActiveViewportSlots()?.rightRail as OutlineRailComponent | undefined;
-	if (!rail?.geometry) {
+function getRailGeometry(): ActiveOutlineRailGeometry {
+	const rail = getActiveViewportGeometry()?.rail;
+	if (!rail) {
 		throw new Error("Expected OutlineRail geometry to be active");
 	}
-	return rail.geometry;
+	return rail;
+}
+
+function getMountedTurnStart(index: number): number {
+	const runtime = getActiveHostRuntime()!;
+	const scroll = runtime.scroll!;
+	const width = scroll.getContentWidth(runtime.tui.terminal?.columns ?? 80);
+	return collectStructuralUserMetrics(scroll.children[0]!, width)[index]?.start ?? 0;
 }
 
 describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", () => {
@@ -60,12 +78,8 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		vi.useRealTimers();
 		vi.restoreAllMocks();
 		resetCapabilitiesCache();
-		const stickyCfg = getStickyConfig();
-		stickyCfg.enabled = true;
-		stickyCfg.showTimestamp = true;
-		stickyCfg.showNavigation = false;
-		stickyCfg.mode = "auto";
-		getOutlineSettings().enabled = true;
+		resetStickyConfig();
+		resetOutlineSettings();
 		disposePillFormatter?.();
 		disposePillFormatter = undefined;
 		if (harness) {
@@ -275,9 +289,8 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 			const runtime = getActiveHostRuntime()!;
 			const scroll = runtime.scroll!;
 			const theme = runtime.theme();
-			const rail = getActiveViewportSlots(runtime.tui)!.rightRail as OutlineRailComponent;
 
-			scroll.scrollTo(rail.offsetOf(1) + 2, { disableFollow: true });
+			scroll.scrollTo(getMountedTurnStart(1) + 2, { disableFollow: true });
 			const headerRows = 3;
 			const idleScreen = harness.screen();
 			const geo = getRailGeometry();
@@ -400,8 +413,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 			).join("\n");
 			expect(recollapsedTopSix).not.toContain("Line four hidden while collapsed");
 
-			const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
-			const turn2Start = rail.offsetOf(1);
+			const turn2Start = getMountedTurnStart(1);
 			scroll.scrollTo(turn2Start - 3, { disableFollow: true });
 			const pushedScreen = harness.screen();
 			expect(pushedScreen.sliceText(headerRows + 0, 0, 100)).toContain("Line two of multi-line user prompt");
@@ -480,8 +492,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
-		const turn1Start = rail.offsetOf(0);
+		const turn1Start = getMountedTurnStart(0);
 
 		let kittyDocRow = -1;
 		for (let offset = turn1Start + 1; offset < turn1Start + 14; offset += 1) {
@@ -540,13 +551,12 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
-		scroll.scrollTo(rail.offsetOf(0) + 2, { disableFollow: true });
+		scroll.scrollTo(getMountedTurnStart(0) + 2, { disableFollow: true });
 		harness.flushFrame();
 
 		await harness.mouseDrag(4, headerRows + 4, 97, headerRows + 8, { steps: 3 });
 
-		scroll.scrollTo(rail.offsetOf(0) + 6, { disableFollow: true });
+		scroll.scrollTo(getMountedTurnStart(0) + 6, { disableFollow: true });
 		const selectedScreen = harness.screen();
 		const vpHeight = scroll.viewportHeight;
 
@@ -614,8 +624,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
-		const turn1Start = rail.offsetOf(0);
+		const turn1Start = getMountedTurnStart(0);
 
 		scroll.scrollTo(turn1Start + 1, { disableFollow: true });
 		const thoughtWhenOpen = harness.screen().findText("Thought");
@@ -699,16 +708,15 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		scroll.scrollTo(0, { disableFollow: true });
 		expect(harness.screen().text()).toContain("日本語テスト");
 
-		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
-		const turn1Start = rail.offsetOf(0);
-		const turn2Start = rail.offsetOf(1);
+		const turn1Start = getMountedTurnStart(0);
+		const turn2Start = getMountedTurnStart(1);
 
 		scroll.scrollTo(turn2Start - 3, { disableFollow: true });
 		const midPushScreen = harness.screen();
 		expect(midPushScreen.sliceText(headerRows + 0, 0, 80)).toContain("Кириллица строка 2");
 		expect(midPushScreen.sliceText(headerRows + 4, 0, 80)).toContain("23:59");
 
-		const railGeoOnCard = rail.geometry!;
+		const railGeoOnCard = getRailGeometry();
 		scroll.scrollTo(Math.max(0, turn2Start - railGeoOnCard.ticksY), { disableFollow: true });
 		const railOverCard = harness.screen();
 		const cardBgLeft = railOverCard.cellAt(headerRows + railGeoOnCard.ticksY, 10)?.bg;
@@ -790,7 +798,6 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(downRow).toBeGreaterThan(upRow);
 		expect(railSlices.slice(upRow + 1, downRow)).toEqual([" ─", "━━"]);
 
-		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		await harness.mouseMove(45, upRow + 1);
 		const hovered = harness.screen();
 		expect(hovered.sliceText(upRow, 44, 46)).toBe(" ▲");
@@ -799,7 +806,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(hovered.text()).toContain("First split-pane");
 
 		await harness.mouseClick(45, upRow + 1);
-		expect(getActiveHostRuntime()!.scroll!.scrollTop).toBe(rail.offsetOf(0));
+		expect(getActiveHostRuntime()!.scroll!.scrollTop).toBe(getMountedTurnStart(0));
 	});
 
 	it("inherits true underlying background under Outline Rail across colored Markdown text, headings, rules, prompts, and code cards", async () => {
@@ -825,10 +832,9 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 
 		const headerRows = 3;
 		const lightScroll = getActiveHostRuntime()!.scroll!;
-		const lightRail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		lightScroll.scrollTo(2, { disableFollow: true });
 		const lightTextScreen = harness.screen();
-		const lightGeo = lightRail.geometry!;
+		const lightGeo = getRailGeometry();
 		expect(lightGeo).toBeDefined();
 		for (let r = headerRows + lightGeo.upY; r <= headerRows + lightGeo.downY; r++) {
 			const leftBg = lightTextScreen.cellAt(r, 4)?.bg;
@@ -862,11 +868,10 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		});
 
 		const darkScroll = getActiveHostRuntime()!.scroll!;
-		const darkRail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
 		for (let top = 0; top <= 8; top++) {
 			darkScroll.scrollTo(top, { disableFollow: true });
 			const withRail = harness.screen();
-			const geo = darkRail.geometry!;
+			const geo = getRailGeometry();
 			expect(geo).toBeDefined();
 
 			await harness.submitInput("/outline");
@@ -932,9 +937,8 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		await harness.submitInput("Third turn pushing sticky upward");
 
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
-		const turn2Start = rail.offsetOf(1);
-		const turn3Start = rail.offsetOf(2);
+		const turn2Start = getMountedTurnStart(1);
+		const turn3Start = getMountedTurnStart(2);
 		expect(turn2Start).toBeGreaterThan(8);
 		expect(turn3Start).toBeGreaterThan(turn2Start + 8);
 
@@ -991,13 +995,103 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		});
 
 		const scroll2 = getActiveHostRuntime()!.scroll!;
-		const rail2 = getActiveViewportSlots()!.rightRail as OutlineRailComponent;
-		const turn1Start2 = rail2.offsetOf(0);
-		const turn2Start2 = rail2.offsetOf(1);
+		const turn1Start2 = getMountedTurnStart(0);
+		const turn2Start2 = getMountedTurnStart(1);
 		scroll2.scrollTo(turn2Start2 - 2, { disableFollow: true });
 		const shortPushScreen = harness.screen();
 		expect(shortPushScreen.rowText(3)).toContain("Short second line");
 		await harness.mouseClick(10, 4);
 		expect(scroll2.scrollTop).toBe(turn1Start2);
+	});
+
+	it("publishes typed Sticky Prompt geometry and manages config without dead showNavigation or /sticky nav", async () => {
+		const t1 = new Date(2026, 3, 19, 12, 0).getTime();
+		const t2 = t1 + 60_000;
+		const longReply = buildLines("sticky-meta-reply", 24);
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 96,
+			height: 24,
+			initialEntries: [
+				makeUserEntry("u1", null, "First sticky metadata prompt\nLine 2\nLine 3\nLine 4", t1),
+				makeAssistantEntry("a1", "u1", longReply, t1 + 1000),
+				makeUserEntry("u2", "a1", "Second sticky metadata prompt", t2),
+				makeAssistantEntry("a2", "u2", longReply, t2 + 1000),
+			],
+		});
+
+		expect("showNavigation" in getStickyConfig()).toBe(false);
+		updateStickyConfig({ mode: "always", showTimestamp: false });
+		expect(getStickyConfig()).toEqual({ enabled: true, showTimestamp: false, mode: "always" });
+
+		const runtime = getActiveHostRuntime()!;
+		runtime.scroll!.scrollTo(0, { disableFollow: true });
+		harness.flushFrame();
+
+		const stickyAlways = getActiveViewportGeometry(runtime.tui)?.sticky;
+		expect(stickyAlways).toMatchObject({
+			mode: "always",
+			pushOffset: 0,
+			visibleHeight: stickyAlways?.fullHeight,
+			activeTurn: { id: "u1", index: 0, start: 0 },
+		});
+		expect(stickyAlways!.activeTurn!.end).toBeGreaterThan(stickyAlways!.activeTurn!.start);
+		expect(stickyAlways!.activeTurn!.height).toBe(
+			stickyAlways!.activeTurn!.end - stickyAlways!.activeTurn!.start,
+		);
+
+		resetStickyConfig();
+		expect(getStickyConfig()).toEqual({ enabled: true, showTimestamp: true, mode: "auto" });
+
+		runtime.scroll!.scrollToEnd();
+		await harness.submitInput("/sticky nav");
+		expect(harness.screen().text()).toContain("/sticky [toggle | prev | next | expand | time | auto | always | status]");
+	});
+
+	it("publishes explicit Outline Rail frame bounds on ActiveViewportGeometry and manages settings via update/reset helpers", async () => {
+		const t1 = new Date(2026, 3, 19, 13, 0).getTime();
+		const t2 = t1 + 60_000;
+		const t3 = t2 + 60_000;
+		const longReply = buildLines("rail-meta-reply", 20);
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 96,
+			height: 24,
+			initialEntries: [
+				makeUserEntry("u1", null, "First rail turn", t1),
+				makeAssistantEntry("a1", "u1", longReply, t1 + 1000),
+				makeUserEntry("u2", "a1", "Second rail turn", t2),
+				makeAssistantEntry("a2", "u2", longReply, t2 + 1000),
+				makeUserEntry("u3", "a2", "Third rail turn", t3),
+				makeAssistantEntry("a3", "u3", longReply, t3 + 1000),
+			],
+		});
+
+		const runtime = getActiveHostRuntime()!;
+		const railGeo = getActiveViewportGeometry(runtime.tui)?.rail;
+		expect(railGeo).toBeDefined();
+		expect(railGeo!.originY).toBe(3);
+		expect(railGeo!.windowStart).toBe(0);
+		expect(railGeo!.windowEnd).toBe(3);
+		expect(railGeo!.ticksY).toBe(railGeo!.upY + 1);
+		expect(railGeo!.downY).toBe(railGeo!.ticksY + 3);
+		expect(railGeo!.rect).toEqual({
+			x: 94,
+			y: 3 + railGeo!.upY,
+			width: 2,
+			height: railGeo!.downY - railGeo!.upY + 1,
+		});
+		expect(railGeo!.active).toBe(2);
+		expect(railGeo!.upTarget).toBeDefined();
+
+		updateOutlineSettings({ enabled: false });
+		expect(getOutlineSettings()).toEqual({ enabled: false });
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.rail).toBeUndefined();
+
+		resetOutlineSettings();
+		expect(getOutlineSettings()).toEqual({ enabled: true });
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.rail?.windowEnd).toBe(3);
 	});
 });

@@ -36,12 +36,20 @@ import {
 	compositeRailLineOverBase,
 	compositeScrollArrowLines,
 	compositeStickyLines,
+	createChromeMouseEvent,
 	cropKittyLineBelowSticky,
+	decodeButtonName,
 	extractActiveBgSgrAtColumn,
 	findAnchorTop,
+	forwardWheelToTopmostModal,
+	isCoveredByScrollToEndIndicator,
+	isPointInRect,
 	maskChromeSelectionLines,
 	maskOverlaySelectionLines,
 	stripInlineImageSequences,
+	type AltScreenHookTarget,
+	type RawSgrMouse,
+	type WheelMouseEventLike,
 } from "./viewport-line-ops.ts";
 
 export {
@@ -51,7 +59,7 @@ export {
 	stripInlineImageSequences,
 };
 
-export interface FullscreenShellContext {
+export interface FullscreenViewportContext {
 	tui: TUI;
 	theme: () => Theme;
 	keybindings: KeybindingsManager;
@@ -59,11 +67,38 @@ export interface FullscreenShellContext {
 	requestRender: () => void;
 }
 
+export interface StickyOverlayTurnSpan {
+	readonly id: string;
+	readonly index: number;
+	readonly start: number;
+	readonly end: number;
+	readonly height: number;
+}
+
 export interface StickyOverlayRender {
 	readonly lines: readonly string[];
 	readonly visibleLines: readonly string[];
 	readonly fullHeight: number;
 	readonly pushOffset: number;
+	readonly mode?: "auto" | "always";
+	readonly activeTurn?: StickyOverlayTurnSpan;
+}
+
+export interface OutlineRailBounds {
+	readonly upY: number;
+	readonly ticksY: number;
+	readonly downY: number;
+	readonly windowStart: number;
+	readonly windowEnd: number;
+	readonly activeFrom?: number;
+	readonly active?: number;
+	readonly upTarget?: number;
+	readonly downTarget?: number;
+}
+
+export interface OutlineRailFrame {
+	readonly lines: readonly string[];
+	readonly bounds?: OutlineRailBounds;
 }
 
 export interface MountedViewportSlots {
@@ -78,20 +113,13 @@ export interface MountedViewportSlots {
 		dispose?(): void;
 	};
 	rightRail?: Component & {
-		basisWidth: number;
-		geometry?: { readonly upY: number; readonly downY: number };
+		readonly basisWidth: number;
 		isVisible: (viewport: { width: number; height: number }) => boolean;
-		render(width: number, explicitHeight?: number, minTop?: number): string[];
+		renderRailFrame(width: number, explicitHeight?: number, minTop?: number): OutlineRailFrame;
 		handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
 		clearHover?(): void;
 		dispose?(): void;
 	};
-}
-
-export interface StickyPushOffset {
-	readonly pushOffset: number;
-	readonly visibleHeight: number;
-	readonly distanceToNext: number;
 }
 
 export interface CompositedFrameGeometry {
@@ -111,37 +139,23 @@ export interface CompositedFrameGeometry {
 	};
 }
 
+export interface ActiveStickyGeometry {
+	readonly rect: LayoutRect;
+	readonly visibleHeight: number;
+	readonly fullHeight: number;
+	readonly pushOffset: number;
+	readonly mode?: "auto" | "always";
+	readonly activeTurn?: StickyOverlayTurnSpan;
+}
+
+export interface ActiveOutlineRailGeometry extends OutlineRailBounds {
+	readonly rect: LayoutRect;
+	readonly originY: number;
+}
+
 export interface ActiveViewportGeometry extends CompositedFrameGeometry {
-	readonly sticky?: {
-		readonly rect: LayoutRect;
-		readonly visibleHeight: number;
-		readonly fullHeight: number;
-		readonly pushOffset: number;
-	};
-	readonly rail?: {
-		readonly rect: LayoutRect;
-		readonly originY: number;
-		readonly upY?: number;
-		readonly downY?: number;
-	};
-}
-
-interface RawSgrMouse {
-	readonly button: number;
-	readonly x: number;
-	readonly y: number;
-	readonly release: boolean;
-}
-
-interface WheelMouseEventLike {
-	readonly type?: string;
-	readonly screenX?: number;
-	readonly screenY?: number;
-	readonly wheelDelta?: number;
-	readonly button?: string;
-	readonly shift?: boolean;
-	readonly alt?: boolean;
-	readonly ctrl?: boolean;
+	readonly sticky?: ActiveStickyGeometry;
+	readonly rail?: ActiveOutlineRailGeometry;
 }
 
 interface AnchorTuiLike {
@@ -179,63 +193,6 @@ function getViewportState(): ViewportRegistryState {
 	return getGlobalSlot<ViewportRegistryState>(VIEWPORT_STATE_KEY, () => ({
 		compositors: new WeakMap<object, ViewportChromeCompositor>(),
 	}));
-}
-
-function isPointInRect(rect: LayoutRect | undefined, x: number, y: number): boolean {
-	return Boolean(
-		rect && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height,
-	);
-}
-
-export function computeStickyPushOffset(
-	stickyHeight: number,
-	scrollTop: number,
-	nextTurnStart: number | undefined,
-): StickyPushOffset {
-	const safeHeight = Math.max(0, Math.floor(stickyHeight));
-	const distanceToNext =
-		nextTurnStart !== undefined ? nextTurnStart - scrollTop : Number.POSITIVE_INFINITY;
-	if (safeHeight === 0 || distanceToNext >= safeHeight) {
-		return { pushOffset: 0, visibleHeight: safeHeight, distanceToNext };
-	}
-	const pushOffset = Math.max(0, Math.min(safeHeight, safeHeight - distanceToNext));
-	return { pushOffset, visibleHeight: safeHeight - pushOffset, distanceToNext };
-}
-
-function decodeButtonName(button: number): "left" | "middle" | "right" | "none" {
-	const code = button & 3;
-	return code === 0 ? "left" : code === 1 ? "middle" : code === 2 ? "right" : "none";
-}
-
-function createChromeMouseEvent(
-	type: TuiMouseEvent["type"],
-	button: TuiMouseEvent["button"],
-	localX: number,
-	localY: number,
-	raw: RawSgrMouse,
-	width: number,
-	height: number,
-): TuiMouseEvent {
-	return {
-		type,
-		button,
-		x: localX,
-		y: localY,
-		screenX: raw.x,
-		screenY: raw.y,
-		width,
-		height,
-		shift: (raw.button & 4) !== 0,
-		alt: (raw.button & 8) !== 0,
-		ctrl: (raw.button & 16) !== 0,
-		...(type === "click" ? { clickCount: 1 } : {}),
-	};
-}
-
-function isCoveredByScrollToEndIndicator(self: any, screenX: number, screenY: number): boolean {
-	const rect = self?.scrollToEndIndicatorRect;
-	if (!rect) return false;
-	return screenY === rect.row && screenX >= rect.column && screenX < rect.column + rect.width;
 }
 
 function healLegacyTranscriptPatches(scroll: ScrollView): void {
@@ -331,7 +288,6 @@ export function preserveViewportAnchor<T = void>(
  * over the full-width ScrollView with hidden native scrollbar and pinned Header (ADR-0002).
  */
 class ViewportChromeCompositor {
-	private readonly origGetContentWidth: (width: number) => number;
 	private readonly detachPinnedHeader: (() => void) | undefined;
 	private lastGeometry: ActiveViewportGeometry | undefined;
 	private activePress: { zone: "rail" | "sticky" | "bottomArrow"; x: number; y: number } | undefined;
@@ -351,7 +307,6 @@ class ViewportChromeCompositor {
 		layoutRoot?: unknown,
 		private readonly getTheme?: () => Theme,
 	) {
-		this.origGetContentWidth = scroll.getContentWidth.bind(scroll);
 		this.detachPinnedHeader = this.mountPinnedHeaderIntoLayout(layoutRoot);
 		if (this.scroll.scrollbar !== "hidden") {
 			this.scroll.setScrollbar("hidden");
@@ -427,7 +382,11 @@ class ViewportChromeCompositor {
 		boxRect: LayoutRect,
 		stickyWidth: number,
 		totalWidth: number,
-	): { result?: string[]; stickyRect?: CompositedFrameGeometry["stickyRect"] } {
+	): {
+		result?: string[];
+		stickyRect?: CompositedFrameGeometry["stickyRect"];
+		sticky?: ActiveStickyGeometry;
+	} {
 		const topSlot = this.slots.topSlot;
 		if (!topSlot) return {};
 
@@ -441,6 +400,12 @@ class ViewportChromeCompositor {
 		const visibleCount = Math.min(stickyRender.visibleLines.length, boxRect.height);
 		if (visibleCount <= 0) return {};
 
+		const rect: LayoutRect = {
+			x: boxRect.x,
+			y: boxRect.y,
+			width: stickyWidth,
+			height: visibleCount,
+		};
 		return {
 			result: compositeStickyLines({
 				screen,
@@ -450,12 +415,17 @@ class ViewportChromeCompositor {
 				totalWidth,
 			}),
 			stickyRect: {
-				x: boxRect.x,
-				y: boxRect.y,
-				width: stickyWidth,
-				height: visibleCount,
+				...rect,
 				pushOffset: stickyRender.pushOffset,
 				fullHeight: stickyRender.fullHeight,
+			},
+			sticky: {
+				rect,
+				visibleHeight: visibleCount,
+				fullHeight: stickyRender.fullHeight,
+				pushOffset: stickyRender.pushOffset,
+				mode: stickyRender.mode,
+				activeTurn: stickyRender.activeTurn,
 			},
 		};
 	}
@@ -469,7 +439,7 @@ class ViewportChromeCompositor {
 	): {
 		result: string[] | undefined;
 		railRect?: CompositedFrameGeometry["railRect"];
-		railBounds?: { readonly upY: number; readonly downY: number };
+		railBounds?: OutlineRailBounds;
 	} {
 		const rightRail = this.slots.rightRail;
 		const railVisible = Boolean(
@@ -482,15 +452,18 @@ class ViewportChromeCompositor {
 		}
 
 		const railStartCol = boxRect.x + boxRect.width - RAIL_COLUMNS;
-		const railLines = rightRail.render(RAIL_COLUMNS, boxRect.height, stickyCoveredRows);
-		const railGeo = rightRail.geometry;
-		if (railLines.length === 0 || (rightRail.geometry && !railGeo)) {
+		const { lines: railLines, bounds: railBounds } = rightRail.renderRailFrame(
+			RAIL_COLUMNS,
+			boxRect.height,
+			stickyCoveredRows,
+		);
+		if (railLines.length === 0 || !railBounds) {
 			return { result: existingResult };
 		}
 
 		const maxRowIdx = Math.min(railLines.length, boxRect.height) - 1;
-		const startIdx = railGeo ? Math.max(0, railGeo.upY) : 0;
-		const endIdx = railGeo ? Math.min(maxRowIdx, railGeo.downY) : maxRowIdx;
+		const startIdx = Math.max(0, railBounds.upY);
+		const endIdx = Math.min(maxRowIdx, railBounds.downY);
 		if (endIdx < startIdx) return { result: existingResult };
 
 		const result = existingResult ?? [...baseScreen];
@@ -514,7 +487,7 @@ class ViewportChromeCompositor {
 				height: endIdx - startIdx + 1,
 				originY: boxRect.y,
 			},
-			railBounds: railGeo,
+			railBounds,
 		};
 	}
 
@@ -536,7 +509,7 @@ class ViewportChromeCompositor {
 		}
 
 		const boxRect = box.rect;
-		const stickyWidth = Math.max(1, this.origGetContentWidth(Math.max(1, Math.floor(boxRect.width))));
+		const stickyWidth = Math.max(1, this.scroll.getContentWidth(Math.max(1, Math.floor(boxRect.width))));
 		const stickyPass = this.compositeStickyOverlay(screen, boxRect, stickyWidth, totalWidth);
 		const railPass = this.compositeRailOverlay(
 			screen,
@@ -561,29 +534,22 @@ class ViewportChromeCompositor {
 			this.bottomArrowHovered = false;
 		}
 
-		const { stickyRect } = stickyPass;
+		const { stickyRect, sticky } = stickyPass;
 		const { railRect, railBounds } = railPass;
 		this.lastGeometry = {
 			boxRect,
 			stickyRect,
 			railRect,
 			bottomArrowHit: arrowPass.bottomArrowHit,
-			sticky: stickyRect
-				? {
-						rect: { x: stickyRect.x, y: stickyRect.y, width: stickyRect.width, height: stickyRect.height },
-						visibleHeight: stickyRect.height,
-						fullHeight: stickyRect.fullHeight,
-						pushOffset: stickyRect.pushOffset,
-					}
-				: undefined,
-			rail: railRect
-				? {
-						rect: { x: railRect.x, y: railRect.y, width: railRect.width, height: railRect.height },
-						originY: railRect.originY,
-						upY: railBounds?.upY,
-						downY: railBounds?.downY,
-					}
-				: undefined,
+			sticky,
+			rail:
+				railRect && railBounds
+					? {
+							rect: { x: railRect.x, y: railRect.y, width: railRect.width, height: railRect.height },
+							originY: railRect.originY,
+							...railBounds,
+						}
+					: undefined,
 		};
 
 		return arrowPass.result ?? screen;
@@ -616,7 +582,7 @@ class ViewportChromeCompositor {
 	}
 
 	applySelectionWithMask(
-		self: any,
+		self: AltScreenHookTarget,
 		preSelection: string[],
 		runOriginal: () => string[],
 	): string[] {
@@ -646,7 +612,7 @@ class ViewportChromeCompositor {
 		}
 	}
 
-	isChromeHit(self: any, screenX: number, screenY: number): boolean {
+	isChromeHit(self: AltScreenHookTarget, screenX: number, screenY: number): boolean {
 		if (this.disposed || !this.lastGeometry) return false;
 		if (hasBlockingModalOverlay(self) || isCoveredByRenderedOverlay(self, screenX, screenY)) {
 			return false;
@@ -664,7 +630,7 @@ class ViewportChromeCompositor {
 	}
 
 	private dispatchSlotMoveOrPress(options: {
-		readonly self: any;
+		readonly self: AltScreenHookTarget;
 		readonly zone: "rail" | "sticky";
 		readonly slot: { handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined } | undefined;
 		readonly type: TuiMouseEvent["type"];
@@ -677,22 +643,104 @@ class ViewportChromeCompositor {
 	}): boolean {
 		const { self, zone, slot, type, buttonName, localX, localY, raw, width, height } = options;
 		if (type === "move") {
-			const res = slot?.handleMouse?.(createChromeMouseEvent("move", "none", localX, localY, raw, width, height));
+			const res = slot?.handleMouse?.(
+				createChromeMouseEvent({ type: "move", button: "none", localX, localY, raw, width, height }),
+			);
 			if (res?.render) self.requestRender?.();
 			return true;
 		}
 		if (type === "press" && buttonName === "left") {
 			self.clearTextSelection?.();
 			this.activePress = { zone, x: raw.x, y: raw.y };
-			slot?.handleMouse?.(createChromeMouseEvent("press", "left", localX, localY, raw, width, height));
+			slot?.handleMouse?.(
+				createChromeMouseEvent({ type: "press", button: "left", localX, localY, raw, width, height }),
+			);
 			return true;
 		}
 		return false;
 	}
 
-	handleMouseEvent(self: any, raw: RawSgrMouse): boolean {
-		if (this.disposed || !this.lastGeometry) return false;
+	private handleActivePressRelease(
+		self: AltScreenHookTarget,
+		press: { zone: "rail" | "sticky" | "bottomArrow"; x: number; y: number },
+		raw: RawSgrMouse,
+	): void {
+		const geo = this.lastGeometry;
+		if (!geo) return;
+		const { railRect, stickyRect, bottomArrowHit } = geo;
+		if (press.zone === "bottomArrow" && bottomArrowHit) {
+			if (raw.y === bottomArrowHit.y && raw.x >= bottomArrowHit.xStart && raw.x <= bottomArrowHit.xEnd) {
+				this.bottomArrowHovered = false;
+				this.scroll.scrollToEnd();
+				self.requestRender?.();
+			}
+			return;
+		}
+		if (press.zone === "rail" && railRect && this.slots.rightRail?.handleMouse) {
+			if (raw.x >= railRect.x && raw.x < railRect.x + railRect.width && raw.y === press.y) {
+				const res = this.slots.rightRail.handleMouse(
+					createChromeMouseEvent({
+						type: "click",
+						button: "left",
+						localX: raw.x - railRect.x,
+						localY: raw.y - railRect.originY,
+						raw,
+						width: railRect.width,
+						height: geo.boxRect.height,
+					}),
+				);
+				if (res?.render !== false) self.requestRender?.();
+			}
+			return;
+		}
+		if (press.zone === "sticky" && stickyRect && this.slots.topSlot?.handleMouse && isPointInRect(stickyRect, raw.x, raw.y)) {
+			const res = this.slots.topSlot.handleMouse(
+				createChromeMouseEvent({
+					type: "click",
+					button: "left",
+					localX: raw.x - stickyRect.x,
+					localY: raw.y - stickyRect.y,
+					raw,
+					width: stickyRect.width,
+					height: stickyRect.height,
+				}),
+			);
+			if (res?.render !== false) self.requestRender?.();
+		}
+	}
 
+	private handleBottomArrowMouse(
+		self: AltScreenHookTarget,
+		type: TuiMouseEvent["type"],
+		buttonName: TuiMouseEvent["button"],
+		raw: RawSgrMouse,
+	): boolean | undefined {
+		const hit = this.lastGeometry?.bottomArrowHit;
+		const onArrow = Boolean(hit && raw.y === hit.y && raw.x >= hit.xStart && raw.x <= hit.xEnd);
+		if (onArrow) {
+			if (type === "move") {
+				if (!this.bottomArrowHovered) {
+					this.bottomArrowHovered = true;
+					self.requestRender?.();
+				}
+				return true;
+			}
+			if (type === "press" && buttonName === "left") {
+				self.clearTextSelection?.();
+				this.activePress = { zone: "bottomArrow", x: raw.x, y: raw.y };
+				return true;
+			}
+			return false;
+		}
+		if (this.bottomArrowHovered && type === "move") {
+			this.bottomArrowHovered = false;
+			self.requestRender?.();
+		}
+		return undefined;
+	}
+
+	handleMouseEvent(self: AltScreenHookTarget, raw: RawSgrMouse): boolean {
+		if (this.disposed || !this.lastGeometry) return false;
 		if (hasBlockingModalOverlay(self)) {
 			this.activePress = undefined;
 			return false;
@@ -719,44 +767,7 @@ class ViewportChromeCompositor {
 			} else if (type === "release") {
 				const press = this.activePress;
 				this.activePress = undefined;
-				const { railRect, stickyRect, bottomArrowHit } = this.lastGeometry;
-				if (press.zone === "bottomArrow" && bottomArrowHit) {
-					if (raw.y === bottomArrowHit.y && raw.x >= bottomArrowHit.xStart && raw.x <= bottomArrowHit.xEnd) {
-						this.bottomArrowHovered = false;
-						this.scroll.scrollToEnd();
-						self.requestRender?.();
-					}
-				} else if (press.zone === "rail" && railRect && this.slots.rightRail?.handleMouse) {
-					if (raw.x >= railRect.x && raw.x < railRect.x + railRect.width && raw.y === press.y) {
-						const res = this.slots.rightRail.handleMouse(
-							createChromeMouseEvent(
-								"click",
-								"left",
-								raw.x - railRect.x,
-								raw.y - railRect.originY,
-								raw,
-								railRect.width,
-								this.lastGeometry.boxRect.height,
-							),
-						);
-						if (res?.render !== false) self.requestRender?.();
-					}
-				} else if (press.zone === "sticky" && stickyRect && this.slots.topSlot?.handleMouse) {
-					if (isPointInRect(stickyRect, raw.x, raw.y)) {
-						const res = this.slots.topSlot.handleMouse(
-							createChromeMouseEvent(
-								"click",
-								"left",
-								raw.x - stickyRect.x,
-								raw.y - stickyRect.y,
-								raw,
-								stickyRect.width,
-								stickyRect.height,
-							),
-						);
-						if (res?.render !== false) self.requestRender?.();
-					}
-				}
+				this.handleActivePressRelease(self, press, raw);
 				return true;
 			}
 		}
@@ -769,32 +780,10 @@ class ViewportChromeCompositor {
 			return false;
 		}
 
-		const { railRect, stickyRect, bottomArrowHit } = this.lastGeometry;
-		const onBottomArrow = Boolean(
-			bottomArrowHit &&
-				raw.y === bottomArrowHit.y &&
-				raw.x >= bottomArrowHit.xStart &&
-				raw.x <= bottomArrowHit.xEnd,
-		);
-		if (onBottomArrow && bottomArrowHit) {
-			if (type === "move") {
-				if (!this.bottomArrowHovered) {
-					this.bottomArrowHovered = true;
-					self.requestRender?.();
-				}
-				return true;
-			}
-			if (type === "press" && buttonName === "left") {
-				self.clearTextSelection?.();
-				this.activePress = { zone: "bottomArrow", x: raw.x, y: raw.y };
-				return true;
-			}
-			return false;
-		} else if (this.bottomArrowHovered && type === "move") {
-			this.bottomArrowHovered = false;
-			self.requestRender?.();
-		}
+		const arrowResult = this.handleBottomArrowMouse(self, type, buttonName, raw);
+		if (arrowResult !== undefined) return arrowResult;
 
+		const { railRect, stickyRect, boxRect } = this.lastGeometry;
 		if (isPointInRect(railRect, raw.x, raw.y) && railRect) {
 			return this.dispatchSlotMoveOrPress({
 				self,
@@ -806,7 +795,7 @@ class ViewportChromeCompositor {
 				localY: raw.y - railRect.originY,
 				raw,
 				width: railRect.width,
-				height: this.lastGeometry.boxRect.height,
+				height: boxRect.height,
 			});
 		}
 
@@ -845,36 +834,10 @@ class ViewportChromeCompositor {
 				this.scroll.setScrollbar("auto");
 			}
 		}
-		(this.scroll as any).getContentWidth = this.origGetContentWidth;
 		this.scroll.invalidate();
 		this.slots.topSlot?.dispose?.();
 		this.slots.rightRail?.dispose?.();
 	}
-}
-
-function forwardWheelToTopmostModal(
-	self: { requestRender?: () => void },
-	event: WheelMouseEventLike & { readonly screenX: number; readonly screenY: number },
-): boolean {
-	const topmostModal = getTopmostVisibleOverlay(self);
-	if (!topmostModal) return false;
-	const layout = getRenderedOverlayLayouts(self).find((item) => item.entry === topmostModal);
-	const modalComp = topmostModal.component as
-		| { handleMouse?: (ev: unknown) => { handled?: boolean; render?: boolean } | undefined }
-		| undefined;
-	if (layout && typeof modalComp?.handleMouse === "function") {
-		const res = modalComp.handleMouse({
-			...event,
-			x: event.screenX - layout.col,
-			y: event.screenY - layout.row,
-			width: layout.width,
-			height: layout.height,
-		});
-		if (res?.render) {
-			self.requestRender?.();
-		}
-	}
-	return true;
 }
 
 function installFullscreenViewportHooks(): void {
@@ -1011,13 +974,9 @@ export function getActiveViewportGeometry(tui?: TUI): ActiveViewportGeometry | u
 	return resolveCompositor(tui)?.getLastGeometry();
 }
 
-export function getActiveViewportSlots(tui?: TUI): Readonly<MountedViewportSlots> | undefined {
-	return resolveCompositor(tui)?.slots;
-}
-
 export function mountFullscreenViewport(
 	runtime: HostRuntimeHandle | undefined,
-	buildSlots: (shell: FullscreenShellContext) => MountedViewportSlots,
+	buildSlots: (viewport: FullscreenViewportContext) => MountedViewportSlots,
 ): (() => void) | undefined {
 	if (!runtime || !runtime.keybindings) return undefined;
 	const keybindings = runtime.keybindings;

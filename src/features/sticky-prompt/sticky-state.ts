@@ -1,15 +1,14 @@
-import {
-	computeStickyPushOffset,
-	type StickyOverlayRender,
-} from "../../shared/fullscreen-layout.ts";
-import {
-	selectStickyTurn,
-	type IndexedTurn,
-	type StickyDisplayMode,
-} from "../../shared/turn-viewport.ts";
+import type { StickyOverlayRender } from "../../shared/fullscreen-layout.ts";
+import type { IndexedTurn, StickyDisplayMode } from "../../shared/turn-viewport.ts";
 import type { PromptPillHitTarget } from "../transcript/index.ts";
 
 export const STICKY_COLLAPSED_MAX_CONTENT_LINES = 3;
+
+export interface StickyPushOffset {
+	readonly pushOffset: number;
+	readonly visibleHeight: number;
+	readonly distanceToNext: number;
+}
 
 export type StickyTurnSelection =
 	| { readonly status: "hidden" }
@@ -46,7 +45,7 @@ export function assertNeverSticky(value: never): never {
 }
 
 /**
- * Удаляет из набора развёрнутых промптов ID карточек, которые больше не смонтированы в текущей ветке.
+ * Drops expanded prompt IDs that are no longer mounted in the current session branch.
  */
 export function pruneUnmountedExpandedIds(
 	expanded: ReadonlySet<string>,
@@ -68,40 +67,25 @@ export function pruneUnmountedExpandedIds(
 }
 
 /**
- * Находит текущий смонтированный Turn на или выше `scrollTop` (либо первый смонтированный).
+ * Computes upward push displacement as the next Turn approaches within Sticky Prompt height.
  */
-export function resolveStickyReferenceTurn(
-	turns: readonly IndexedTurn[],
+export function computeStickyPushOffset(
+	stickyHeight: number,
 	scrollTop: number,
-): IndexedTurn | undefined {
-	const mounted = turns.filter((turn) => turn.mounted);
-	if (mounted.length === 0) return undefined;
-	return mounted.findLast((turn) => turn.start <= scrollTop) ?? mounted[0];
+	nextTurnStart: number | undefined,
+): StickyPushOffset {
+	const safeHeight = Math.max(0, Math.floor(stickyHeight));
+	const distanceToNext =
+		nextTurnStart !== undefined ? nextTurnStart - scrollTop : Number.POSITIVE_INFINITY;
+	if (safeHeight === 0 || distanceToNext >= safeHeight) {
+		return { pushOffset: 0, visibleHeight: safeHeight, distanceToNext };
+	}
+	const pushOffset = Math.max(0, Math.min(safeHeight, safeHeight - distanceToNext));
+	return { pushOffset, visibleHeight: safeHeight - pushOffset, distanceToNext };
 }
 
 /**
- * Находит соседний смонтированный Turn слева (`prev`) или справа (`next`) от опорного.
- */
-export function findAdjacentMountedTurn(
-	turns: readonly IndexedTurn[],
-	fromTurn: IndexedTurn | undefined,
-	direction: "prev" | "next",
-): IndexedTurn | undefined {
-	if (!fromTurn) return undefined;
-	if (direction === "prev") {
-		for (let i = fromTurn.index - 1; i >= 0; i -= 1) {
-			if (turns[i]?.mounted) return turns[i];
-		}
-		return undefined;
-	}
-	for (let i = fromTurn.index + 1; i < turns.length; i += 1) {
-		if (turns[i]?.mounted) return turns[i];
-	}
-	return undefined;
-}
-
-/**
- * Вычисляет лимит строк текста для свёрнутого или развёрнутого Sticky Prompt с учётом высоты вьюпорта.
+ * Computes the body line cap for collapsed or expanded Sticky Prompt within the viewport.
  */
 export function computeStickyMaxContentLines(
 	viewportHeight: number,
@@ -118,38 +102,37 @@ export function computeStickyMaxContentLines(
 }
 
 /**
- * Чистый выбор активного Turn и параметров свёртывания перед рендером карточки Sticky Prompt.
+ * Selects the active Sticky Prompt Turn and body line cap before rendering the card.
  */
 export function resolveStickyTurnSelection(params: {
 	readonly disposed: boolean;
 	readonly enabled: boolean;
 	readonly cardWidth: number;
 	readonly hasContent: boolean;
-	readonly turns: readonly IndexedTurn[];
-	readonly scrollTop: number;
+	readonly activeTurn: IndexedTurn | undefined;
 	readonly viewportHeight: number;
-	readonly mode: StickyDisplayMode;
 	readonly expandedIds: ReadonlySet<string>;
 }): StickyTurnSelection {
-	if (params.disposed || !params.enabled || params.cardWidth < 16 || !params.hasContent) {
+	if (
+		params.disposed ||
+		!params.enabled ||
+		params.cardWidth < 16 ||
+		!params.hasContent ||
+		!params.activeTurn
+	) {
 		return { status: "hidden" };
 	}
-	const activeTurn = selectStickyTurn(params.turns, params.scrollTop, params.mode);
-	if (!activeTurn) {
-		return { status: "hidden" };
-	}
-	const isExpanded = params.expandedIds.has(activeTurn.id);
+	const isExpanded = params.expandedIds.has(params.activeTurn.id);
 	return {
 		status: "selected",
-		activeTurn,
+		activeTurn: params.activeTurn,
 		isExpanded,
 		maxContentLines: computeStickyMaxContentLines(params.viewportHeight, isExpanded),
 	};
 }
 
 /**
- * Чистая геометрическая проекция отрендеренных строк Sticky Prompt с учётом самоперекрытия
- * длинных карточек и выталкивания следующим Turn (ADR-0002, ADR-0010).
+ * Projects Sticky Prompt visibility, auto-mode self-overlap suppression, and upward push-off.
  */
 export function projectStickyOverlayGeometry(params: {
 	readonly fullHeight: number;
@@ -169,8 +152,7 @@ export function projectStickyOverlayGeometry(params: {
 		};
 	}
 
-	/* Пока сама карточка промпта в ленте ещё занимает не меньше строк, чем Sticky Prompt,
-	 * не рисуем усечённую плашку поверх её собственной нижней части */
+	/* Avoid overlapping the card's own lower rows while it is still visible in the transcript */
 	if (
 		mode === "auto" &&
 		activeTurn.start <= scrollTop &&
@@ -194,8 +176,7 @@ export function projectStickyOverlayGeometry(params: {
 		};
 	}
 
-	const touchingNextTurn =
-		nextTurn !== undefined && nextTurn.start - scrollTop <= fullHeight;
+	const touchingNextTurn = nextTurn !== undefined && nextTurn.start - scrollTop <= fullHeight;
 	if (touchingNextTurn && push.visibleHeight === 1) {
 		return {
 			status: "hidden",
@@ -215,13 +196,27 @@ export function projectStickyOverlayGeometry(params: {
 }
 
 /**
- * Формирует итоговый срез строк `StickyOverlayRender` по чистой проекции `StickyOverlayProjection`.
+ * Materializes the final `StickyOverlayRender` slice from `StickyOverlayProjection`.
  */
 export function materializeStickyOverlayRender(
 	lines: readonly string[],
 	width: number,
 	projection: StickyOverlayProjection,
+	meta: {
+		readonly mode: StickyDisplayMode;
+		readonly activeTurn?: IndexedTurn;
+	},
 ): StickyOverlayRender {
+	const activeTurnSpan = meta.activeTurn
+		? {
+				id: meta.activeTurn.id,
+				index: meta.activeTurn.index,
+				start: meta.activeTurn.start,
+				end: meta.activeTurn.end,
+				height: meta.activeTurn.height,
+			}
+		: undefined;
+
 	switch (projection.status) {
 		case "hidden":
 			return {
@@ -229,6 +224,8 @@ export function materializeStickyOverlayRender(
 				visibleLines: [],
 				fullHeight: projection.fullHeight,
 				pushOffset: projection.pushOffset,
+				mode: meta.mode,
+				activeTurn: activeTurnSpan,
 			};
 		case "visible": {
 			let visibleLines =
@@ -241,6 +238,8 @@ export function materializeStickyOverlayRender(
 				visibleLines,
 				fullHeight: projection.fullHeight,
 				pushOffset: projection.pushOffset,
+				mode: meta.mode,
+				activeTurn: activeTurnSpan,
 			};
 		}
 		default:
@@ -249,7 +248,7 @@ export function materializeStickyOverlayRender(
 }
 
 /**
- * Чистый резолвер клика внутри видимой области Sticky Prompt: чип -> прыжок к началу -> разворот.
+ * Resolves a click inside the visible Sticky Prompt area: pill -> jump to Turn start -> toggle expand.
  */
 export function resolveStickyClickAction(params: {
 	readonly activeTurn: IndexedTurn | undefined;
@@ -261,8 +260,16 @@ export function resolveStickyClickAction(params: {
 	readonly wasTruncated: boolean;
 	readonly isExpanded: boolean;
 }): StickyClickAction {
-	const { activeTurn, visibleHeight, pushOffset, localX, localY, pillHits, wasTruncated, isExpanded } =
-		params;
+	const {
+		activeTurn,
+		visibleHeight,
+		pushOffset,
+		localX,
+		localY,
+		pillHits,
+		wasTruncated,
+		isExpanded,
+	} = params;
 	if (!activeTurn || visibleHeight <= 0 || localY < 0 || localY >= visibleHeight) {
 		return { kind: "none" };
 	}

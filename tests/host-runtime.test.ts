@@ -25,7 +25,6 @@ import {
 import {
 	findAnchorTop,
 	getActiveViewportGeometry,
-	getActiveViewportSlots,
 	preserveViewportAnchor,
 } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime, type HostModeSnapshot } from "../src/shared/host-runtime.ts";
@@ -117,8 +116,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
 		expect(runtime!.scroll?.scrollbar).toBe("hidden");
 		expect(runtime!.chatContainer).toBeDefined();
-		expect(getActiveViewportSlots(runtime!.tui)?.topSlot).toBeDefined();
-		expect(getActiveViewportSlots(runtime!.tui)?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(runtime!.tui)?.boxRect.y).toBe(3);
 
 		const layoutRoot = (harness.tui as unknown as { layoutRoot?: unknown }).layoutRoot;
 		expect(layoutRoot).toBeInstanceOf(VStack);
@@ -150,7 +148,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(runtime).toBeDefined();
 		expect(runtime!.isFullscreen).toBe(false);
 		expect(runtime!.scroll).toBeUndefined();
-		expect(getActiveViewportSlots(runtime!.tui)).toBeUndefined();
+		expect(getActiveViewportGeometry(runtime!.tui)).toBeUndefined();
 		expect(runtime!.chatContainer).toBeDefined();
 
 		await harness.submitInput("Prompt in regular mode 1");
@@ -160,8 +158,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(switchedToFullscreen).toBe(true);
 		expect(runtime!.isFullscreen).toBe(true);
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
-		expect(getActiveViewportSlots(runtime!.tui)?.topSlot).toBeDefined();
-		expect(getActiveViewportSlots(runtime!.tui)?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(runtime!.tui)?.boxRect.y).toBe(3);
+		expect(getActiveViewportGeometry(runtime!.tui)?.rail).toBeDefined();
 		expect(hasRenderedOutlineRail(harness)).toBe(true);
 
 		const firstAltRenderer = unwrapHostTui(harness.tui);
@@ -182,7 +180,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(switchedToRegular).toBe(true);
 		expect(runtime!.isFullscreen).toBe(false);
 		expect(runtime!.scroll).toBeUndefined();
-		expect(getActiveViewportSlots(runtime!.tui)).toBeUndefined();
+		expect(getActiveViewportGeometry(runtime!.tui)).toBeUndefined();
 
 		const switchedBackToFullscreen = await harness.setTuiMode("fullscreen");
 		expect(switchedBackToFullscreen).toBe(true);
@@ -190,8 +188,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(secondAltRenderer).toBeInstanceOf(TuiAltScreen);
 		expect(secondAltRenderer).not.toBe(firstAltRenderer);
 		expect(runtime!.isFullscreen).toBe(true);
-		expect(getActiveViewportSlots(runtime!.tui)?.topSlot).toBeDefined();
-		expect(getActiveViewportSlots(runtime!.tui)?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(runtime!.tui)?.boxRect.y).toBe(3);
+		expect(getActiveViewportGeometry(runtime!.tui)?.rail).toBeDefined();
 		expect(hasRenderedOutlineRail(harness)).toBe(true);
 
 		await harness.mouseWheel("up", 40, 10, 8);
@@ -608,8 +606,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		const reloadedRuntime = getActiveHostRuntime()!;
 		expect(reloadedRuntime).not.toBe(runtime);
 		expect(reloadedRuntime.isFullscreen).toBe(true);
-		expect(getActiveViewportSlots(reloadedRuntime.tui)?.topSlot).toBeDefined();
-		expect(getActiveViewportSlots(reloadedRuntime.tui)?.rightRail).toBeDefined();
 		expect(getActiveViewportGeometry(reloadedRuntime.tui)?.boxRect.y).toBe(3);
 
 		/* Verify hooks did not stack: switch regular -> fullscreen once emits exactly one switchTuiMode event */

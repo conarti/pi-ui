@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HStack, ScrollView, VStack } from "@earendil-works/pi-tui";
 import { isLightTheme } from "../src/shared/ansi.ts";
-import {
-	getActiveViewportGeometry,
-	getActiveViewportSlots,
-} from "../src/shared/fullscreen-layout.ts";
+import { getActiveViewportGeometry } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import {
 	createInteractiveHarness,
@@ -61,10 +58,7 @@ describe("conartiPiUi end-to-end InteractiveMode smoke", () => {
 		expect(rootEntries.some((entry) => entry.component instanceof HStack)).toBe(false);
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
 		expect(runtime!.scroll?.scrollbar).toBe("hidden");
-		const slots = getActiveViewportSlots(runtime!.tui);
-		expect(slots?.pinnedHeader).toBeDefined();
-		expect(slots?.topSlot).toBeDefined();
-		expect(slots?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(runtime!.tui)?.boxRect.y).toBe(3);
 
 		const slashNames = new Set(
 			harness.session.extensionRunner?.getRegisteredCommands().map((cmd) => cmd.name) ?? [],

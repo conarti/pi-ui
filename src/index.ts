@@ -20,7 +20,10 @@ import {
 	showCommandPalette,
 } from "./features/command-palette/index.ts";
 import { registerContextInspectorFeature } from "./features/context-inspector/index.ts";
-import { createOutlineRailSlot, registerOutlineCommands } from "./features/outline-rail/index.ts";
+import {
+	createOutlineRailSlot,
+	registerOutlineRailFeature,
+} from "./features/outline-rail/index.ts";
 import {
 	applyModeTools,
 	cycleSessionMode,
@@ -30,10 +33,8 @@ import {
 	updatePlanWidget,
 } from "./features/plan-approval/index.ts";
 import {
-	bindStickyExpandKey,
-	getStickyConfig,
-	registerStickyPromptCommands,
-	StickyPromptBar,
+	createStickyPromptSlot,
+	registerStickyPromptFeature,
 } from "./features/sticky-prompt/index.ts";
 import { registerSubagentFeature } from "./features/subagent/index.ts";
 import { registerToolCallsFeature } from "./features/tool-calls/index.ts";
@@ -118,10 +119,7 @@ function registerUnifiedConfigCommands(pi: ExtensionAPI): void {
 	});
 }
 
-function registerCoreFlagsAndShortcuts(
-	pi: ExtensionAPI,
-	getActiveStickyBar: () => StickyPromptBar | undefined,
-): void {
+function registerCoreFlagsAndShortcuts(pi: ExtensionAPI): void {
 	pi.registerFlag("plan", {
 		description: t("sessionMode.flag.plan"),
 		type: "boolean",
@@ -154,14 +152,6 @@ function registerCoreFlagsAndShortcuts(
 			else setSessionMode(pi, ctx, wf.mode === "plan" ? "always-approve" : "plan");
 		},
 	});
-
-	pi.registerShortcut("alt+s", {
-		description: t("sticky.shortcut.expand"),
-		handler: async () => {
-			const stickyBar = getActiveStickyBar();
-			if (stickyBar?.config.enabled && stickyBar.getActivePrompt()) stickyBar.toggleExpanded();
-		},
-	});
 }
 
 const ORDERED_FEATURE_REGISTRARS: ReadonlyArray<(api: ExtensionAPI) => void> = [
@@ -176,6 +166,8 @@ const ORDERED_FEATURE_REGISTRARS: ReadonlyArray<(api: ExtensionAPI) => void> = [
 	registerContextInspectorFeature,
 	registerUnifiedConfigCommands,
 	registerPromptSuggestionFeature,
+	registerStickyPromptFeature,
+	registerOutlineRailFeature,
 ];
 
 function mountFullscreenViewportSlots(
@@ -183,31 +175,22 @@ function mountFullscreenViewportSlots(
 	ctx: ExtensionContext,
 	hostRuntime: Awaited<ReturnType<typeof acquireHostRuntime>>,
 	turnSession: TurnSession,
-	onActiveStickyBarChange: (bar: StickyPromptBar | undefined) => void,
 ): (() => void) | undefined {
-	return mountFullscreenViewport(hostRuntime, (shell) => {
+	return mountFullscreenViewport(hostRuntime, (viewport) => {
 		const turnViewport = createTurnViewport({
 			session: turnSession,
-			scroll: shell.scroll,
-			getViewportWidth: () => shell.tui.terminal?.columns ?? 80,
-			requestRender: () => shell.requestRender(),
+			scroll: viewport.scroll,
+			getViewportWidth: () => viewport.tui.terminal?.columns ?? 80,
+			requestRender: () => viewport.requestRender(),
 		});
 
-		const stickyBar = new StickyPromptBar(shell, turnViewport, getStickyConfig());
-		onActiveStickyBarChange(stickyBar);
-
-		const origStickyDispose = stickyBar.dispose.bind(stickyBar);
-		stickyBar.dispose = () => {
-			onActiveStickyBarChange(undefined);
-			origStickyDispose();
-		};
-
+		const stickySlot = createStickyPromptSlot(viewport, turnViewport);
 		const pinnedHeader = createPinnedSessionHeaderSlot(pi, ctx);
-		const outlineRail = createOutlineRailSlot(ctx, shell, turnViewport);
+		const outlineRail = createOutlineRailSlot(viewport, turnViewport);
 
 		return {
 			pinnedHeader,
-			topSlot: stickyBar,
+			topSlot: stickySlot,
 			rightRail: outlineRail,
 		};
 	});
@@ -250,45 +233,34 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		registerFeature(pi);
 	}
 
-	/* 6. Оболочка fullscreen viewport: StickyPromptBar (сверху) и OutlineRail (справа) */
+	/* 6. Fullscreen viewport chrome: Sticky Prompt (top) and Outline Rail (right) */
 	let activeTurnSession: TurnSession | undefined;
-	let activeStickyBar: StickyPromptBar | undefined;
 	let disposeShell: (() => void) | undefined;
-	let unsubscribeStickyKey: (() => void) | undefined;
 
-	registerCoreFlagsAndShortcuts(pi, () => activeStickyBar);
-	registerStickyPromptCommands(pi, () => activeStickyBar);
-	registerOutlineCommands(pi, () => requestRender());
+	registerCoreFlagsAndShortcuts(pi);
 
-	const refreshViewport = () => requestRender();
-	const resetViewport = () => {
+	const resetTurnSession = () => {
 		activeTurnSession?.clearPendingUserMessage();
 		activeTurnSession?.invalidate();
-		activeStickyBar?.reset();
-		refreshViewport();
+		requestRender();
 	};
 
 	pi.on("message_start", (event) => {
 		activeTurnSession?.recordPendingUserMessage(event.message);
-		refreshViewport();
+		requestRender();
 	});
-	pi.on("message_update", refreshViewport);
 	pi.on("message_end", (event) => {
 		if (event.message.role === "user") {
 			activeTurnSession?.clearPendingUserMessage();
 		}
-		refreshViewport();
+		requestRender();
 	});
-	pi.on("agent_end", refreshViewport);
-	pi.on("session_tree", resetViewport);
-	pi.on("session_compact", resetViewport);
+	pi.on("session_tree", resetTurnSession);
+	pi.on("session_compact", resetTurnSession);
 
 	pi.on("session_start", async (event, ctx) => {
-		unsubscribeStickyKey?.();
-		unsubscribeStickyKey = undefined;
 		disposeShell?.();
 		disposeShell = undefined;
-		activeStickyBar = undefined;
 		activeTurnSession?.dispose();
 		activeTurnSession = createTurnSession({
 			getBranch: () => ctx.sessionManager.getBranch(),
@@ -323,10 +295,7 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		updatePlanWidget(pi, ctx);
 
 		const hostRuntime = await acquireHostRuntime(ctx);
-		if (ctx.mode === "tui" && ctx.hasUI) unsubscribeStickyKey = bindStickyExpandKey(ctx);
-		disposeShell = mountFullscreenViewportSlots(pi, ctx, hostRuntime, activeTurnSession, (bar) => {
-			if (bar || activeStickyBar) activeStickyBar = bar;
-		});
+		disposeShell = mountFullscreenViewportSlots(pi, ctx, hostRuntime, activeTurnSession);
 	});
 
 	pi.on("session_shutdown", () => {
@@ -339,11 +308,8 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		resetMidTurnQueueUi();
 		disposeShortcutsBar();
 		getSessionWorkflow().endAgentTurn();
-		unsubscribeStickyKey?.();
-		unsubscribeStickyKey = undefined;
 		disposeShell?.();
 		disposeShell = undefined;
-		activeStickyBar = undefined;
 		getActiveComposerEditor()?.dispose();
 		setActiveComposerEditor(undefined);
 		disposeActiveHostRuntime();

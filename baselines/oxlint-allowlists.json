@@ -21,7 +21,6 @@
 		"src/features/prompt-suggestion/index.ts",
 		"src/features/silent-mode/activity.ts",
 		"src/features/silent-mode/silent-controller.ts",
-		"src/features/sticky-prompt/index.ts",
 		"src/features/subagent/capability-capture.ts",
 		"src/features/subagent/runner.ts",
 		"src/features/tool-calls/config.ts",
