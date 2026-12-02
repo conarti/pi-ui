@@ -8,11 +8,14 @@ import {
 	type SubagentBatchItemDetails,
 	type SubagentTaskInput,
 } from "./batch.ts";
-import { DEFAULT_MAX_TURNS } from "./core.ts";
+import { DEFAULT_MAX_TURNS, type SubagentExecutionOutcome, type SubagentRunDetails } from "./core.ts";
 import { runSingleSubagent, type RunSingleSubagentInput } from "./runner.ts";
-import { createEmptySubagentUsage, type SubagentUsage } from "./stream-reducer.ts";
+import { createEmptySubagentUsage } from "./stream-reducer.ts";
 
-export type PreparedSubagentTask = Omit<RunSingleSubagentInput, "signal" | "onUpdate">;
+export type PreparedSubagentTask = Omit<
+	RunSingleSubagentInput,
+	"signal" | "skipOutputSpill" | "onUpdate"
+>;
 
 export type BatchTaskEntry =
 	| { readonly ok: true; readonly task: PreparedSubagentTask }
@@ -27,29 +30,24 @@ export type BatchTaskEntry =
 export interface RunSubagentBatchInput {
 	readonly tasks: readonly BatchTaskEntry[];
 	readonly signal?: AbortSignal;
+	readonly skipOutputSpill?: boolean;
 	readonly onUpdate?: (details: SubagentBatchDetails) => void;
 }
 
-export interface RunSubagentBatchOutput {
-	readonly text: string;
-	readonly details: SubagentBatchDetails;
-	readonly usage: SubagentUsage;
-	readonly isError: boolean;
-}
+export type RunSubagentBatchOutput = SubagentExecutionOutcome<SubagentBatchDetails>;
 
 const ABORTED_REPORT_TEXT = "[Subagent aborted.]";
 
-function createPendingBatchItem(
-	task: PreparedSubagentTask,
-	index: number,
-): SubagentBatchItemDetails {
+/**
+ * Создаёт базовый начальный снимок `SubagentRunDetails` для подготовленной задачи.
+ */
+export function createInitialTaskRunDetails(task: PreparedSubagentTask): SubagentRunDetails {
 	return {
-		index,
-		status: "pending",
 		agent: task.agent,
 		roleLabel: task.roleLabel,
 		task: task.task,
 		cwd: task.cwd,
+		status: "running",
 		resolvedModel: task.modelDisplay,
 		resolvedModelSpec: task.modelSpec,
 		resolvedThinking: task.thinking,
@@ -63,6 +61,17 @@ function createPendingBatchItem(
 		finalOutput: "",
 		stoppedAtMaxTurns: false,
 		totalOutputChars: 0,
+	};
+}
+
+export function createPendingBatchItem(
+	task: PreparedSubagentTask,
+	index: number,
+): SubagentBatchItemDetails {
+	return {
+		...createInitialTaskRunDetails(task),
+		index,
+		status: "pending",
 	};
 }
 
@@ -171,6 +180,7 @@ export async function runSubagentBatch(
 			const res = await runSingleSubagent({
 				...entry.task,
 				signal: input.signal,
+				skipOutputSpill: input.skipOutputSpill,
 				onUpdate: (singleDetails) => {
 					items[idx] = { ...singleDetails, index: idx };
 					emitUpdate();

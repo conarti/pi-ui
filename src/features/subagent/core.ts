@@ -10,12 +10,14 @@ export {
 	formatSubagentBatchReport,
 	isSubagentBatchDetails,
 	isSubagentSingleDetails,
+	MAX_BACKGROUND_SUBAGENT_RUNS,
 	MAX_PARALLEL_SUBAGENT_TASKS,
 	MAX_SUBAGENT_CONCURRENCY,
 	normalizeSubagentToolInput,
 	type SubagentBatchDetails,
 	type SubagentBatchItemDetails,
 	type SubagentBatchTaskStatus,
+	type SubagentControlAction,
 	type SubagentDetails,
 } from "./batch.ts";
 
@@ -428,6 +430,10 @@ export interface SubagentRunDetails {
 	readonly stoppedAtMaxTurns: boolean;
 	readonly persistedOutputPath?: string;
 	readonly totalOutputChars: number;
+	readonly runId?: string;
+	readonly background?: boolean;
+	readonly outputPath?: string;
+	readonly controlAction?: "status" | "cancel";
 }
 
 export interface FormatSubagentReportInput {
@@ -438,6 +444,13 @@ export interface FormatSubagentReportInput {
 	readonly errorMessage?: string;
 	readonly stderr?: string;
 	readonly persistOutput: (fullText: string) => string;
+}
+
+export interface SubagentExecutionOutcome<TDetails> {
+	readonly text: string;
+	readonly details: TDetails;
+	readonly usage: SubagentUsage;
+	readonly isError: boolean;
 }
 
 export interface FormattedSubagentReport {
@@ -460,7 +473,7 @@ function buildPersistedOutputBlock(fullText: string, filePath: string): string {
 	].join("\n");
 }
 
-function applyOutputSpill(
+export function applyOutputSpill(
 	rawText: string,
 	persistOutput: (fullText: string) => string,
 ): FormattedSubagentReport {
@@ -476,24 +489,21 @@ function applyOutputSpill(
 }
 
 /**
- * Формирует итоговый текст ответа `Subagent` для родительского хода:
- * добавляет заметку о лимите ходов / диагностику сбоя и сбрасывает отчёты > 100 000 символов в файл.
+ * Строит полный (неусечённый) текст итогового отчёта `Subagent` по статусу завершения.
  */
-export function formatSubagentFinalReport(
-	input: FormatSubagentReportInput,
-): FormattedSubagentReport {
+export function buildRawSubagentReport(
+	input: Omit<FormatSubagentReportInput, "persistOutput">,
+): string {
 	const trimmedOutput = input.finalOutput.trim();
 
 	if (input.status === "max-turns") {
 		const notice = `[Subagent stopped after reaching the maximum limit of ${input.maxTurns} turns. Returned work gathered so far.]`;
-		const combined = trimmedOutput ? `${trimmedOutput}\n\n${notice}` : notice;
-		return applyOutputSpill(combined, input.persistOutput);
+		return trimmedOutput ? `${trimmedOutput}\n\n${notice}` : notice;
 	}
 
 	if (input.status === "aborted") {
 		const notice = "[Subagent was aborted before completing.]";
-		const combined = trimmedOutput ? `${trimmedOutput}\n\n${notice}` : notice;
-		return applyOutputSpill(combined, input.persistOutput);
+		return trimmedOutput ? `${trimmedOutput}\n\n${notice}` : notice;
 	}
 
 	if (input.status === "failed") {
@@ -517,9 +527,18 @@ export function formatSubagentFinalReport(
 		if (trimmedOutput) {
 			parts.push(`Partial output:\n${trimmedOutput}`);
 		}
-		return applyOutputSpill(parts.join("\n\n"), input.persistOutput);
+		return parts.join("\n\n");
 	}
 
-	const body = trimmedOutput || "(Subagent completed with no text output.)";
-	return applyOutputSpill(body, input.persistOutput);
+	return trimmedOutput || "(Subagent completed with no text output.)";
+}
+
+/**
+ * Формирует итоговый текст ответа `Subagent` для родительского хода:
+ * добавляет заметку о лимите ходов / диагностику сбоя и сбрасывает отчёты > 100 000 символов в файл.
+ */
+export function formatSubagentFinalReport(
+	input: FormatSubagentReportInput,
+): FormattedSubagentReport {
+	return applyOutputSpill(buildRawSubagentReport(input), input.persistOutput);
 }

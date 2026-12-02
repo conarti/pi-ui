@@ -4,12 +4,22 @@ import {
 	truncateToWidth,
 	visibleWidth,
 	type Component,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
+import {
+	getLiveBackgroundCardDetails,
+	isBackgroundRunStoppable,
+	stopBackgroundRunByUser,
+	subscribeBackgroundRun,
+} from "./background.ts";
 import { buildBatchBodyLines, buildBatchHeaderLines } from "./batch-card.ts";
 import {
+	appendFooterBody,
 	appendRunTelemetrySegments,
+	formatBackgroundBadge,
 	formatModelBadge,
 	formatStatusGlyph,
 	formatStatusLabel,
@@ -21,6 +31,9 @@ import {
 	type CardPalette,
 	type SubagentCallArgsLike,
 	type SubagentCardState,
+	type SubagentFooterRenderOptions,
+	type SubagentRenderedBody,
+	type SubagentStopHit,
 } from "./card-shared.ts";
 import {
 	isSubagentBatchDetails,
@@ -39,24 +52,103 @@ interface RenderCache {
 	readonly expanded: boolean;
 	readonly isPartial: boolean;
 	readonly isError: boolean;
+	readonly stoppable: boolean;
 	readonly lines: readonly string[];
+	readonly stopHit?: SubagentStopHit;
 }
 
 const COLLAPSED_PREVIEW_LINES = 3;
 const RUNNING_RECENT_STEPS = 2;
 
+function parsePersistedDetails(rawDetails: unknown): SubagentDetails | undefined {
+	if (isSubagentBatchDetails(rawDetails)) return rawDetails;
+	if (isSubagentSingleDetails(rawDetails)) return rawDetails;
+	return undefined;
+}
+
+function isBackgroundLaunchDetails(details: SubagentDetails | undefined): boolean {
+	return Boolean(details?.background && details.runId && !details.controlAction);
+}
+
+function resolveEffectiveDetails(persisted: SubagentDetails | undefined): SubagentDetails | undefined {
+	if (!persisted || !isBackgroundLaunchDetails(persisted)) {
+		return persisted;
+	}
+	return getLiveBackgroundCardDetails(persisted.runId) ?? persisted;
+}
+
+function syncCardSubscription(
+	state: SubagentCardState,
+	persisted: SubagentDetails | undefined,
+	invalidate: (() => void) | undefined,
+): void {
+	state.onInvalidate = invalidate;
+	if (!persisted || !isBackgroundLaunchDetails(persisted) || !persisted.runId) {
+		state.unsubscribe?.();
+		state.unsubscribe = undefined;
+		state.subscribedRunId = undefined;
+		return;
+	}
+	const live = getLiveBackgroundCardDetails(persisted.runId);
+	if (!live || live.status !== "running") {
+		state.unsubscribe?.();
+		state.unsubscribe = undefined;
+		state.subscribedRunId = undefined;
+		return;
+	}
+	if (state.subscribedRunId === persisted.runId && state.unsubscribe) {
+		return;
+	}
+	state.unsubscribe?.();
+	state.subscribedRunId = persisted.runId;
+	state.unsubscribe = subscribeBackgroundRun(persisted.runId, () => {
+		state.onInvalidate?.();
+	});
+}
+
+function buildControlHeaderLines(
+	action: string,
+	runId: string | undefined,
+	state: SubagentCardState,
+	width: number,
+	pal: CardPalette,
+): readonly string[] {
+	const safeWidth = Math.max(1, width);
+	const details = resolveEffectiveDetails(state.details);
+	const status: SubagentRunStatus = details
+		? details.status
+		: state.isError
+			? "failed"
+			: action === "cancel"
+				? "aborted"
+				: "completed";
+	const glyph = formatStatusGlyph(status, pal);
+	const idLabel = runId?.trim() || details?.runId || "—";
+	const subTitle =
+		action === "status"
+			? t("subagent.control.statusTitle", { runId: idLabel })
+			: action === "cancel"
+				? t("subagent.control.cancelTitle", { runId: idLabel })
+				: t("subagent.control.listTitle");
+	const title = pal.theme.bold(
+		themeFgRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${subTitle}`),
+	);
+	return [truncateToWidth(`${glyph} ${title}`, safeWidth, "…")];
+}
+
 function resolveHeaderMeta(
 	args: SubagentCallArgsLike,
-	state: SubagentCardState,
+	details: SubagentDetails | undefined,
+	isError: boolean,
 ): {
 	readonly status: SubagentRunStatus;
 	readonly role: string;
 	readonly model?: string;
 	readonly thinking?: string;
 	readonly planMode: boolean;
+	readonly background: boolean;
 	readonly taskText: string;
 } {
-	const details = state.details;
 	if (details && !isSubagentBatchDetails(details)) {
 		return {
 			status: details.status,
@@ -64,15 +156,17 @@ function resolveHeaderMeta(
 			model: details.resolvedModel,
 			thinking: details.resolvedThinking,
 			planMode: details.planMode,
+			background: details.background === true || args.run_in_background === true,
 			taskText: details.task.replace(/\s+/gu, " ").trim(),
 		};
 	}
 	return {
-		status: state.isError ? "failed" : "running",
+		status: isError ? "failed" : "running",
 		role: args.agent?.trim() || t("subagent.role.general"),
 		model: args.model?.trim(),
 		thinking: args.thinking?.trim(),
 		planMode: false,
+		background: args.run_in_background === true,
 		taskText: (args.task ?? "").replace(/\s+/gu, " ").trim(),
 	};
 }
@@ -83,18 +177,33 @@ function buildHeaderLines(
 	width: number,
 	pal: CardPalette,
 ): readonly string[] {
-	if (isSubagentBatchDetails(state.details) || Array.isArray(args.tasks)) {
-		return buildBatchHeaderLines(args, state, width, pal);
+	const action = args.action?.trim();
+	if (action === "status" || action === "cancel" || action === "list") {
+		return buildControlHeaderLines(action, args.runId, state, width, pal);
+	}
+	const effectiveDetails = resolveEffectiveDetails(state.details);
+	const liveState: SubagentCardState =
+		effectiveDetails === state.details ? state : { ...state, details: effectiveDetails };
+
+	if (isSubagentBatchDetails(effectiveDetails) || Array.isArray(args.tasks)) {
+		return buildBatchHeaderLines(args, liveState, width, pal);
 	}
 	const safeWidth = Math.max(1, width);
-	const meta = resolveHeaderMeta(args, state);
+	const meta = resolveHeaderMeta(args, effectiveDetails, state.isError === true);
 	const glyph = formatStatusGlyph(meta.status, pal);
-	const title = pal.theme.bold(themeFgRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${meta.role}`));
+	const title = pal.theme.bold(
+		themeFgRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${meta.role}`),
+	);
 	const modelBadge = formatModelBadge(meta.model, meta.thinking, pal);
+	const bgBadge = formatBackgroundBadge(meta.background, pal);
 	const planBadge = meta.planMode
 		? ` ${pal.theme.fg("warning", `[${t("subagent.badge.plan")}]`)}`
 		: "";
-	const header = truncateToWidth(`${glyph} ${title}${modelBadge}${planBadge}`, safeWidth, "…");
+	const header = truncateToWidth(
+		`${glyph} ${title}${modelBadge}${bgBadge}${planBadge}`,
+		safeWidth,
+		"…",
+	);
 
 	if (state.expanded === true || !meta.taskText) {
 		return [header];
@@ -106,40 +215,39 @@ function buildHeaderLines(
 	return [header, `${rail}${themeFgRgb(pal.theme, pal.dimRgb, taskPreview)}`];
 }
 
-function buildFooterMeta(
+type SingleBodyOptions = SubagentFooterRenderOptions;
+
+function appendSingleFooter(
+	out: string[],
 	details: SubagentRunDetails,
 	expanded: boolean,
-	pal: CardPalette,
-	avail: number,
-): string {
+	opts: SingleBodyOptions,
+): SubagentRenderedBody {
 	const parts: string[] = [formatStatusLabel(details.status)];
 	appendRunTelemetrySegments(parts, details, true);
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
 	}
-	return themeFgRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
+	return appendFooterBody(out, parts, opts);
 }
 
 function buildRunningBodyLines(
 	details: SubagentRunDetails,
-	rail: string,
-	avail: number,
-	pal: CardPalette,
-): string[] {
+	opts: SingleBodyOptions,
+): SubagentRenderedBody {
 	const out: string[] = [];
 	if (details.activeTool) {
-		out.push(`${rail}${formatStepLine(details.activeTool, pal, avail)}`);
+		out.push(`${opts.rail}${formatStepLine(details.activeTool, opts.pal, opts.avail)}`);
 	} else {
-		out.push(`${rail}${themeFgRgb(pal.theme, pal.dimRgb, t("subagent.running"))}`);
+		out.push(`${opts.rail}${themeFgRgb(opts.pal.theme, opts.pal.dimRgb, t("subagent.running"))}`);
 	}
 
 	const completed = details.steps.filter((step) => step.status !== "running");
 	for (const recent of completed.slice(-RUNNING_RECENT_STEPS)) {
-		out.push(`${rail}${formatStepLine(recent, pal, avail)}`);
+		out.push(`${opts.rail}${formatStepLine(recent, opts.pal, opts.avail)}`);
 	}
 
-	out.push(`${rail}${buildFooterMeta(details, false, pal, avail)}`);
-	return out;
+	return appendSingleFooter(out, details, false, opts);
 }
 
 function pushOutputLinesOrPlaceholder(
@@ -161,60 +269,76 @@ function pushOutputLinesOrPlaceholder(
 
 function buildCollapsedSettledLines(
 	details: SubagentRunDetails,
-	rail: string,
-	avail: number,
-	pal: CardPalette,
-): string[] {
+	opts: SingleBodyOptions,
+): SubagentRenderedBody {
 	const out: string[] = [];
 	if (details.status === "failed" && (details.errorMessage || details.stderrExcerpt)) {
 		const msg = details.errorMessage || details.stderrExcerpt || "";
-		pushWrappedRailLines(out, msg, rail, {
-			avail,
-			paint: (line) => pal.theme.fg("error", line),
+		pushWrappedRailLines(out, msg, opts.rail, {
+			avail: opts.avail,
+			paint: (line) => opts.pal.theme.fg("error", line),
 			maxLines: 2,
 		});
 	} else {
-		pushOutputLinesOrPlaceholder(out, details.finalOutput, rail, {
-			avail,
-			pal,
+		pushOutputLinesOrPlaceholder(out, details.finalOutput, opts.rail, {
+			avail: opts.avail,
+			pal: opts.pal,
 			maxLines: COLLAPSED_PREVIEW_LINES,
 		});
 	}
 
-	pushPersistedOutputNotice(out, details, rail, avail, pal);
-	out.push(`${rail}${buildFooterMeta(details, false, pal, avail)}`);
-	return out;
+	pushPersistedOutputNotice(out, details, opts.rail, opts.avail, opts.pal);
+	return appendSingleFooter(out, details, false, opts);
 }
 
 function buildExpandedBodyLines(
 	details: SubagentRunDetails,
-	rail: string,
-	avail: number,
-	pal: CardPalette,
-): string[] {
+	opts: SingleBodyOptions,
+): SubagentRenderedBody {
 	const out: string[] = [];
-	const sectionTitle = (label: string) => pal.theme.bold(themeFgRgb(pal.theme, pal.titleRgb, label));
+	const sectionTitle = (label: string) =>
+		opts.pal.theme.bold(themeFgRgb(opts.pal.theme, opts.pal.titleRgb, label));
 
-	out.push(`${rail}${sectionTitle(t("subagent.section.task"))}`);
-	pushWrappedRailLines(out, details.task, rail, {
-		avail,
-		paint: (line) => themeFgRgb(pal.theme, pal.bodyRgb, line),
+	out.push(`${opts.rail}${sectionTitle(t("subagent.section.task"))}`);
+	pushWrappedRailLines(out, details.task, opts.rail, {
+		avail: opts.avail,
+		paint: (line) => themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, line),
 	});
 
 	if (details.steps.length > 0) {
-		out.push(`${rail}${sectionTitle(`${t("subagent.section.steps")} (${details.steps.length})`)}`);
+		out.push(`${opts.rail}${sectionTitle(`${t("subagent.section.steps")} (${details.steps.length})`)}`);
 		for (const step of details.steps) {
-			out.push(`${rail}${formatStepLine(step, pal, avail)}`);
+			out.push(`${opts.rail}${formatStepLine(step, opts.pal, opts.avail)}`);
 		}
 	}
 
-	pushErrorSectionLines(out, details, rail, avail, pal);
+	pushErrorSectionLines(out, details, opts.rail, opts.avail, opts.pal);
 
-	out.push(`${rail}${sectionTitle(t("subagent.section.output"))}`);
-	pushOutputLinesOrPlaceholder(out, details.finalOutput, rail, { avail, pal });
-	pushPersistedOutputNotice(out, details, rail, avail, pal);
-	out.push(`${rail}${buildFooterMeta(details, true, pal, avail)}`);
-	return out;
+	out.push(`${opts.rail}${sectionTitle(t("subagent.section.output"))}`);
+	pushOutputLinesOrPlaceholder(out, details.finalOutput, opts.rail, {
+		avail: opts.avail,
+		pal: opts.pal,
+	});
+	pushPersistedOutputNotice(out, details, opts.rail, opts.avail, opts.pal);
+	return appendSingleFooter(out, details, true, opts);
+}
+
+function renderDetailsBody(
+	details: SubagentDetails,
+	expanded: boolean,
+	isPartial: boolean,
+	opts: SingleBodyOptions,
+): SubagentRenderedBody {
+	if (isSubagentBatchDetails(details)) {
+		return buildBatchBodyLines(details, expanded, opts);
+	}
+	if (expanded) {
+		return buildExpandedBodyLines(details, opts);
+	}
+	if (details.status === "running" || isPartial) {
+		return buildRunningBodyLines(details, opts);
+	}
+	return buildCollapsedSettledLines(details, opts);
 }
 
 interface CacheKeySnapshot {
@@ -222,12 +346,13 @@ interface CacheKeySnapshot {
 	readonly expanded: boolean;
 	readonly isPartial: boolean;
 	readonly isError: boolean;
+	readonly stoppable: boolean;
 }
 
 function createCachedCardComponent(
 	fallbackTheme: Theme,
 	getKey: () => CacheKeySnapshot,
-	renderLines: (width: number, pal: CardPalette) => readonly string[],
+	renderBody: (width: number, pal: CardPalette, key: CacheKeySnapshot) => SubagentRenderedBody,
 ): Component {
 	let cache: RenderCache | undefined;
 	return {
@@ -244,19 +369,42 @@ function createCachedCardComponent(
 				cache.details === key.details &&
 				cache.expanded === key.expanded &&
 				cache.isPartial === key.isPartial &&
-				cache.isError === key.isError
+				cache.isError === key.isError &&
+				cache.stoppable === key.stoppable
 			) {
 				return cache.lines as string[];
 			}
-			const lines = renderLines(width, pal);
-			cache = { width, themeKey: pal.key, ...key, lines };
-			return lines as string[];
+			const rendered = renderBody(width, pal, key);
+			cache = {
+				width,
+				themeKey: pal.key,
+				...key,
+				lines: rendered.lines,
+				stopHit: rendered.stopHit,
+			};
+			return rendered.lines as string[];
+		},
+		handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+			const stopHit = cache?.stopHit;
+			if (!stopHit) return undefined;
+			const inside =
+				event.y === stopHit.y && event.x >= stopHit.xStart && event.x < stopHit.xEnd;
+			if (!inside) return undefined;
+			if (event.type === "press" && event.button === "left") {
+				return { handled: true, render: false };
+			}
+			if (event.type === "click" && event.button === "left") {
+				stopBackgroundRunByUser(stopHit.runId);
+				cache = undefined;
+				return { handled: true, render: true };
+			}
+			return undefined;
 		},
 	};
 }
 
 /**
- * Создаёт компонент заголовка карточки `Subagent` (статус, роль, `[model · thinking]`, превью задачи).
+ * Создаёт компонент заголовка карточки `Subagent` (статус, роль, `[model · thinking]`, `[Background]`, превью задачи).
  */
 export function createSubagentCallComponent(
 	args: SubagentCallArgsLike,
@@ -266,22 +414,24 @@ export function createSubagentCallComponent(
 	return createCachedCardComponent(
 		fallbackTheme,
 		() => ({
-			details: state.details,
+			details: resolveEffectiveDetails(state.details),
 			expanded: state.expanded === true,
 			isPartial: state.isPartial === true,
 			isError: state.isError === true,
+			stoppable: false,
 		}),
-		(width, pal) => buildHeaderLines(args, state, width, pal),
+		(width, pal) => ({ lines: buildHeaderLines(args, state, width, pal) }),
 	);
 }
 
 export interface SubagentResultRenderMeta {
 	readonly fallbackText?: string;
 	readonly isError?: boolean;
+	readonly invalidate?: () => void;
 }
 
 /**
- * Создаёт компонент тела карточки `Subagent` (живой шаг, сводка, телеметрия и раскрытая история)
+ * Создаёт компонент тела карточки `Subagent` (живая подписка по `runId`, кнопка `[Stop]`, сводка и телеметрия)
  * с референсным кэшированием строк (ADR-0008).
  */
 export function createSubagentResultComponent(
@@ -291,48 +441,163 @@ export function createSubagentResultComponent(
 	state: SubagentCardState,
 	meta?: SubagentResultRenderMeta,
 ): Component {
-	const details: SubagentDetails | undefined = isSubagentBatchDetails(rawDetails)
-		? rawDetails
-		: isSubagentSingleDetails(rawDetails)
-			? rawDetails
-			: undefined;
+	const persisted = parsePersistedDetails(rawDetails);
 	const isError = meta?.isError === true;
 	const fallbackText = meta?.fallbackText;
-	const errFlag = isError || details?.status === "failed";
-	state.details = details;
+	state.details = persisted;
 	state.expanded = options.expanded;
 	state.isPartial = options.isPartial;
-	state.isError = errFlag;
+
+	syncCardSubscription(state, persisted, meta?.invalidate);
 
 	return createCachedCardComponent(
 		fallbackTheme,
-		() => ({
-			details,
-			expanded: options.expanded,
-			isPartial: options.isPartial,
-			isError: errFlag,
-		}),
-		(width, pal) => {
+		() => {
+			const details = resolveEffectiveDetails(persisted);
+			const errFlag = isError || details?.status === "failed";
+			state.details = details;
+			state.isError = errFlag;
+			const stoppable = Boolean(
+				isBackgroundLaunchDetails(persisted) &&
+					details?.runId &&
+					isBackgroundRunStoppable(details.runId),
+			);
+			if (!stoppable && state.unsubscribe) {
+				state.unsubscribe();
+				state.unsubscribe = undefined;
+				state.subscribedRunId = undefined;
+			}
+			return {
+				details,
+				expanded: options.expanded,
+				isPartial: options.isPartial,
+				isError: errFlag,
+				stoppable,
+			};
+		},
+		(width, pal, key) => {
 			const safeWidth = Math.max(1, width);
 			const rail = `${themeFgRgb(pal.theme, pal.railRgb, "│")} `;
 			const avail = Math.max(1, safeWidth - visibleWidth(rail));
-			if (!details) {
+			if (!key.details) {
 				const lines: string[] = [];
 				pushWrappedRailLines(lines, fallbackText || t("subagent.noOutput"), rail, {
 					avail,
 					paint: (line) =>
-						errFlag ? pal.theme.fg("error", line) : themeFgRgb(pal.theme, pal.bodyRgb, line),
+						key.isError
+							? pal.theme.fg("error", line)
+							: themeFgRgb(pal.theme, pal.bodyRgb, line),
 				});
-				return lines;
+				return { lines };
 			}
-			if (isSubagentBatchDetails(details)) {
-				return buildBatchBodyLines(details, options.expanded, rail, avail, pal);
-			}
-			if (options.expanded) return buildExpandedBodyLines(details, rail, avail, pal);
-			if (details.status === "running" || options.isPartial) {
-				return buildRunningBodyLines(details, rail, avail, pal);
-			}
-			return buildCollapsedSettledLines(details, rail, avail, pal);
+			const stopRunId = key.stoppable ? key.details.runId : undefined;
+			return renderDetailsBody(key.details, key.expanded, key.isPartial, {
+				rail,
+				avail,
+				pal,
+				stopRunId,
+			});
 		},
 	);
+}
+
+export interface SubagentNotificationMessageLike {
+	readonly content: string | readonly { readonly type: string; readonly text?: string }[];
+	readonly details?: unknown;
+}
+
+function extractMessageText(content: SubagentNotificationMessageLike["content"]): string {
+	if (typeof content === "string") return content;
+	return content
+		.filter((block): block is { readonly type: "text"; readonly text: string } => block.type === "text" && typeof block.text === "string")
+		.map((block) => block.text)
+		.join("\n");
+}
+
+/**
+ * Создаёт сворачиваемую карточку уведомления о завершении фонового `Subagent` (`pi.registerMessageRenderer`)
+ * с референсным кэшированием строк (ADR-0008).
+ */
+export function createSubagentNotificationComponent(
+	message: SubagentNotificationMessageLike,
+	options: { readonly expanded: boolean },
+	fallbackTheme: Theme,
+): Component {
+	const details = parsePersistedDetails(message.details);
+	const fallbackText = extractMessageText(message.content);
+	let expanded = options.expanded;
+	let cache:
+		| {
+				readonly width: number;
+				readonly themeKey: string;
+				readonly expanded: boolean;
+				readonly lines: readonly string[];
+		  }
+		| undefined;
+
+	return {
+		invalidate() {
+			cache = undefined;
+		},
+		render(width: number): string[] {
+			const pal = resolveCardPalette(fallbackTheme);
+			if (
+				cache &&
+				cache.width === width &&
+				cache.themeKey === pal.key &&
+				cache.expanded === expanded
+			) {
+				return cache.lines as string[];
+			}
+			const safeWidth = Math.max(1, width);
+			const rail = `${themeFgRgb(pal.theme, pal.railRgb, "│")} `;
+			const avail = Math.max(1, safeWidth - visibleWidth(rail));
+			let lines: string[];
+			if (!details) {
+				lines = [];
+				pushWrappedRailLines(lines, fallbackText || t("subagent.noOutput"), rail, {
+					avail,
+					paint: (line) => themeFgRgb(pal.theme, pal.bodyRgb, line),
+				});
+			} else {
+				const headerState: SubagentCardState = {
+					details,
+					expanded,
+					isPartial: false,
+					isError: details.status === "failed",
+				};
+				const callArgs: SubagentCallArgsLike = isSubagentBatchDetails(details)
+					? {
+							run_in_background: true,
+							tasks: details.tasks.map((item) => ({
+								task: item.task,
+								agent: item.roleLabel,
+							})),
+						}
+					: {
+							task: details.task,
+							agent: details.roleLabel,
+							model: details.resolvedModel,
+							thinking: details.resolvedThinking,
+							run_in_background: true,
+						};
+				const headerLines = buildHeaderLines(callArgs, headerState, safeWidth, pal);
+				const body = renderDetailsBody(details, expanded, false, { rail, avail, pal });
+				lines = [...headerLines, ...body.lines];
+			}
+			cache = { width, themeKey: pal.key, expanded, lines };
+			return lines;
+		},
+		handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+			if (event.type === "press" && event.button === "left") {
+				return { handled: true, render: false };
+			}
+			if (event.type === "click" && event.button === "left") {
+				expanded = !expanded;
+				cache = undefined;
+				return { handled: true, render: true };
+			}
+			return undefined;
+		},
+	};
 }

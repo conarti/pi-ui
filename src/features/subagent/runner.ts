@@ -13,7 +13,9 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import type { SubagentOutputSink } from "./background.ts";
 import {
+	buildRawSubagentReport,
 	buildSubagentCliArgs,
 	createInitialStreamState,
 	DEFAULT_MAX_TURNS,
@@ -23,13 +25,14 @@ import {
 	reduceSubagentJsonEvent,
 	SUBAGENT_DEPTH_ENV,
 	type DiscoveredProfileSource,
+	type FormattedSubagentReport,
 	type RawSubagentProfileDocument,
+	type SubagentExecutionOutcome,
 	type SubagentProfile,
 	type SubagentRunDetails,
 	type SubagentRunStatus,
 	type SubagentStreamState,
 	type SubagentThinkingLevel,
-	type SubagentUsage,
 } from "./core.ts";
 
 export interface SubagentSpawnRequest {
@@ -320,6 +323,32 @@ function writePrivateTempFile(prefix: string, fileName: string, content: string)
 }
 
 /**
+ * Создаёт приватный (`0o600`) временный файл `outputPath` для фонового запуска `Subagent`
+ * и возвращает порт инкрементальной перезаписи внутри граничного модуля `runner.ts`.
+ */
+export function createSubagentOutputSink(
+	runId: string,
+	initialContent: string,
+): SubagentOutputSink {
+	const safeId = runId.replace(/[^\w.-]+/gu, "_") || "run";
+	const created = writePrivateTempFile(
+		"pi-ui-subagent-bg-",
+		`subagent-${safeId}.md`,
+		initialContent,
+	);
+	return {
+		outputPath: created.filePath,
+		write(content: string): void {
+			try {
+				writeFileSync(created.filePath, content, { encoding: "utf8", mode: 0o600 });
+			} catch {
+				/* Игнорируем сбои записи во временный файл после очистки ОС */
+			}
+		},
+	};
+}
+
+/**
  * Проверяет и разрешает рабочий каталог `Subagent` относительно каталога родительской сессии.
  */
 export function resolveSubagentWorkingDir(
@@ -355,15 +384,11 @@ export interface RunSingleSubagentInput {
 	readonly thinking?: SubagentThinkingLevel;
 	readonly planMode: boolean;
 	readonly signal?: AbortSignal;
+	readonly skipOutputSpill?: boolean;
 	readonly onUpdate?: (details: SubagentRunDetails) => void;
 }
 
-export interface RunSingleSubagentOutput {
-	readonly text: string;
-	readonly details: SubagentRunDetails;
-	readonly usage: SubagentUsage;
-	readonly isError: boolean;
-}
+export type RunSingleSubagentOutput = SubagentExecutionOutcome<SubagentRunDetails>;
 
 interface ProcessOutcome {
 	readonly code: number | null;
@@ -723,15 +748,24 @@ export async function runSingleSubagent(
 		const reportedExitCode = outcome.terminatedAfterSettle ? undefined : outcome.code;
 		const errorMessage = resolveSubagentErrorMessage(outcome);
 
-		const report = formatSubagentFinalReport({
+		const reportInput = {
 			status,
 			finalOutput: outcome.streamState.finalOutput,
 			maxTurns,
 			exitCode: reportedExitCode,
 			errorMessage,
 			stderr: outcome.stderr,
-			persistOutput: (full) => writePrivateTempFile("pi-ui-subagent-out-", "output.md", full).filePath,
-		});
+		} as const;
+		const report: FormattedSubagentReport = input.skipOutputSpill
+			? (() => {
+					const rawText = buildRawSubagentReport(reportInput);
+					return { text: rawText, totalOutputChars: rawText.length };
+				})()
+			: formatSubagentFinalReport({
+					...reportInput,
+					persistOutput: (full) =>
+						writePrivateTempFile("pi-ui-subagent-out-", "output.md", full).filePath,
+				});
 
 		const details = buildRunDetails(input, outcome.streamState, {
 			status,

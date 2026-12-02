@@ -7,7 +7,10 @@ import {
 
 export const MAX_PARALLEL_SUBAGENT_TASKS = 8;
 export const MAX_SUBAGENT_CONCURRENCY = 4;
+export const MAX_BACKGROUND_SUBAGENT_RUNS = 4;
 
+export type SubagentAction = "run" | "status" | "cancel" | "list";
+export type SubagentControlAction = "status" | "cancel";
 export type SubagentBatchTaskStatus = "pending" | SubagentRunStatus;
 
 export interface SubagentTaskInput {
@@ -20,11 +23,27 @@ export interface SubagentTaskInput {
 
 export interface SubagentToolInput extends Partial<SubagentTaskInput> {
 	readonly tasks?: readonly SubagentTaskInput[];
+	readonly run_in_background?: boolean;
+	readonly action?: SubagentAction;
+	readonly runId?: string;
 }
 
 export type NormalizedSubagentToolInput =
-	| { readonly ok: true; readonly mode: "single"; readonly task: SubagentTaskInput }
-	| { readonly ok: true; readonly mode: "batch"; readonly tasks: readonly SubagentTaskInput[] }
+	| {
+			readonly ok: true;
+			readonly mode: "single";
+			readonly task: SubagentTaskInput;
+			readonly runInBackground?: true;
+	  }
+	| {
+			readonly ok: true;
+			readonly mode: "batch";
+			readonly tasks: readonly SubagentTaskInput[];
+			readonly runInBackground?: true;
+	  }
+	| { readonly ok: true; readonly mode: "status"; readonly runId: string }
+	| { readonly ok: true; readonly mode: "cancel"; readonly runId: string }
+	| { readonly ok: true; readonly mode: "list" }
 	| { readonly ok: false; readonly error: string };
 
 export interface SubagentBatchItemDetails extends Omit<SubagentRunDetails, "status"> {
@@ -39,6 +58,12 @@ export interface SubagentBatchDetails {
 	readonly elapsedMs: number;
 	readonly usage: SubagentUsage;
 	readonly tasks: readonly SubagentBatchItemDetails[];
+	readonly runId?: string;
+	readonly background?: boolean;
+	readonly outputPath?: string;
+	readonly persistedOutputPath?: string;
+	readonly totalOutputChars?: number;
+	readonly controlAction?: SubagentControlAction;
 }
 
 export type SubagentDetails = SubagentRunDetails | SubagentBatchDetails;
@@ -70,44 +95,115 @@ function hasSingleModeFields(input: SubagentToolInput): boolean {
 	);
 }
 
+const SUPPORTED_ACTIONS: ReadonlySet<string> = new Set(["run", "status", "cancel", "list"]);
+
+function hasLaunchPayloadFields(input: SubagentToolInput): boolean {
+	return (
+		hasSingleModeFields(input) ||
+		input.tasks !== undefined ||
+		input.run_in_background !== undefined
+	);
+}
+
+function normalizeControlAction(
+	action: Exclude<SubagentAction, "run">,
+	input: SubagentToolInput,
+): NormalizedSubagentToolInput {
+	if (hasLaunchPayloadFields(input)) {
+		return {
+			ok: false,
+			error: `Cannot combine \`action: "${action}"\` with launch parameters (\`task\`, \`tasks\`, \`agent\`, \`model\`, \`thinking\`, \`cwd\`, \`run_in_background\`).`,
+		};
+	}
+	const runId = trimOptional(input.runId);
+	if (action === "list") {
+		if (input.runId !== undefined) {
+			return { ok: false, error: 'Parameter `runId` cannot be used with `action: "list"`.' };
+		}
+		return { ok: true, mode: "list" };
+	}
+	if (!runId) {
+		return {
+			ok: false,
+			error: `Parameter \`runId\` is required for \`action: "${action}"\`.`,
+		};
+	}
+	return { ok: true, mode: action, runId };
+}
+
+function normalizeBatchLaunch(
+	tasksRaw: readonly SubagentTaskInput[],
+	input: SubagentToolInput,
+	runInBackground: boolean,
+): NormalizedSubagentToolInput {
+	if (hasSingleModeFields(input)) {
+		return {
+			ok: false,
+			error: "Cannot combine `tasks` with single-task fields (`task`, `agent`, `model`, `thinking`, `cwd`).",
+		};
+	}
+	if (!Array.isArray(tasksRaw) || tasksRaw.length === 0) {
+		return {
+			ok: false,
+			error: `Parameter \`tasks\` must contain between 1 and ${MAX_PARALLEL_SUBAGENT_TASKS} tasks.`,
+		};
+	}
+	if (tasksRaw.length > MAX_PARALLEL_SUBAGENT_TASKS) {
+		return {
+			ok: false,
+			error: `Parameter \`tasks\` exceeds the maximum of ${MAX_PARALLEL_SUBAGENT_TASKS} parallel tasks.`,
+		};
+	}
+	const normalized: SubagentTaskInput[] = [];
+	for (let i = 0; i < tasksRaw.length; i += 1) {
+		const entry = tasksRaw[i];
+		const clean = entry ? normalizeTaskEntry(entry) : undefined;
+		if (!clean) {
+			return {
+				ok: false,
+				error: `Parameter \`tasks[${i}].task\` must be a non-empty string.`,
+			};
+		}
+		normalized.push(clean);
+	}
+	return runInBackground
+		? { ok: true, mode: "batch", tasks: normalized, runInBackground: true }
+		: { ok: true, mode: "batch", tasks: normalized };
+}
+
 /**
- * Валидирует и нормализует входные параметры инструмента `Subagent` (одиночный запуск или batch 1..8 задач).
+ * Валидирует и нормализует входные параметры инструмента `Subagent`
+ * (одиночный запуск, параллельный `tasks[]` батч, `run_in_background`, а также `status` / `cancel` / `list`).
  */
 export function normalizeSubagentToolInput(
 	input: SubagentToolInput,
 ): NormalizedSubagentToolInput {
+	const rawAction = input.action === undefined ? "run" : String(input.action).trim();
+	if (!SUPPORTED_ACTIONS.has(rawAction)) {
+		return {
+			ok: false,
+			error: `Unsupported \`action\` "${rawAction}". Supported actions: "run", "status", "cancel", "list" (blocking wait is not supported).`,
+		};
+	}
+	const action = rawAction as SubagentAction;
+	if (action !== "run") {
+		return normalizeControlAction(action, input);
+	}
+	if (input.runId !== undefined) {
+		return {
+			ok: false,
+			error: 'Parameter `runId` is only accepted with `action: "status"` or `action: "cancel"`.',
+		};
+	}
+	if (input.run_in_background !== undefined && typeof input.run_in_background !== "boolean") {
+		return {
+			ok: false,
+			error: "Parameter `run_in_background` must be a boolean.",
+		};
+	}
+	const runInBackground = input.run_in_background === true;
 	if (input.tasks !== undefined) {
-		if (hasSingleModeFields(input)) {
-			return {
-				ok: false,
-				error: "Cannot combine `tasks` with single-task fields (`task`, `agent`, `model`, `thinking`, `cwd`).",
-			};
-		}
-		if (!Array.isArray(input.tasks) || input.tasks.length === 0) {
-			return {
-				ok: false,
-				error: `Parameter \`tasks\` must contain between 1 and ${MAX_PARALLEL_SUBAGENT_TASKS} tasks.`,
-			};
-		}
-		if (input.tasks.length > MAX_PARALLEL_SUBAGENT_TASKS) {
-			return {
-				ok: false,
-				error: `Parameter \`tasks\` exceeds the maximum of ${MAX_PARALLEL_SUBAGENT_TASKS} parallel tasks.`,
-			};
-		}
-		const normalized: SubagentTaskInput[] = [];
-		for (let i = 0; i < input.tasks.length; i += 1) {
-			const entry = input.tasks[i];
-			const clean = entry ? normalizeTaskEntry(entry) : undefined;
-			if (!clean) {
-				return {
-					ok: false,
-					error: `Parameter \`tasks[${i}].task\` must be a non-empty string.`,
-				};
-			}
-			normalized.push(clean);
-		}
-		return { ok: true, mode: "batch", tasks: normalized };
+		return normalizeBatchLaunch(input.tasks, input, runInBackground);
 	}
 
 	const single = normalizeTaskEntry({
@@ -120,10 +216,12 @@ export function normalizeSubagentToolInput(
 	if (!single) {
 		return {
 			ok: false,
-			error: "Provide either a non-empty `task` or a `tasks` array (1..8 tasks).",
+			error: "Provide either a non-empty `task`, a `tasks` array (1..8 tasks), or a control `action` (`status`, `cancel`, `list`).",
 		};
 	}
-	return { ok: true, mode: "single", task: single };
+	return runInBackground
+		? { ok: true, mode: "single", task: single, runInBackground: true }
+		: { ok: true, mode: "single", task: single };
 }
 
 function hasStatusAndUsage(rec: Record<string, unknown>): boolean {

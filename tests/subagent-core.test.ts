@@ -2,9 +2,23 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import {
 	createSubagentCallComponent,
+	createSubagentNotificationComponent,
 	createSubagentResultComponent,
 	type SubagentCardState,
 } from "../src/features/subagent/card.ts";
+import {
+	cancelBackgroundRunByModel,
+	getBackgroundListResult,
+	getBackgroundStatusResult,
+	getLiveBackgroundCardDetails,
+	launchBackgroundRunInRegistry,
+	resetBackgroundRunsForSessionBoundary,
+	settleBackgroundRunNaturally,
+	stopBackgroundRunByUser,
+	SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
+	subscribeBackgroundRun,
+	updateBackgroundRunProgress,
+} from "../src/features/subagent/background.ts";
 import {
 	BUILTIN_EXPLORER_PROFILE,
 	buildSubagentCliArgs,
@@ -1468,5 +1482,429 @@ describe("Subagent pure core — parallel batch validation, aggregation, and mul
 		expect(expandedPlain).toContain("Ctrl+O or click to collapse");
 	});
 });
+
+describe("Subagent pure core — background input normalization and prompt guidance (#55)", () => {
+	it("normalizes run_in_background and non-blocking status/cancel/list actions while rejecting invalid combinations", () => {
+		expect(
+			normalizeSubagentToolInput({
+				task: "Audit module boundaries",
+				run_in_background: false,
+			}),
+		).toEqual({
+			ok: true,
+			mode: "single",
+			task: {
+				task: "Audit module boundaries",
+				agent: undefined,
+				model: undefined,
+				thinking: undefined,
+				cwd: undefined,
+			},
+		});
+
+		expect(
+			normalizeSubagentToolInput({
+				task: "  Audit module boundaries  ",
+				agent: "explorer",
+				run_in_background: true,
+			}),
+		).toEqual({
+			ok: true,
+			mode: "single",
+			runInBackground: true,
+			task: {
+				task: "Audit module boundaries",
+				agent: "explorer",
+				model: undefined,
+				thinking: undefined,
+				cwd: undefined,
+			},
+		});
+
+		expect(
+			normalizeSubagentToolInput({
+				action: "run",
+				tasks: [{ task: "Check A" }, { task: "Check B" }],
+				run_in_background: true,
+			}),
+		).toEqual({
+			ok: true,
+			mode: "batch",
+			runInBackground: true,
+			tasks: [
+				{ task: "Check A", agent: undefined, model: undefined, thinking: undefined, cwd: undefined },
+				{ task: "Check B", agent: undefined, model: undefined, thinking: undefined, cwd: undefined },
+			],
+		});
+
+		expect(normalizeSubagentToolInput({ action: "status", runId: "  bg-1  " })).toEqual({
+			ok: true,
+			mode: "status",
+			runId: "bg-1",
+		});
+		expect(normalizeSubagentToolInput({ action: "cancel", runId: "bg-2" })).toEqual({
+			ok: true,
+			mode: "cancel",
+			runId: "bg-2",
+		});
+		expect(normalizeSubagentToolInput({ action: "list" })).toEqual({
+			ok: true,
+			mode: "list",
+		});
+
+		const unsupportedWait = normalizeSubagentToolInput({
+			action: "wait" as never,
+			runId: "bg-1",
+		});
+		expect(unsupportedWait.ok).toBe(false);
+		if (!unsupportedWait.ok) {
+			expect(unsupportedWait.error.toLowerCase()).toContain("wait");
+		}
+
+		for (const invalid of [
+			{ action: "status" as const },
+			{ action: "status" as const, runId: "   " },
+			{ action: "cancel" as const },
+			{ action: "list" as const, runId: "bg-1" },
+			{ action: "status" as const, runId: "bg-1", task: "extra" },
+			{ action: "cancel" as const, runId: "bg-1", tasks: [{ task: "extra" }] },
+			{ action: "list" as const, run_in_background: true },
+			{ action: "status" as const, runId: "bg-1", agent: "explorer" },
+			{ task: "Foreground with runId", runId: "bg-1" },
+		]) {
+			const res = normalizeSubagentToolInput(invalid);
+			expect(res.ok).toBe(false);
+		}
+	});
+
+	it("documents run_in_background, status/cancel/list, outputPath, and anti-polling wakeup rules in available_subagents", () => {
+		const catalog = formatAvailableSubagentsCatalog([BUILTIN_EXPLORER_PROFILE]);
+		expect(catalog).toContain("run_in_background");
+		expect(catalog).toContain("outputPath");
+		expect(catalog).toContain("status");
+		expect(catalog).toContain("cancel");
+		expect(catalog).toContain("list");
+		expect(catalog.toLowerCase()).toContain("never poll");
+	});
+
+	it("enforces 4-run concurrency cap, flushes outputPath, handles status/list/cancel/user-stop, spills >100k wakeups, and suppresses late completions after session reset", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const wakeups: Array<{
+			readonly message: {
+				readonly customType: string;
+				readonly content: string;
+				readonly display: boolean;
+				readonly details: unknown;
+			};
+			readonly options: { readonly triggerTurn: boolean; readonly deliverAs?: "followUp" };
+		}> = [];
+		const files = new Map<string, string>();
+
+		const makeSingleDetails = (task: string): SubagentRunDetails => ({
+			roleLabel: "explorer",
+			task,
+			cwd: "/repo",
+			status: "running",
+			resolvedModel: "gemini-4-hydrogen",
+			planMode: false,
+			steps: [],
+			turns: 0,
+			maxTurns: 200,
+			toolCalls: 0,
+			elapsedMs: 0,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		});
+
+		const launch = (task: string) => {
+			let resolveCompletion!: () => void;
+			const completionPromise = new Promise<void>((res) => {
+				resolveCompletion = res;
+			});
+			const controller = new AbortController();
+			controller.signal.addEventListener("abort", () => resolveCompletion(), { once: true });
+			const res = launchBackgroundRunInRegistry({
+				initialDetails: makeSingleDetails(task),
+				controller,
+				completionPromise,
+				createSink(runId, initialContent) {
+					const outputPath = `/tmp/${runId}.md`;
+					files.set(outputPath, initialContent);
+					return {
+						outputPath,
+						write(content: string) {
+							files.set(outputPath, content);
+						},
+					};
+				},
+				sendWakeup(message, options) {
+					wakeups.push({ message, options });
+				},
+			});
+			return { res, resolveCompletion, controller };
+		};
+
+		const r1 = launch("Task 1");
+		const r2 = launch("Task 2");
+		const r3 = launch("Task 3");
+		const r4 = launch("Task 4");
+		expect(r1.res.ok && r2.res.ok && r3.res.ok && r4.res.ok).toBe(true);
+		if (!r1.res.ok || !r2.res.ok || !r3.res.ok || !r4.res.ok) return;
+
+		/* Upfront outputPath exists immediately */
+		expect(files.get(r1.res.outputPath)).toContain(r1.res.runId);
+
+		/* 5th active background launch fails fast listing all 4 active runIds */
+		const r5Blocked = launch("Task 5");
+		expect(r5Blocked.res.ok).toBe(false);
+		if (!r5Blocked.res.ok) {
+			for (const activeId of [r1.res.runId, r2.res.runId, r3.res.runId, r4.res.runId]) {
+				expect(r5Blocked.res.error).toContain(activeId);
+			}
+		}
+
+		/* Live progress updates subscribers, preserves reference identity between updates, and flushes outputPath */
+		let invalidations = 0;
+		const unsub = subscribeBackgroundRun(r1.res.runId, () => {
+			invalidations += 1;
+		});
+		const refBefore = getLiveBackgroundCardDetails(r1.res.runId);
+		expect(getLiveBackgroundCardDetails(r1.res.runId)).toBe(refBefore);
+
+		updateBackgroundRunProgress(r1.res.runId, {
+			...makeSingleDetails("Task 1"),
+			turns: 1,
+			toolCalls: 1,
+			activeTool: { id: "s1", toolName: "read", summary: "read src/index.ts", status: "running" },
+			steps: [{ id: "s1", toolName: "read", summary: "read src/index.ts", status: "running" }],
+			finalOutput: "Partial progress",
+		});
+		expect(invalidations).toBe(1);
+		expect(files.get(r1.res.outputPath)).toContain("read src/index.ts");
+		unsub();
+
+		/* Non-blocking status & list */
+		const status1 = getBackgroundStatusResult(r1.res.runId);
+		expect(status1.ok).toBe(true);
+		if (status1.ok) {
+			expect(status1.text).toContain(r1.res.runId);
+			expect(status1.text).toContain(r1.res.outputPath);
+			expect(status1.text).toContain("read src/index.ts");
+		}
+		expect(getBackgroundStatusResult("unknown-id").ok).toBe(false);
+		const listText = getBackgroundListResult().text;
+		expect(listText).toContain(r1.res.runId);
+		expect(listText).toContain(r4.res.runId);
+
+		/* Model cancel aborts without sending a wakeup message and frees a concurrency slot */
+		const cancelled2 = await cancelBackgroundRunByModel(r2.res.runId);
+		expect(cancelled2.ok).toBe(true);
+		expect(r2.controller.signal.aborted).toBe(true);
+		expect(wakeups).toHaveLength(0);
+		/* Re-cancelling an already settled runId is idempotent */
+		const cancelled2Again = await cancelBackgroundRunByModel(r2.res.runId);
+		expect(cancelled2Again.ok).toBe(true);
+		expect(wakeups).toHaveLength(0);
+
+		/* Slot freed: 5th launch now succeeds */
+		const r5 = launch("Task 5");
+		expect(r5.res.ok).toBe(true);
+
+		/* User [Stop] aborts and records context message with triggerTurn: false */
+		expect(stopBackgroundRunByUser(r3.res.runId)).toBe(true);
+		expect(r3.controller.signal.aborted).toBe(true);
+		expect(wakeups).toHaveLength(1);
+		expect(wakeups[0]?.options).toEqual({ triggerTurn: false });
+		expect(wakeups[0]?.message.customType).toBe(SUBAGENT_NOTIFICATION_CUSTOM_TYPE);
+
+		/* Natural settlement with >100,000 chars writes full output to outputPath and spills wakeup inline text to 8,000 chars */
+		const hugeBody = `START-${"Z".repeat(104_000)}-END`;
+		settleBackgroundRunNaturally(
+			r1.res.runId,
+			{
+				...makeSingleDetails("Task 1"),
+				status: "completed",
+				turns: 2,
+				toolCalls: 1,
+				elapsedMs: 1200,
+				finalOutput: hugeBody,
+				totalOutputChars: hugeBody.length,
+			},
+			hugeBody,
+		);
+		r1.resolveCompletion();
+		expect(wakeups).toHaveLength(2);
+		expect(wakeups[1]?.options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+		expect(wakeups[1]?.message.display).toBe(true);
+		expect(wakeups[1]?.message.content).toContain(r1.res.runId);
+		expect(wakeups[1]?.message.content).toContain(r1.res.outputPath);
+		expect(wakeups[1]?.message.content).toContain("<persisted-output>");
+		expect(wakeups[1]?.message.content).not.toContain("-END");
+		expect(files.get(r1.res.outputPath)).toContain("-END");
+
+		/* Session switch/shutdown aborts remaining active runs and suppresses late completion wakeups */
+		resetBackgroundRunsForSessionBoundary();
+		expect(r4.controller.signal.aborted).toBe(true);
+		settleBackgroundRunNaturally(
+			r4.res.runId,
+			{ ...makeSingleDetails("Task 4"), status: "completed", finalOutput: "Late!" },
+			"Late!",
+		);
+		expect(wakeups).toHaveLength(2);
+	});
+
+	it("renders live background launch cards with [Stop], omits [Stop] on status snapshots, renders completion cards, and preserves ADR-0008 line caching", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const { dark } = await loadPackageThemes();
+
+		const initialSingle: SubagentRunDetails = {
+			roleLabel: "explorer",
+			task: "Scan src/features/subagent",
+			cwd: "/repo",
+			status: "running",
+			resolvedModel: "gemini-4-hydrogen",
+			planMode: false,
+			steps: [],
+			turns: 0,
+			maxTurns: 200,
+			toolCalls: 0,
+			elapsedMs: 0,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+
+		const launched = launchBackgroundRunInRegistry({
+			initialDetails: initialSingle,
+			controller: new AbortController(),
+			completionPromise: Promise.resolve(),
+			createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			sendWakeup() {},
+		});
+		expect(launched.ok).toBe(true);
+		if (!launched.ok) return;
+
+		let invalidateCount = 0;
+		const cardState: SubagentCardState = {};
+		const callComp = createSubagentCallComponent(
+			{ task: initialSingle.task, agent: "explorer", run_in_background: true },
+			dark,
+			cardState,
+		);
+		const resComp = createSubagentResultComponent(
+			launched.details,
+			{ expanded: false, isPartial: false },
+			dark,
+			cardState,
+			{
+				invalidate() {
+					invalidateCount += 1;
+					callComp.invalidate();
+					resComp.invalidate();
+				},
+			},
+		);
+
+		const runningLinesA = resComp.render(100);
+		const runningLinesB = resComp.render(100);
+		expect(runningLinesA).toBe(runningLinesB);
+		const runningPlain = [...callComp.render(100), ...runningLinesA]
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(runningPlain).toContain("[Background]");
+		expect(runningPlain).toContain("[Stop]");
+
+		/* Point-in-time status inspection card does not render [Stop] */
+		const statusSnapshot = getBackgroundStatusResult(launched.runId);
+		expect(statusSnapshot.ok).toBe(true);
+		if (statusSnapshot.ok) {
+			const statusComp = createSubagentResultComponent(
+				statusSnapshot.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				{},
+			);
+			const statusPlain = statusComp
+				.render(100)
+				.map((l) => stripTerminalSequences(l))
+				.join("\n");
+			expect(statusPlain).not.toContain("[Stop]");
+		}
+
+		/* Live progress fires invalidate() and updates rendered steps in place */
+		updateBackgroundRunProgress(launched.runId, {
+			...initialSingle,
+			turns: 1,
+			toolCalls: 1,
+			activeTool: { id: "t1", toolName: "grep", summary: "grep registerTool", status: "running" },
+			steps: [{ id: "t1", toolName: "grep", summary: "grep registerTool", status: "running" }],
+		});
+		expect(invalidateCount).toBe(1);
+		const updatedPlain = resComp
+			.render(100)
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(updatedPlain).toContain("grep registerTool");
+		expect(updatedPlain).toContain("[Stop]");
+
+		/* Settlement removes [Stop], renders settled summary, and preserves ADR-0008 referential caching */
+		settleBackgroundRunNaturally(
+			launched.runId,
+			{
+				...initialSingle,
+				status: "completed",
+				turns: 2,
+				toolCalls: 1,
+				elapsedMs: 850,
+				steps: [{ id: "t1", toolName: "grep", summary: "grep registerTool", status: "done" }],
+				finalOutput: "Found registerTool in src/features/subagent/index.ts.",
+				totalOutputChars: 53,
+			},
+			"Found registerTool in src/features/subagent/index.ts.",
+		);
+		expect(invalidateCount).toBe(2);
+		const settledLinesA = resComp.render(100);
+		const settledLinesB = resComp.render(100);
+		expect(settledLinesA).toBe(settledLinesB);
+		const settledPlain = settledLinesA.map((l) => stripTerminalSequences(l)).join("\n");
+		expect(settledPlain).not.toContain("[Stop]");
+		expect(settledPlain).toContain("Found registerTool in src/features/subagent/index.ts.");
+		expect(settledPlain).toContain("Ctrl+O or click to expand");
+
+		/* Completion notification custom message renderer preserves ADR-0008 caching and expands cleanly */
+		const settledDetails = getLiveBackgroundCardDetails(launched.runId)!;
+		const collapsedNotif = createSubagentNotificationComponent(
+			{ content: "wakeup", details: settledDetails },
+			{ expanded: false },
+			dark,
+		);
+		const notifA = collapsedNotif.render(100);
+		const notifB = collapsedNotif.render(100);
+		expect(notifA).toBe(notifB);
+		const notifCollapsedPlain = notifA.map((l) => stripTerminalSequences(l)).join("\n");
+		expect(notifCollapsedPlain).toContain("[Background]");
+		expect(notifCollapsedPlain).toContain("Found registerTool");
+		expect(notifCollapsedPlain).toContain("Ctrl+O or click to expand");
+
+		const expandedNotif = createSubagentNotificationComponent(
+			{ content: "wakeup", details: settledDetails },
+			{ expanded: true },
+			dark,
+		);
+		const notifExpandedPlain = expandedNotif
+			.render(100)
+			.map((l) => stripTerminalSequences(l))
+			.join("\n");
+		expect(notifExpandedPlain).toContain("Scan src/features/subagent");
+		expect(notifExpandedPlain).toContain("grep registerTool");
+		expect(notifExpandedPlain).toContain("Ctrl+O or click to collapse");
+
+		resetBackgroundRunsForSessionBoundary();
+	});
+});
+
 
 

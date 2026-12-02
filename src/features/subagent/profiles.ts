@@ -550,6 +550,12 @@ export function formatAvailableSubagentsSectionBody(
 	lines.push(
 		'Override `model` and `thinking` per call when needed (e.g., `model: "hydrogen"`, `model: "neon:high"`, or `thinking: "low"`).',
 	);
+	lines.push(
+		'Pass `run_in_background: true` (single `task` or `tasks[]` batch, max 4 concurrent background runs) to detach long-running work and return `{ runId, status: "running", outputPath }` immediately.',
+	);
+	lines.push(
+		'Never poll `action: "status"` or sleep in a loop waiting for a background Subagent—completion automatically wakes the session with the condensed report and `outputPath` (use `action: "status" | "cancel" | "list"` with `runId` only for on-demand inspection or cancellation).',
+	);
 
 	return lines.join("\n");
 }

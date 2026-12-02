@@ -9,7 +9,9 @@ import {
 	type SubagentRunStatus,
 } from "./core.ts";
 import {
+	appendFooterBody,
 	appendRunTelemetrySegments,
+	formatBackgroundBadge,
 	formatModelBadge,
 	formatStatusGlyph,
 	formatStatusLabel,
@@ -21,6 +23,8 @@ import {
 	type CardPalette,
 	type SubagentCallArgsLike,
 	type SubagentCardState,
+	type SubagentFooterRenderOptions,
+	type SubagentRenderedBody,
 } from "./card-shared.ts";
 
 function formatBatchTaskGlyph(status: SubagentBatchTaskStatus, pal: CardPalette): string {
@@ -72,10 +76,14 @@ export function buildBatchHeaderLines(
 	const title = pal.theme.bold(
 		themeFgRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${formatBatchTitle(taskCount)}`),
 	);
+	const bgBadge = formatBackgroundBadge(
+		Boolean(details?.background || args.run_in_background === true),
+		pal,
+	);
 	const planBadge = details?.planMode
 		? ` ${pal.theme.fg("warning", `[${t("subagent.badge.plan")}]`)}`
 		: "";
-	return [truncateToWidth(`${glyph} ${title}${planBadge}`, safeWidth, "…")];
+	return [truncateToWidth(`${glyph} ${title}${bgBadge}${planBadge}`, safeWidth, "…")];
 }
 
 function formatCollapsedTaskSummary(item: SubagentBatchItemDetails, pal: CardPalette): string {
@@ -113,12 +121,7 @@ function buildCollapsedTaskRow(
 	return truncateToWidth(`${glyph} ${indexLabel} ${role}${badge} — ${summary}`, avail, "…");
 }
 
-function buildBatchFooter(
-	details: SubagentBatchDetails,
-	expanded: boolean,
-	avail: number,
-	pal: CardPalette,
-): string {
+function buildBatchFooterParts(details: SubagentBatchDetails, expanded: boolean): string[] {
 	let done = 0;
 	let running = 0;
 	let pending = 0;
@@ -143,7 +146,7 @@ function buildBatchFooter(
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
 	}
-	return themeFgRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
+	return parts;
 }
 
 function buildExpandedTaskMeta(
@@ -198,21 +201,19 @@ function pushExpandedTaskSection(
 export function buildBatchBodyLines(
 	details: SubagentBatchDetails,
 	expanded: boolean,
-	rail: string,
-	avail: number,
-	pal: CardPalette,
-): string[] {
+	opts: SubagentFooterRenderOptions,
+): SubagentRenderedBody {
 	const out: string[] = [];
 	if (expanded) {
 		for (const item of details.tasks) {
-			pushExpandedTaskSection(out, item, rail, avail, pal);
+			pushExpandedTaskSection(out, item, opts.rail, opts.avail, opts.pal);
 		}
 	} else {
 		for (const item of details.tasks) {
-			out.push(`${rail}${buildCollapsedTaskRow(item, avail, pal)}`);
-			pushPersistedOutputNotice(out, item, rail, avail, pal);
+			out.push(`${opts.rail}${buildCollapsedTaskRow(item, opts.avail, opts.pal)}`);
+			pushPersistedOutputNotice(out, item, opts.rail, opts.avail, opts.pal);
 		}
 	}
-	out.push(`${rail}${buildBatchFooter(details, expanded, avail, pal)}`);
-	return out;
+	pushPersistedOutputNotice(out, details, opts.rail, opts.avail, opts.pal);
+	return appendFooterBody(out, buildBatchFooterParts(details, expanded), opts);
 }

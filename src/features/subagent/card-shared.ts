@@ -1,5 +1,10 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import {
+	stripTerminalSequences,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
 import {
 	formatCompactDuration,
 	formatCompactTokens,
@@ -22,6 +27,53 @@ export interface SubagentCardState {
 	expanded?: boolean;
 	isPartial?: boolean;
 	isError?: boolean;
+	subscribedRunId?: string;
+	unsubscribe?: () => void;
+	onInvalidate?: () => void;
+}
+
+export interface SubagentStopHit {
+	readonly y: number;
+	readonly xStart: number;
+	readonly xEnd: number;
+	readonly runId: string;
+}
+
+export interface SubagentFooterRenderOptions {
+	readonly rail: string;
+	readonly avail: number;
+	readonly pal: CardPalette;
+	readonly stopRunId?: string;
+}
+
+export function appendFooterBody(
+	out: string[],
+	parts: readonly string[],
+	opts: SubagentFooterRenderOptions,
+): SubagentRenderedBody {
+	const footer = formatFooterWithOptionalStop(
+		parts,
+		opts.rail,
+		opts.avail,
+		opts.pal,
+		opts.stopRunId,
+	);
+	out.push(footer.line);
+	const stopHit =
+		footer.stopRange && opts.stopRunId
+			? {
+					y: out.length - 1,
+					xStart: footer.stopRange.xStart,
+					xEnd: footer.stopRange.xEnd,
+					runId: opts.stopRunId,
+				}
+			: undefined;
+	return { lines: out, stopHit };
+}
+
+export interface SubagentRenderedBody {
+	readonly lines: readonly string[];
+	readonly stopHit?: SubagentStopHit;
 }
 
 export interface SubagentCallArgsLike {
@@ -29,6 +81,9 @@ export interface SubagentCallArgsLike {
 	readonly agent?: string;
 	readonly model?: string;
 	readonly thinking?: string;
+	readonly run_in_background?: boolean;
+	readonly action?: string;
+	readonly runId?: string;
 	readonly tasks?: readonly {
 		readonly task?: string;
 		readonly agent?: string;
@@ -130,6 +185,46 @@ export function formatModelBadge(
 	return ` ${themeFgRgb(pal.theme, pal.badgeRgb, `[${inner}]`)}`;
 }
 
+export function formatBackgroundBadge(isBackground: boolean, pal: CardPalette): string {
+	if (!isBackground) return "";
+	return ` ${themeFgRgb(pal.theme, pal.badgeRgb, `[${t("subagent.badge.background")}]`)}`;
+}
+
+function formatFooterWithOptionalStop(
+	parts: readonly string[],
+	rail: string,
+	avail: number,
+	pal: CardPalette,
+	stopRunId?: string,
+): { readonly line: string; readonly stopRange?: { readonly xStart: number; readonly xEnd: number } } {
+	const safeAvail = Math.max(1, avail);
+	if (!stopRunId) {
+		return {
+			line: `${rail}${themeFgRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), safeAvail, "…"))}`,
+		};
+	}
+
+	const railCols = visibleWidth(rail);
+	const stopLabel = `[${t("subagent.action.stop")}]`;
+	const stopCols = visibleWidth(stopLabel);
+	const sep = " · ";
+	if (safeAvail <= stopCols + sep.length) {
+		const clipped = truncateToWidth(stopLabel, safeAvail, "…");
+		return {
+			line: `${rail}${pal.theme.fg("warning", clipped)}`,
+			stopRange: { xStart: railCols, xEnd: railCols + visibleWidth(clipped) },
+		};
+	}
+
+	const metaAvail = Math.max(1, safeAvail - sep.length - stopCols);
+	const metaClipped = truncateToWidth(parts.join(" · "), metaAvail, "…");
+	const xStart = railCols + visibleWidth(metaClipped) + sep.length;
+	return {
+		line: `${rail}${themeFgRgb(pal.theme, pal.dimRgb, `${metaClipped}${sep}`)}${pal.theme.fg("warning", stopLabel)}`,
+		stopRange: { xStart, xEnd: xStart + stopCols },
+	};
+}
+
 export function formatStepLine(step: SubagentToolStep, pal: CardPalette, avail: number): string {
 	const glyph =
 		step.status === "running"
@@ -192,7 +287,7 @@ export function pushErrorSectionLines(
 
 export function pushPersistedOutputNotice(
 	out: string[],
-	details: Pick<SubagentRunDetails, "persistedOutputPath" | "totalOutputChars">,
+	details: { readonly persistedOutputPath?: string; readonly totalOutputChars?: number },
 	rail: string,
 	avail: number,
 	pal: CardPalette,
@@ -200,7 +295,7 @@ export function pushPersistedOutputNotice(
 	if (!details.persistedOutputPath) return;
 	const notice = t("subagent.persistedHint", {
 		path: details.persistedOutputPath,
-		chars: details.totalOutputChars.toLocaleString("en-US"),
+		chars: (details.totalOutputChars ?? 0).toLocaleString("en-US"),
 	});
 	out.push(`${rail}${pal.theme.fg("warning", truncateToWidth(notice, Math.max(1, avail), "…"))}`);
 }
