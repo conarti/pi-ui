@@ -1,15 +1,29 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
+import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
 	buildSubagentCliArgs,
 	createInitialStreamState,
 	DEFAULT_MAX_TURNS,
 	formatSubagentFinalReport,
+	mergeSubagentProfiles,
 	readSubagentDepth,
 	reduceSubagentJsonEvent,
 	SUBAGENT_DEPTH_ENV,
+	type DiscoveredProfileSource,
+	type RawSubagentProfileDocument,
 	type SubagentProfile,
 	type SubagentRunDetails,
 	type SubagentRunStatus,
@@ -31,12 +45,167 @@ export interface SubagentProcessLauncher {
 	readonly pipeCloseGraceMs?: number;
 }
 
+export interface SubagentDiscoveryRootsOverride {
+	readonly userClaudeAgentsDir?: string | null;
+	readonly userPiAgentsDir?: string | null;
+}
+
 const DEFAULT_KILL_ESCALATION_MS = 2_000;
 const DEFAULT_SETTLE_EXIT_GRACE_MS = 1_500;
 const DEFAULT_PIPE_CLOSE_GRACE_MS = 250;
 const SUBAGENT_DEBUG_ENV = "PI_UI_DEBUG_SUBAGENT";
 const PROCESS_LAUNCHER_KEY = Symbol.for("conarti.pi-ui.subagent-process-launcher.v1");
+const DISCOVERY_ROOTS_KEY = Symbol.for("conarti.pi-ui.subagent-discovery-roots.v1");
 const DETACHED_CHILDREN = new WeakSet<ChildProcess>();
+
+/**
+ * Переопределяет пользовательские корни поиска `Agent Profile` (`~/.claude/agents`, `~/.pi/agent/agents`)
+ * для изоляции интеграционных тестов.
+ */
+export function setSubagentDiscoveryRoots(roots: SubagentDiscoveryRootsOverride | undefined): void {
+	(globalThis as Record<symbol, SubagentDiscoveryRootsOverride | undefined>)[DISCOVERY_ROOTS_KEY] =
+		roots;
+}
+
+function resolveUserDiscoveryRoots(): {
+	readonly userClaudeAgentsDir: string | null;
+	readonly userPiAgentsDir: string | null;
+} {
+	const override = (globalThis as Record<symbol, SubagentDiscoveryRootsOverride | undefined>)[
+		DISCOVERY_ROOTS_KEY
+	];
+	const claudeEnv = process.env.CLAUDE_CONFIG_DIR?.trim();
+	const defaultClaude = claudeEnv
+		? join(resolve(claudeEnv), "agents")
+		: join(homedir(), ".claude", "agents");
+	const defaultPi = join(getAgentDir(), "agents");
+
+	return {
+		userClaudeAgentsDir:
+			override && override.userClaudeAgentsDir !== undefined
+				? override.userClaudeAgentsDir
+				: defaultClaude,
+		userPiAgentsDir:
+			override && override.userPiAgentsDir !== undefined ? override.userPiAgentsDir : defaultPi,
+	};
+}
+
+function safeRealpath(targetPath: string): string | undefined {
+	try {
+		return realpathSync(targetPath);
+	} catch {
+		return undefined;
+	}
+}
+
+function isExistingDirectory(dirPath: string): boolean {
+	try {
+		return statSync(dirPath).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+function isReadableMarkdownFile(fullPath: string, isFile: boolean, isSymlink: boolean): boolean {
+	if (isFile) return true;
+	if (!isSymlink) return false;
+	try {
+		return statSync(fullPath).isFile();
+	} catch {
+		return false;
+	}
+}
+
+function scanAgentMarkdownDir(
+	dirPath: string | null | undefined,
+	source: DiscoveredProfileSource,
+): RawSubagentProfileDocument[] {
+	if (!dirPath || !isExistingDirectory(dirPath)) return [];
+	let entries;
+	try {
+		entries = readdirSync(dirPath, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+
+	const sorted = entries
+		.filter((entry) => entry.name.toLowerCase().endsWith(".md"))
+		.sort((a, b) => a.name.localeCompare(b.name, "en"));
+
+	const docs: RawSubagentProfileDocument[] = [];
+	for (const entry of sorted) {
+		const fullPath = join(dirPath, entry.name);
+		if (!isReadableMarkdownFile(fullPath, entry.isFile(), entry.isSymbolicLink())) continue;
+		try {
+			docs.push({ filePath: fullPath, content: readFileSync(fullPath, "utf8"), source });
+		} catch {
+			/* Игнорируем нечитаемые файлы профилей без прерывания обнаружения */
+		}
+	}
+	return docs;
+}
+
+function findNearestProjectAgentDirs(
+	cwd: string,
+	userRootRealPaths: ReadonlySet<string>,
+): { readonly projectClaudeDir?: string; readonly projectPiDir?: string } {
+	const startDir = resolve(cwd);
+	const homeDir = resolve(homedir());
+	const stopBeforeHome = startDir !== homeDir;
+
+	let projectClaudeDir: string | undefined;
+	let projectPiDir: string | undefined;
+	let current = startDir;
+
+	for (;;) {
+		if (stopBeforeHome && current === homeDir) break;
+
+		if (!projectClaudeDir) {
+			const candidate = join(current, ".claude", "agents");
+			const real = isExistingDirectory(candidate) ? safeRealpath(candidate) : undefined;
+			if (real && !userRootRealPaths.has(real)) projectClaudeDir = candidate;
+		}
+		if (!projectPiDir) {
+			const candidate = join(current, CONFIG_DIR_NAME, "agents");
+			const real = isExistingDirectory(candidate) ? safeRealpath(candidate) : undefined;
+			if (real && !userRootRealPaths.has(real)) projectPiDir = candidate;
+		}
+		if (projectClaudeDir && projectPiDir) break;
+
+		const parent = dirname(current);
+		if (parent === current) break;
+		current = parent;
+	}
+
+	return { projectClaudeDir, projectPiDir };
+}
+
+/**
+ * Обнаруживает доступные `Agent Profile` на диске (`user-claude`, `user-pi`, а при доверии проекту —
+ * ближайшие предковые `.claude/agents` и `${CONFIG_DIR_NAME}/agents`) и объединяет их по приоритету.
+ */
+export function discoverSubagentProfiles(cwd: string, projectTrusted: boolean): SubagentProfile[] {
+	const { userClaudeAgentsDir, userPiAgentsDir } = resolveUserDiscoveryRoots();
+	const docs: RawSubagentProfileDocument[] = [
+		...scanAgentMarkdownDir(userClaudeAgentsDir, "user-claude"),
+		...scanAgentMarkdownDir(userPiAgentsDir, "user-pi"),
+	];
+
+	if (projectTrusted) {
+		const userRealPaths = new Set<string>();
+		for (const dir of [userClaudeAgentsDir, userPiAgentsDir]) {
+			const real = dir ? safeRealpath(dir) : undefined;
+			if (real) userRealPaths.add(real);
+		}
+		const { projectClaudeDir, projectPiDir } = findNearestProjectAgentDirs(cwd, userRealPaths);
+		docs.push(
+			...scanAgentMarkdownDir(projectClaudeDir, "project-claude"),
+			...scanAgentMarkdownDir(projectPiDir, "project-pi"),
+		);
+	}
+
+	return mergeSubagentProfiles(docs, { projectTrusted });
+}
 
 function createSubagentTracer(requestEnv: NodeJS.ProcessEnv): (event: string, detail?: string) => void {
 	const enabled =

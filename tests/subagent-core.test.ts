@@ -11,19 +11,25 @@ import {
 	createEmptySubagentUsage,
 	createInitialStreamState,
 	DEFAULT_MAX_TURNS,
+	formatAvailableSubagentsCatalog,
 	formatSubagentFinalReport,
 	isSubagentChildProcess,
 	MAX_INLINE_OUTPUT_CHARS,
+	mergeSubagentProfiles,
 	normalizeThinkingLevel,
+	parseSubagentProfileMarkdown,
 	readSubagentDepth,
 	reduceSubagentJsonEvent,
 	resolveBuiltinSubagentProfile,
 	resolveSubagentModelAndThinking,
+	resolveSubagentProfile,
 	selectCapabilityExtensionSpecs,
 	SPILL_PREVIEW_CHARS,
 	SUBAGENT_DEPTH_ENV,
 	type ExtensionCapabilityDescriptor,
+	type RawSubagentProfileDocument,
 	type SubagentModelCandidate,
+	type SubagentProfile,
 	type SubagentRunDetails,
 } from "../src/features/subagent/core.ts";
 import { loadPackageThemes } from "./harness/index.ts";
@@ -743,6 +749,367 @@ describe("Subagent pure core — agent_settled stream lifecycle", () => {
 		});
 		expect(abortedSettled.state.settled).toBe(true);
 		expect(abortedSettled.state.settledAborted).toBe(true);
+	});
+});
+
+describe("Subagent pure core — Markdown Agent Profile parsing and normalization", () => {
+	it("parses Claude Code, community CLI, and Pi markdown dialects with full field and tool normalization", () => {
+		const claudeProfile = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.claude/agents/security-reviewer.md",
+			source: "user-claude",
+			content: [
+				"---",
+				"name: security-reviewer",
+				"description: Audits diffs for security regressions",
+				'tools: "Read(src/**), Grep, Glob, Bash(git diff *), Write, Edit"',
+				'disallowedTools: "Write, Edit, mcp__*"',
+				"model: sonnet",
+				"effort: high",
+				"maxTurns: 40",
+				"permissionMode: plan",
+				"omitClaudeMd: true",
+				"mcpServers: []",
+				"color: blue",
+				"unknownCommunityFlag: yes",
+				"---",
+				"",
+				"You audit changes for security issues.",
+				"Focus on injection and auth bypasses.",
+			].join("\n"),
+		});
+
+		expect(claudeProfile).toEqual<SubagentProfile>({
+			name: "security-reviewer",
+			description: "Audits diffs for security regressions",
+			tools: ["read", "grep", "find", "ls", "bash"],
+			excludeTools: ["write", "edit", "mcp__*"],
+			model: "sonnet",
+			thinking: "high",
+			maxTurns: 40,
+			permissionMode: "plan",
+			omitContextFiles: true,
+			disableMcp: true,
+			systemPrompt: "You audit changes for security issues.\nFocus on injection and auth bypasses.",
+			source: "user-claude",
+			filePath: "/home/dev/.claude/agents/security-reviewer.md",
+		});
+
+		const cliArgs = buildSubagentCliArgs({
+			task: "Audit auth middleware",
+			profile: claudeProfile,
+			capabilityExtensions: ["builtin:codemode"],
+			modelSpec: "anthropic/claude-sonnet-4-5",
+			thinking: claudeProfile?.thinking,
+			planMode: false,
+			appendSystemPromptPath: "/tmp/security-reviewer.md",
+		});
+
+		expect(cliArgs).toContain("--tools");
+		expect(cliArgs[cliArgs.indexOf("--tools") + 1]).toBe("read,grep,find,ls,bash");
+		expect(cliArgs[cliArgs.indexOf("--exclude-tools") + 1]).toBe(
+			"subagent,ask_user_question,write,edit,mcp__*",
+		);
+		expect(cliArgs).toContain("--plan");
+		expect(cliArgs).toContain("--no-context-files");
+		expect(cliArgs).toContain("--no-mcp");
+		expect(cliArgs[cliArgs.indexOf("--append-system-prompt") + 1]).toBe(
+			"/tmp/security-reviewer.md",
+		);
+	});
+
+	it("maps case-insensitive vendor tool aliases, wildcard tools, numeric effort, and alternate frontmatter keys", () => {
+		const vendorAliases = parseSubagentProfileMarkdown({
+			filePath: "/repo/.pi/agents/polyglot-helper.md",
+			source: "project-pi",
+			content: [
+				"---",
+				"when_to_use: Refactoring with full cross-harness tool spellings",
+				"allowedTools:",
+				"  - read_file",
+				"  - write_file",
+				"  - MultiEdit",
+				"  - FileEdit",
+				"  - run_terminal_cmd",
+				"  - run_terminal_command",
+				"  - LS",
+				"  - list_dir",
+				"  - WebSearch",
+				"  - custom_tool(scope)",
+				"disallowed-tools:",
+				"  - Bash(rm *)",
+				"  - mcp__prod__*",
+				"model: inherit",
+				"reasoning_effort: 3",
+				"max_turns: 25",
+				"permission_mode: plan",
+				"agents_md: false",
+				"mcp: false",
+				"---",
+				"Inspect carefully.",
+			].join("\n"),
+		});
+
+		expect(vendorAliases).toMatchObject({
+			name: "polyglot-helper",
+			description: "Refactoring with full cross-harness tool spellings",
+			tools: ["read", "write", "edit", "ls", "web_search", "custom_tool"],
+			excludeTools: ["bash", "mcp__prod__*"],
+			thinking: "medium",
+			maxTurns: 25,
+			permissionMode: "plan",
+			omitContextFiles: true,
+			disableMcp: true,
+			systemPrompt: "Inspect carefully.",
+			source: "project-pi",
+		});
+		expect(vendorAliases?.model).toBeUndefined();
+
+		const wildcardTools = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.pi/agent/agents/generalist.md",
+			source: "user-pi",
+			content: [
+				"---",
+				"whenToUse: General helper with wildcard tools",
+				'allowed-tools: "*"',
+				"thinking: 0",
+				"mcpServers: false",
+				"---",
+				"Do great work.",
+			].join("\n"),
+		});
+
+		expect(wildcardTools).toMatchObject({
+			name: "generalist",
+			description: "General helper with wildcard tools",
+			thinking: "off",
+			disableMcp: true,
+		});
+		expect(wildcardTools?.tools).toBeUndefined();
+
+		const kebabDesc = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.pi/agent/agents/triager.md",
+			source: "user-pi",
+			content: [
+				"---",
+				"when-to-use: Triage incoming issues",
+				"effort: 4",
+				"mcpServers:",
+				"  - github",
+				"---",
+				"Triage quickly.",
+			].join("\n"),
+		});
+
+		expect(kebabDesc).toMatchObject({
+			name: "triager",
+			description: "Triage incoming issues",
+			thinking: "high",
+		});
+		expect(kebabDesc?.disableMcp).toBeUndefined();
+
+		const readmeWithoutName = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.claude/agents/README.md",
+			source: "user-claude",
+			content: ["---", "description: Directory guide", "---", "Not an agent."].join("\n"),
+		});
+		expect(readmeWithoutName).toBeUndefined();
+
+		const readmeWithExplicitName = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.claude/agents/README.md",
+			source: "user-claude",
+			content: ["---", "name: doc-agent", "description: Explicit name wins", "---", "Body."].join(
+				"\n",
+			),
+		});
+		expect(readmeWithExplicitName?.name).toBe("doc-agent");
+	});
+
+	it("returns undefined without throwing on malformed YAML, unclosed fences, or missing frontmatter", () => {
+		const malformedYaml = parseSubagentProfileMarkdown({
+			filePath: "/agents/broken.md",
+			source: "user-pi",
+			content: ["---", "name: broken", "tools: [Read, Write", "---", "Body"].join("\n"),
+		});
+		expect(malformedYaml).toBeUndefined();
+
+		const unclosedFence = parseSubagentProfileMarkdown({
+			filePath: "/agents/unclosed.md",
+			source: "user-pi",
+			content: ["---", "name: unclosed", "description: missing end fence", "Body text"].join("\n"),
+		});
+		expect(unclosedFence).toBeUndefined();
+
+		const noFrontmatter = parseSubagentProfileMarkdown({
+			filePath: "/agents/plain.md",
+			source: "user-pi",
+			content: "# Plain markdown\n\nNo frontmatter block here.",
+		});
+		expect(noFrontmatter).toBeUndefined();
+
+		const nonObjectFrontmatter = parseSubagentProfileMarkdown({
+			filePath: "/agents/list.md",
+			source: "user-pi",
+			content: ["---", "- item1", "- item2", "---", "Body"].join("\n"),
+		});
+		expect(nonObjectFrontmatter).toBeUndefined();
+	});
+});
+
+describe("Subagent pure core — profile precedence, trust gating, resolution, and catalog", () => {
+	const makeDoc = (
+		source: RawSubagentProfileDocument["source"],
+		name: string,
+		description: string,
+		extraFrontmatter = "",
+	): RawSubagentProfileDocument => ({
+		filePath: `/virtual/${source}/${name}.md`,
+		source,
+		content: [
+			"---",
+			`name: ${name}`,
+			`description: ${description}`,
+			...(extraFrontmatter ? [extraFrontmatter] : []),
+			"---",
+			`Prompt for ${name} from ${source}`,
+		].join("\n"),
+	});
+
+	it("merges profiles with precedence builtin < user-claude < user-pi < project-claude < project-pi and enforces projectTrusted", () => {
+		const docs: readonly RawSubagentProfileDocument[] = [
+			makeDoc("project-pi", "Reviewer", "Project Pi reviewer", "model: opus"),
+			makeDoc("user-claude", "reviewer", "User Claude reviewer", "model: haiku"),
+			makeDoc("project-claude", "REVIEWER", "Project Claude reviewer", "model: sonnet"),
+			makeDoc("user-pi", "reviewer", "User Pi reviewer", "model: neon"),
+			makeDoc("user-claude", "Explorer", "User Claude custom explorer", "tools: Read, Grep"),
+			makeDoc("project-claude", "only-project-claude", "Claude project agent"),
+			makeDoc("project-pi", "only-project-pi", "Pi project agent"),
+			{
+				filePath: "/virtual/user-pi/malformed.md",
+				source: "user-pi",
+				content: "---\nname: [broken\n---\nignored",
+			},
+		];
+
+		const trusted = mergeSubagentProfiles(docs, { projectTrusted: true });
+		expect(resolveSubagentProfile("reviewer", trusted)).toMatchObject({
+			ok: true,
+			roleLabel: "Reviewer",
+			profile: {
+				description: "Project Pi reviewer",
+				source: "project-pi",
+				model: "opus",
+			},
+		});
+		expect(resolveSubagentProfile("only-project-claude", trusted).ok).toBe(true);
+		expect(resolveSubagentProfile("only-project-pi", trusted).ok).toBe(true);
+
+		const overriddenExplorer = resolveSubagentProfile("explore", trusted);
+		expect(overriddenExplorer).toMatchObject({
+			ok: true,
+			roleLabel: "Explorer",
+			profile: {
+				description: "User Claude custom explorer",
+				source: "user-claude",
+				tools: ["read", "grep"],
+			},
+		});
+
+		const untrustedDefault = mergeSubagentProfiles(docs);
+		const untrustedExplicit = mergeSubagentProfiles(docs, { projectTrusted: false });
+		expect(untrustedDefault).toEqual(untrustedExplicit);
+
+		expect(resolveSubagentProfile("reviewer", untrustedExplicit)).toMatchObject({
+			ok: true,
+			roleLabel: "reviewer",
+			profile: {
+				description: "User Pi reviewer",
+				source: "user-pi",
+				model: "neon",
+			},
+		});
+		expect(resolveSubagentProfile("only-project-claude", untrustedExplicit).ok).toBe(false);
+		expect(resolveSubagentProfile("only-project-pi", untrustedExplicit).ok).toBe(false);
+		expect(resolveSubagentProfile("explorer", untrustedExplicit)).toMatchObject({
+			ok: true,
+			profile: { source: "user-claude" },
+		});
+	});
+
+	it("prefers an explicit explore profile over the explorer alias fallback", () => {
+		const profiles = mergeSubagentProfiles(
+			[makeDoc("user-pi", "explore", "Dedicated explore profile", "tools: Read")],
+			{ projectTrusted: false },
+		);
+
+		expect(resolveSubagentProfile("explore", profiles)).toMatchObject({
+			ok: true,
+			roleLabel: "explore",
+			profile: {
+				name: "explore",
+				description: "Dedicated explore profile",
+				source: "user-pi",
+			},
+		});
+		expect(resolveSubagentProfile("explorer", profiles)).toMatchObject({
+			ok: true,
+			roleLabel: "explorer",
+			profile: BUILTIN_EXPLORER_PROFILE,
+		});
+		expect(resolveSubagentProfile(undefined, profiles)).toEqual({
+			ok: true,
+			roleLabel: "general-purpose",
+		});
+
+		const missing = resolveSubagentProfile("unknown-agent", profiles);
+		expect(missing.ok).toBe(false);
+		if (!missing.ok) {
+			expect(missing.error).toContain("unknown-agent");
+			expect(missing.error).toContain("explorer");
+			expect(missing.error).toContain("explore");
+		}
+	});
+
+	it("formats a concise <available_subagents> catalog with posture, plan badge, and override guidance", () => {
+		const profiles = mergeSubagentProfiles(
+			[
+				makeDoc(
+					"user-pi",
+					"architect",
+					"Reviews architecture and writes implementation plans.",
+					[
+						"model: opus",
+						"thinking: high",
+						"permissionMode: plan",
+						"disallowedTools: Write, mcp__*",
+					].join("\n"),
+				),
+				makeDoc(
+					"user-claude",
+					"lint-fixer",
+					"Fixes lint warnings quickly.",
+					["tools: Read, Edit, Bash", "thinking: low"].join("\n"),
+				),
+			],
+			{ projectTrusted: false },
+		);
+
+		const catalog = formatAvailableSubagentsCatalog(profiles);
+		expect(catalog).toContain("<available_subagents>");
+		expect(catalog).toContain("</available_subagents>");
+		expect(catalog).toContain("explorer");
+		expect(catalog).toContain("model: inherit");
+		expect(catalog).toContain("read, grep, find, ls");
+		expect(catalog).toContain("architect");
+		expect(catalog).toContain("plan");
+		expect(catalog).toContain("model: opus");
+		expect(catalog).toContain("thinking: high");
+		expect(catalog).toContain("write, mcp__*");
+		expect(catalog).toContain("Reviews architecture and writes implementation plans.");
+		expect(catalog).toContain("lint-fixer");
+		expect(catalog).toContain("thinking: low");
+		expect(catalog).toContain("general-purpose");
+		expect(catalog).toContain("model");
+		expect(catalog).toContain("thinking");
 	});
 });
 

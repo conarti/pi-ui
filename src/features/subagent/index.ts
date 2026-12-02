@@ -12,20 +12,27 @@ import {
 	type SubagentCardState,
 } from "./card.ts";
 import {
+	formatAvailableSubagentsSectionBody,
 	isSubagentChildProcess,
-	resolveBuiltinSubagentProfile,
 	resolveSubagentModelAndThinking,
+	resolveSubagentProfile,
 	type SubagentModelCandidate,
 	type SubagentRunDetails,
 } from "./core.ts";
 import {
+	discoverSubagentProfiles,
 	resolveSubagentWorkingDir,
 	runSingleSubagent,
+	setSubagentDiscoveryRoots,
 	setSubagentProcessLauncher,
 	type SubagentSpawnRequest,
 } from "./runner.ts";
 
-export { setSubagentProcessLauncher, type SubagentSpawnRequest };
+export {
+	setSubagentDiscoveryRoots,
+	setSubagentProcessLauncher,
+	type SubagentSpawnRequest,
+};
 
 const subagentParameters = Type.Object({
 	task: Type.String({
@@ -70,26 +77,7 @@ function toModelCandidate(model: {
 	};
 }
 
-/**
- * Регистрирует инструмент делегирования `subagent` в основной сессии
- * и подавляет его регистрацию в дочерних процессах (`PI_UI_SUBAGENT_DEPTH >= 1`).
- */
-export function registerSubagentFeature(pi: ExtensionAPI): void {
-	installSubagentCapabilityCapture();
-
-	if (isSubagentChildProcess()) {
-		return;
-	}
-
-	const activeRuns = new Set<AbortController>();
-
-	pi.on("session_shutdown", () => {
-		for (const controller of activeRuns) {
-			controller.abort();
-		}
-		activeRuns.clear();
-	});
-
+function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>): void {
 	pi.registerTool<typeof subagentParameters, SubagentRunDetails | undefined>({
 		name: "subagent",
 		label: t("subagent.label"),
@@ -102,6 +90,7 @@ export function registerSubagentFeature(pi: ExtensionAPI): void {
 			'Override model and thinking per call (for example model: "hydrogen", model: "neon:high", or model: "provider/id") when a subtask benefits from a different model.',
 		],
 		parameters: subagentParameters,
+		exposure: "model-only",
 		renderShell: "self",
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const task = params.task.trim();
@@ -109,7 +98,8 @@ export function registerSubagentFeature(pi: ExtensionAPI): void {
 				throw new Error("Subagent task must be a non-empty string.");
 			}
 
-			const profileRes = resolveBuiltinSubagentProfile(params.agent);
+			const profiles = discoverSubagentProfiles(ctx.cwd, ctx.isProjectTrusted());
+			const profileRes = resolveSubagentProfile(params.agent, profiles);
 			if (!profileRes.ok) {
 				throw new Error(profileRes.error);
 			}
@@ -196,4 +186,37 @@ export function registerSubagentFeature(pi: ExtensionAPI): void {
 			);
 		},
 	});
+}
+
+/**
+ * Регистрирует инструмент делегирования `subagent` в основной сессии
+ * и подавляет его регистрацию в дочерних процессах (`PI_UI_SUBAGENT_DEPTH >= 1`).
+ */
+export function registerSubagentFeature(pi: ExtensionAPI): void {
+	installSubagentCapabilityCapture();
+
+	if (isSubagentChildProcess()) {
+		return;
+	}
+
+	const activeRuns = new Set<AbortController>();
+
+	pi.on("session_shutdown", () => {
+		for (const controller of activeRuns) {
+			controller.abort();
+		}
+		activeRuns.clear();
+	});
+
+	pi.on("before_agent_start", (event, ctx) => {
+		if (!pi.getActiveTools().includes("subagent")) {
+			delete event.systemPromptOptions.sections.available_subagents;
+			return;
+		}
+		const profiles = discoverSubagentProfiles(ctx.cwd, ctx.isProjectTrusted());
+		event.systemPromptOptions.sections.available_subagents =
+			formatAvailableSubagentsSectionBody(profiles);
+	});
+
+	registerSubagentTool(pi, activeRuns);
 }

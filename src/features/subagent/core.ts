@@ -1,9 +1,24 @@
 import {
-	DEFAULT_MAX_TURNS,
-	type SubagentRunStatus,
-	type SubagentToolStep,
-	type SubagentUsage,
-} from "./stream-reducer.ts";
+	normalizeThinkingLevel,
+	type SubagentProfile,
+	type SubagentThinkingLevel,
+} from "./profiles.ts";
+import type { SubagentRunStatus, SubagentToolStep, SubagentUsage } from "./stream-reducer.ts";
+
+export {
+	BUILTIN_EXPLORER_PROFILE,
+	formatAvailableSubagentsCatalog,
+	formatAvailableSubagentsSectionBody,
+	mergeSubagentProfiles,
+	normalizeThinkingLevel,
+	parseSubagentProfileMarkdown,
+	resolveBuiltinSubagentProfile,
+	resolveSubagentProfile,
+	type DiscoveredProfileSource,
+	type RawSubagentProfileDocument,
+	type SubagentProfile,
+	type SubagentThinkingLevel,
+} from "./profiles.ts";
 
 export {
 	createEmptySubagentUsage,
@@ -19,7 +34,6 @@ export {
 export const SUBAGENT_DEPTH_ENV = "PI_UI_SUBAGENT_DEPTH";
 export const MAX_INLINE_OUTPUT_CHARS = 100_000;
 export const SPILL_PREVIEW_CHARS = 8_000;
-export const GENERAL_PURPOSE_ROLE = "general-purpose";
 export const ALWAYS_EXCLUDED_SUBAGENT_TOOLS: readonly string[] = ["subagent", "ask_user_question"];
 
 const BUILTIN_CAPABILITY_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -27,15 +41,6 @@ const BUILTIN_CAPABILITY_EXTENSIONS: ReadonlySet<string> = new Set([
 	"builtin:tool-search",
 	"builtin:mcp",
 ]);
-
-export type SubagentThinkingLevel =
-	| "off"
-	| "minimal"
-	| "low"
-	| "medium"
-	| "high"
-	| "xhigh"
-	| "max";
 
 export interface SubagentModelCandidate {
 	readonly provider: string;
@@ -64,26 +69,6 @@ export type SubagentModelResolution =
 	  }
 	| { readonly ok: false; readonly error: string };
 
-const THINKING_ALIASES: Readonly<Record<string, SubagentThinkingLevel>> = {
-	off: "off",
-	"0": "off",
-	none: "off",
-	minimal: "minimal",
-	min: "minimal",
-	"1": "minimal",
-	low: "low",
-	"2": "low",
-	medium: "medium",
-	med: "medium",
-	mid: "medium",
-	"3": "medium",
-	high: "high",
-	"4": "high",
-	xhigh: "xhigh",
-	extra: "xhigh",
-	max: "max",
-};
-
 const VALID_THINKING_LIST = "off, minimal, low, medium, high, xhigh, max";
 
 const KNOWN_MODEL_FAMILY_ALIASES: ReadonlySet<string> = new Set([
@@ -97,40 +82,6 @@ const KNOWN_MODEL_FAMILY_ALIASES: ReadonlySet<string> = new Set([
 	"sonnet",
 	"haiku",
 ]);
-
-export interface SubagentProfile {
-	readonly name: string;
-	readonly description: string;
-	readonly tools?: readonly string[];
-	readonly excludeTools?: readonly string[];
-	readonly model?: string;
-	readonly thinking?: SubagentThinkingLevel;
-	readonly maxTurns?: number;
-	readonly permissionMode?: "plan";
-	readonly omitContextFiles?: boolean;
-	readonly disableMcp?: boolean;
-	readonly systemPrompt?: string;
-	readonly source: "builtin";
-}
-
-export const BUILTIN_EXPLORER_PROFILE: SubagentProfile = Object.freeze({
-	name: "explorer",
-	description: "Fast read-only codebase explorer for locating files, symbols, and architecture facts.",
-	tools: ["read", "grep", "find", "ls"],
-	omitContextFiles: true,
-	maxTurns: DEFAULT_MAX_TURNS,
-	systemPrompt: [
-		"You are a fast read-only codebase explorer Subagent.",
-		"Inspect files thoroughly using read, grep, find, and ls.",
-		"Do not attempt to edit files or run shell mutations.",
-		"Return concise, structured findings with exact file paths, line numbers, and symbol names.",
-	].join("\n"),
-	source: "builtin",
-});
-
-export type BuiltinProfileResolution =
-	| { readonly ok: true; readonly roleLabel: string; readonly profile?: SubagentProfile }
-	| { readonly ok: false; readonly error: string };
 
 /**
  * Читает глубину вложенности дочернего `Subagent` из переменной окружения `PI_UI_SUBAGENT_DEPTH`.
@@ -151,39 +102,6 @@ export function isSubagentChildProcess(
 	env: Readonly<Record<string, string | undefined>> = process.env,
 ): boolean {
 	return readSubagentDepth(env) >= 1;
-}
-
-/**
- * Разрешает встроенный `Agent Profile` (`explorer` / `explore`) или общий режим (`general-purpose`).
- */
-export function resolveBuiltinSubagentProfile(
-	agentName: string | undefined,
-): BuiltinProfileResolution {
-	const trimmed = agentName?.trim();
-	if (!trimmed) {
-		return { ok: true, roleLabel: GENERAL_PURPOSE_ROLE };
-	}
-	const normalized = trimmed.toLowerCase();
-	if (normalized === "explorer" || normalized === "explore") {
-		return {
-			ok: true,
-			roleLabel: BUILTIN_EXPLORER_PROFILE.name,
-			profile: BUILTIN_EXPLORER_PROFILE,
-		};
-	}
-	return {
-		ok: false,
-		error: `Unknown Agent Profile "${trimmed}". Available built-in profile: "explorer" (or omit "agent" for general-purpose).`,
-	};
-}
-
-/**
- * Нормализует уровень размышлений (`off..max`, `mid`, `extra`, `0..4`) в каноническое значение CLI Pi.
- */
-export function normalizeThinkingLevel(raw: string | undefined): SubagentThinkingLevel | undefined {
-	if (!raw) return undefined;
-	const key = raw.trim().toLowerCase();
-	return key ? THINKING_ALIASES[key] : undefined;
 }
 
 interface ParsedModelSpec {

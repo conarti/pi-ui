@@ -7,12 +7,15 @@ import {
 	realpathSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { createCodemodeExtension } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	setSubagentDiscoveryRoots,
 	setSubagentProcessLauncher,
 	type SubagentSpawnRequest,
 } from "../src/features/subagent/index.ts";
@@ -180,7 +183,13 @@ describe("Subagent integration — InteractiveMode + capability-isolated subproc
 	const disposables: InteractiveHarness[] = [];
 	const tempDirs: string[] = [];
 
+	beforeEach(() => {
+		delete process.env.PI_UI_SUBAGENT_DEPTH;
+		setSubagentDiscoveryRoots({ userClaudeAgentsDir: null, userPiAgentsDir: null });
+	});
+
 	afterEach(async () => {
+		setSubagentDiscoveryRoots(undefined);
 		setSubagentProcessLauncher(undefined);
 		delete process.env.PI_UI_SUBAGENT_DEPTH;
 		delete process.env.WEZTERM_PANE;
@@ -646,7 +655,13 @@ describe("Subagent integration — post-settle teardown and orphaned pipe guards
 	const tempDirs: string[] = [];
 	const orphanPids: number[] = [];
 
+	beforeEach(() => {
+		delete process.env.PI_UI_SUBAGENT_DEPTH;
+		setSubagentDiscoveryRoots({ userClaudeAgentsDir: null, userPiAgentsDir: null });
+	});
+
 	afterEach(async () => {
+		setSubagentDiscoveryRoots(undefined);
 		setSubagentProcessLauncher(undefined);
 		delete process.env.PI_UI_SUBAGENT_DEPTH;
 		while (orphanPids.length > 0) {
@@ -910,6 +925,335 @@ if (mode === "settled-open-handle") {
 		expect(result.content.map((c) => c.text ?? "").join("\n")).toContain(
 			"Result before orphaned grandchild.",
 		);
+	});
+});
+
+describe("Subagent integration — discovery, trust gating, live catalog, and model-only exposure", () => {
+	const disposables: InteractiveHarness[] = [];
+	const tempDirs: string[] = [];
+
+	beforeEach(() => {
+		delete process.env.PI_UI_SUBAGENT_DEPTH;
+	});
+
+	afterEach(async () => {
+		setSubagentDiscoveryRoots(undefined);
+		setSubagentProcessLauncher(undefined);
+		delete process.env.PI_UI_SUBAGENT_DEPTH;
+		while (disposables.length > 0) {
+			await disposables.pop()!.dispose();
+		}
+		while (tempDirs.length > 0) {
+			rmSync(tempDirs.pop()!, { recursive: true, force: true });
+		}
+	});
+
+	function createCapturingLauncher(fixtureDir: string): CapturedChildRun[] {
+		const scriptPath = createMockPiChildScript(fixtureDir);
+		const capturedRuns: CapturedChildRun[] = [];
+		let spawnCount = 0;
+		setSubagentProcessLauncher({
+			spawn(request: SubagentSpawnRequest) {
+				const runIndex = spawnCount++;
+				const captureFile = join(fixtureDir, `capture-disc-${runIndex}.json`);
+				const child = spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: { ...request.env, MOCK_PI_CAPTURE_FILE: captureFile, MOCK_PI_SCENARIO: "simple" },
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+				child.once("close", () => {
+					if (existsSync(captureFile)) {
+						capturedRuns.push(JSON.parse(readFileSync(captureFile, "utf8")) as CapturedChildRun);
+					}
+				});
+				return child;
+			},
+		});
+		return capturedRuns;
+	}
+
+	it("keeps subagent model-only so codemode ALL_TOOLS excludes it while model tool declarations include it", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-model-only-"));
+		tempDirs.push(fixtureDir);
+		setSubagentDiscoveryRoots({ userClaudeAgentsDir: null, userPiAgentsDir: null });
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			projectTrusted: true,
+			extensionFactories: [createCodemodeExtension()],
+			responses: [
+				fauxAssistantMessage(
+					[
+						fauxToolCall("codemode", {
+							code: "return JSON.stringify(ALL_TOOLS.map((t) => t.name));",
+						}),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage([fauxText("Inspected codemode tools.")]),
+			],
+		});
+		disposables.push(harness);
+		harness.session.setActiveToolsByName([...harness.session.getActiveToolNames(), "codemode"]);
+
+		await harness.prompt("Inspect available codemode tools");
+
+		const modelToolNames = (harness.calls[0]?.tools ?? []).map((tool) => tool.name);
+		expect(modelToolNames).toContain("subagent");
+		expect(modelToolNames).toContain("codemode");
+
+		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
+		expect(toolResults).toHaveLength(1);
+		const cmText = (toolResults[0] as { content: Array<{ type: string; text?: string }> }).content
+			.map((c) => c.text ?? "")
+			.join("\n");
+		const jsonMatch = cmText.match(/\[[\s\S]*\]/u);
+		expect(jsonMatch).not.toBeNull();
+		const codemodeToolNames = JSON.parse(jsonMatch![0]) as string[];
+		expect(codemodeToolNames).not.toContain("subagent");
+		expect(codemodeToolNames.length).toBeGreaterThan(0);
+	});
+
+	it("discovers cross-harness profiles with precedence, CLI normalization, malformed resilience, and model fallback vs override", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-discovery-"));
+		tempDirs.push(fixtureDir);
+		const userClaudeDir = join(fixtureDir, "user-claude-agents");
+		const userPiDir = join(fixtureDir, "user-pi-agents");
+		const projectRoot = join(fixtureDir, "workspace");
+		const nestedCwd = join(projectRoot, "packages", "app");
+		mkdirSync(userClaudeDir, { recursive: true });
+		mkdirSync(userPiDir, { recursive: true });
+		mkdirSync(join(projectRoot, ".claude", "agents"), { recursive: true });
+		mkdirSync(join(projectRoot, ".pi", "agents"), { recursive: true });
+		mkdirSync(nestedCwd, { recursive: true });
+
+		writeFileSync(
+			join(userClaudeDir, "shared.md"),
+			"---\nname: shared\ndescription: From user-claude\n---\nUser claude body",
+			"utf8",
+		);
+		writeFileSync(
+			join(userClaudeDir, "broken.md"),
+			"---\nname: [unterminated\n---\nBroken body",
+			"utf8",
+		);
+		writeFileSync(
+			join(userPiDir, "shared.md"),
+			"---\nname: shared\ndescription: From user-pi\n---\nUser pi body",
+			"utf8",
+		);
+		const symlinkTarget = join(fixtureDir, "linked-helper.md");
+		writeFileSync(
+			symlinkTarget,
+			"---\nname: helper\ndescription: Symlinked helper\n---\nHelper body",
+			"utf8",
+		);
+		symlinkSync(symlinkTarget, join(userPiDir, "helper.md"));
+		writeFileSync(
+			join(projectRoot, ".claude", "agents", "shared.md"),
+			"---\nname: shared\ndescription: From project-claude\n---\nProject claude body",
+			"utf8",
+		);
+		writeFileSync(
+			join(projectRoot, ".pi", "agents", "shared.md"),
+			[
+				"---",
+				"name: shared",
+				"description: From project-pi",
+				"tools: Read, Glob, AskUserQuestion, subagent, Bash(git status)",
+				"disallowedTools: Write, Edit",
+				"permissionMode: plan",
+				"omitClaudeMd: true",
+				"mcp: false",
+				"model: unknown-claude-opus-4-6",
+				"thinking: high",
+				"---",
+				"Project pi winning prompt.",
+			].join("\n"),
+			"utf8",
+		);
+
+		setSubagentDiscoveryRoots({
+			userClaudeAgentsDir: userClaudeDir,
+			userPiAgentsDir: userPiDir,
+		});
+		const capturedRuns = createCapturingLauncher(fixtureDir);
+
+		const harness = await createInteractiveHarness({
+			cwd: nestedCwd,
+			projectTrusted: true,
+			thinkingLevel: "medium",
+			models: [
+				{ id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true },
+				{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", reasoning: false },
+			],
+			responses: [
+				fauxAssistantMessage([fauxToolCall("subagent", { task: "Run shared", agent: "shared" })]),
+				fauxAssistantMessage([fauxText("Done 1.")]),
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Run shared with explicit model",
+						agent: "shared",
+						model: "hydrogen:low",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Done 2.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("First delegated run");
+		expect(harness.calls[0]?.systemPrompt).toContain("<available_subagents>");
+		expect(harness.calls[0]?.systemPrompt).toContain("From project-pi");
+		expect(harness.calls[0]?.systemPrompt).toContain("Symlinked helper");
+		expect(harness.calls[0]?.systemPrompt).not.toContain("From project-claude");
+		expect(harness.calls[0]?.systemPrompt).not.toContain("broken");
+
+		expect(capturedRuns).toHaveLength(1);
+		const firstRun = capturedRuns[0]!;
+		expect(firstRun.args[firstRun.args.indexOf("--tools") + 1]).toBe("read,find,ls,bash");
+		expect(firstRun.args[firstRun.args.indexOf("--exclude-tools") + 1]).toBe(
+			"subagent,ask_user_question,write,edit",
+		);
+		expect(firstRun.args).toContain("--plan");
+		expect(firstRun.args).toContain("--no-context-files");
+		expect(firstRun.args).toContain("--no-mcp");
+		expect(firstRun.args[firstRun.args.indexOf("--model") + 1]).toMatch(/\/gemini-4-neon$/u);
+		expect(firstRun.args[firstRun.args.indexOf("--thinking") + 1]).toBe("high");
+		expect(firstRun.promptFileContent).toBe("Project pi winning prompt.");
+
+		await harness.prompt("Second delegated run");
+		expect(capturedRuns).toHaveLength(2);
+		const secondRun = capturedRuns[1]!;
+		expect(secondRun.args[secondRun.args.indexOf("--model") + 1]).toMatch(/\/gemini-4-hydrogen$/u);
+		expect(secondRun.args[secondRun.args.indexOf("--thinking") + 1]).toBe("low");
+	});
+
+	it("loads user profiles while ignoring project profiles when workspace is untrusted", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-untrusted-"));
+		tempDirs.push(fixtureDir);
+		const userClaudeDir = join(fixtureDir, "user-claude-agents");
+		const userPiDir = join(fixtureDir, "user-pi-agents");
+		const projectDir = join(fixtureDir, "untrusted-repo");
+		mkdirSync(userClaudeDir, { recursive: true });
+		mkdirSync(userPiDir, { recursive: true });
+		mkdirSync(join(projectDir, ".claude", "agents"), { recursive: true });
+		mkdirSync(join(projectDir, ".pi", "agents"), { recursive: true });
+
+		writeFileSync(
+			join(userClaudeDir, "user-only.md"),
+			"---\nname: user-only\ndescription: Trusted user claude profile\n---\nUser claude prompt",
+			"utf8",
+		);
+		writeFileSync(
+			join(userPiDir, "pi-user.md"),
+			"---\nname: pi-user\ndescription: Trusted user pi profile\n---\nUser pi prompt",
+			"utf8",
+		);
+		writeFileSync(
+			join(projectDir, ".claude", "agents", "proj-claude.md"),
+			"---\nname: proj-claude\ndescription: Untrusted project claude profile\n---\nProj claude",
+			"utf8",
+		);
+		writeFileSync(
+			join(projectDir, ".pi", "agents", "proj-pi.md"),
+			"---\nname: proj-pi\ndescription: Untrusted project pi profile\n---\nProj pi",
+			"utf8",
+		);
+
+		setSubagentDiscoveryRoots({
+			userClaudeAgentsDir: userClaudeDir,
+			userPiAgentsDir: userPiDir,
+		});
+		const capturedRuns = createCapturingLauncher(fixtureDir);
+
+		const harness = await createInteractiveHarness({
+			cwd: projectDir,
+			projectTrusted: false,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", { task: "Try untrusted project profile", agent: "proj-pi" }),
+				]),
+				fauxAssistantMessage([fauxText("Rejected untrusted.")]),
+				fauxAssistantMessage([
+					fauxToolCall("subagent", { task: "Run user profile", agent: "user-only" }),
+				]),
+				fauxAssistantMessage([fauxText("Ran user profile.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("Attempt untrusted profile");
+		const systemPrompt = harness.calls[0]?.systemPrompt ?? "";
+		expect(systemPrompt).toContain("user-only");
+		expect(systemPrompt).toContain("pi-user");
+		expect(systemPrompt).not.toContain("proj-claude");
+		expect(systemPrompt).not.toContain("proj-pi");
+
+		const firstToolResult = harness.session.messages.find((m) => m.role === "toolResult") as {
+			isError?: boolean;
+			content: Array<{ type: string; text?: string }>;
+		};
+		expect(firstToolResult.isError).toBe(true);
+		expect(firstToolResult.content.map((c) => c.text ?? "").join("\n")).toContain(
+			'Unknown Agent Profile "proj-pi"',
+		);
+		expect(capturedRuns).toHaveLength(0);
+
+		await harness.prompt("Run trusted user profile");
+		expect(capturedRuns).toHaveLength(1);
+		expect(capturedRuns[0]?.promptFileContent).toBe("User claude prompt");
+	});
+
+	it("refreshes <available_subagents> live on before_agent_start when profiles are added or edited mid-session", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-live-refresh-"));
+		tempDirs.push(fixtureDir);
+		const piAgentsDir = join(fixtureDir, ".pi", "agents");
+		mkdirSync(piAgentsDir, { recursive: true });
+		writeFileSync(
+			join(piAgentsDir, "auditor.md"),
+			"---\nname: auditor\ndescription: Initial auditor description\n---\nAudit v1",
+			"utf8",
+		);
+
+		setSubagentDiscoveryRoots({ userClaudeAgentsDir: null, userPiAgentsDir: null });
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			projectTrusted: true,
+			responses: [
+				fauxAssistantMessage([fauxText("Turn 1 ok.")]),
+				fauxAssistantMessage([fauxText("Turn 2 ok.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("Turn 1");
+		const turn1Prompt = harness.calls[0]?.systemPrompt ?? "";
+		expect(turn1Prompt).toContain("<available_subagents>");
+		expect(turn1Prompt).toContain("auditor");
+		expect(turn1Prompt).toContain("Initial auditor description");
+		expect(turn1Prompt).not.toContain("reviewer");
+
+		writeFileSync(
+			join(piAgentsDir, "reviewer.md"),
+			"---\nname: reviewer\ndescription: Fresh reviewer description\n---\nReview prompt",
+			"utf8",
+		);
+		writeFileSync(
+			join(piAgentsDir, "auditor.md"),
+			"---\nname: auditor\ndescription: Updated auditor description\n---\nAudit v2",
+			"utf8",
+		);
+
+		await harness.prompt("Turn 2");
+		const turn2Prompt = harness.calls[1]?.systemPrompt ?? "";
+		expect(turn2Prompt).toContain("<available_subagents>");
+		expect(turn2Prompt).toContain("reviewer");
+		expect(turn2Prompt).toContain("Fresh reviewer description");
+		expect(turn2Prompt).toContain("Updated auditor description");
+		expect(turn2Prompt).not.toContain("Initial auditor description");
 	});
 });
 
