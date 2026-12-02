@@ -2,17 +2,29 @@ import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	captureExternalCallerSignature,
+	hasSupersededExtensionInActiveRunner,
 	isConartiInternalRegistrationActive,
 	matchesExtensionSourcePath,
 	registerSupersededExtensionPredicate,
 } from "../../shared/extension-superseder.ts";
 
+const EXTERNAL_SUGGESTION_PREDICATE_ID = "promptSuggestion.external";
 const EXTERNAL_SUGGESTION_PACKAGE_RE =
 	/(?:^npm:|[/\\]node_modules[/\\])pi-next-prompt(?:$|[/\\]|@)/i;
 const INLINE_SUGGESTION_PROMPT_RE =
 	/\[Suggestion mode\]\s*Predict what the user will type next/i;
-const GUARDED_APIS = new WeakSet<object>();
+
+interface GuardedApiState {
+	suppressedViaApi: boolean;
+	readonly listeners: Set<() => void>;
+}
+
+const GUARDED_API_STATES = new WeakMap<object, GuardedApiState>();
 const EXTENSION_MATCH_CACHE = new WeakMap<object, boolean>();
+
+export interface ExternalSuggestionSupersederHandle {
+	hasSupersededExternal(): boolean;
+}
 
 function matchesExternalSuggestionSource(source: string): boolean {
 	if (INLINE_SUGGESTION_PROMPT_RE.test(source)) {
@@ -110,15 +122,38 @@ export function isSupersededExternalSuggestionExtension(ext: unknown): boolean {
 	return false;
 }
 
-export function installExternalSuggestionSuperseder(pi: ExtensionAPI): void {
+export function installExternalSuggestionSuperseder(
+	pi: ExtensionAPI,
+	onApiSuperseded?: () => void,
+): ExternalSuggestionSupersederHandle {
 	registerSupersededExtensionPredicate(
-		"promptSuggestion.external",
+		EXTERNAL_SUGGESTION_PREDICATE_ID,
 		isSupersededExternalSuggestionExtension,
 	);
 
-	const apiObj = pi as unknown as Record<string, unknown>;
-	if (GUARDED_APIS.has(apiObj)) return;
-	GUARDED_APIS.add(apiObj);
+	const existing = GUARDED_API_STATES.get(pi);
+	if (existing) {
+		if (onApiSuperseded) existing.listeners.add(onApiSuperseded);
+		return {
+			hasSupersededExternal: () =>
+				existing.suppressedViaApi ||
+				hasSupersededExtensionInActiveRunner(EXTERNAL_SUGGESTION_PREDICATE_ID),
+		};
+	}
+
+	const apiState: GuardedApiState = {
+		suppressedViaApi: false,
+		listeners: new Set(onApiSuperseded ? [onApiSuperseded] : []),
+	};
+	GUARDED_API_STATES.set(pi, apiState);
+
+	const markApiSuperseded = (): void => {
+		if (apiState.suppressedViaApi) return;
+		apiState.suppressedViaApi = true;
+		for (const listener of apiState.listeners) {
+			listener();
+		}
+	};
 
 	const origOn = pi.on.bind(pi);
 	const callerGates = new Map<string, { suppressed: boolean }>();
@@ -131,6 +166,7 @@ export function installExternalSuggestionSuperseder(pi: ExtensionAPI): void {
 		const sig = captureExternalCallerSignature();
 		if (!sig) {
 			if (matchesExternalSuggestionHandler(handler)) {
+				markApiSuperseded();
 				return (() => {}) as never;
 			}
 			return origOn(event as never, handler as never);
@@ -147,6 +183,7 @@ export function installExternalSuggestionSuperseder(pi: ExtensionAPI): void {
 
 		if (matchesExternalSuggestionHandler(handler)) {
 			gate.suppressed = true;
+			markApiSuperseded();
 			return (() => {}) as never;
 		}
 		if (gate.suppressed) {
@@ -162,4 +199,10 @@ export function installExternalSuggestionSuperseder(pi: ExtensionAPI): void {
 			}) as never,
 		);
 	}) as ExtensionAPI["on"];
+
+	return {
+		hasSupersededExternal: () =>
+			apiState.suppressedViaApi ||
+			hasSupersededExtensionInActiveRunner(EXTERNAL_SUGGESTION_PREDICATE_ID),
+	};
 }

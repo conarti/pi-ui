@@ -354,13 +354,23 @@ export function loadPiUiUserConfig(): PiUiUserConfig {
 	);
 }
 
-export function loadExplicitToolDensity(): ToolDensityPreset | undefined {
+function readExplicitPiUiConfigObject(): Record<string, unknown> | undefined {
 	try {
 		const raw: unknown = JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"));
-		return isJsonObject(raw) ? parseChoice(raw.toolDensity, TOOL_DENSITY_PRESETS) : undefined;
+		return isJsonObject(raw) ? raw : undefined;
 	} catch {
 		return undefined;
 	}
+}
+
+export function loadExplicitToolDensity(): ToolDensityPreset | undefined {
+	const raw = readExplicitPiUiConfigObject();
+	return raw ? parseChoice(raw.toolDensity, TOOL_DENSITY_PRESETS) : undefined;
+}
+
+export function loadExplicitPromptSuggestions(): boolean | undefined {
+	const raw = readExplicitPiUiConfigObject();
+	return raw && typeof raw.promptSuggestions === "boolean" ? raw.promptSuggestions : undefined;
 }
 
 /**

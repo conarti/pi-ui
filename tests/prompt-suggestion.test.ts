@@ -855,6 +855,135 @@ export default function (pi) {
 			harness = undefined;
 		}
 	});
+
+	it("enables native Prompt Suggestion by default when superseding an external suggestion extension without explicit pi-ui.json opt-out, reflects it in Command Palette and /suggestions toggle, and respects explicit off", async () => {
+		const pkgRoot = allocateTempDir("pi-ui-ext-auto-enable-");
+		const extDir = join(pkgRoot, "node_modules", "pi-next-prompt", "extensions");
+		mkdirSync(extDir, { recursive: true });
+		const externalEntry = join(extDir, "next-prompt.ts");
+		writeFileSync(
+			externalEntry,
+			`
+import { normalizeContext } from "@earendil-works/pi-ai";
+import { convertToLlm, CustomEditor } from "@earendil-works/pi-coding-agent";
+
+const PROMPT = "[Suggestion mode] Predict what the user will type next in this conversation.";
+
+export default function (pi) {
+	let lastRequest = [];
+	pi.on("context_with_system", async (event) => {
+		lastRequest = event.messages;
+	});
+	pi.on("agent_end", async (event, ctx) => {
+		const reply = event.messages.at(-1);
+		if (ctx.mode !== "tui" || !ctx.model || reply?.role !== "assistant" || reply.stopReason !== "stop") return;
+		const ask = { role: "user", content: [{ type: "text", text: PROMPT }], timestamp: Date.now() };
+		void ctx.modelRegistry
+			.streamSimple(ctx.model, normalizeContext({ messages: convertToLlm([...lastRequest, reply, ask]) }), {
+				maxTokens: 2000,
+				sessionId: ctx.sessionManager.getSessionId(),
+			})
+			.result();
+	});
+	pi.on("session_start", async (_event, ctx) => {
+		if (ctx.mode !== "tui") return;
+		const previous = ctx.ui.getEditorComponent();
+		ctx.ui.setEditorComponent((tui, theme, keybindings) =>
+			previous ? previous(tui, theme, keybindings) : new CustomEditor(tui, theme, keybindings),
+		);
+	});
+}
+`,
+			"utf8",
+		);
+
+		for (const order of ["before", "after"] as const) {
+			const sharedAgentDir = allocateTempDir(`pi-ui-auto-enable-${order}-`);
+			const configFile = join(sharedAgentDir, "pi-ui.json");
+			writeFileSync(
+				configFile,
+				`${JSON.stringify({ toolDensity: "diff-focus", slotOwners: { editor: "@conarti/pi-ui" } }, null, 2)}\n`,
+				"utf8",
+			);
+
+			const extensionPaths =
+				order === "before"
+					? [externalEntry, DEFAULT_EXTENSION_ENTRY]
+					: [DEFAULT_EXTENSION_ENTRY, externalEntry];
+
+			harness = await createInteractiveHarness({
+				agentDir: sharedAgentDir,
+				width: 100,
+				height: 28,
+				loadDefaultExtension: false,
+				additionalExtensionPaths: extensionPaths,
+				responses: [
+					fauxAssistantMessage(`Reply (${order})`),
+					fauxAssistantMessage(`Second reply (${order})`),
+				],
+				suggestionResponses: [
+					fauxAssistantMessage(`Auto-enabled suggestion (${order})`),
+					fauxAssistantMessage("SHOULD_NOT_FIRE_AFTER_OFF"),
+				],
+			});
+
+			await harness.submitInput(`First turn (${order})`);
+			await waitForCondition(() =>
+				harness!.screen().text().includes(`Auto-enabled suggestion (${order})`),
+			);
+			expect(harness.suggestionCalls).toHaveLength(1);
+			expect(JSON.stringify(harness.suggestionCalls[0]?.messages.at(-1))).toContain(
+				"[Prompt suggestion]",
+			);
+
+			/* Command Palette отражает эффективное включённое состояние как disable */
+			await harness.pressKey("\x0b");
+			await harness.typeText("prompt suggestion");
+			expect(harness.screen().text()).toContain("Prompt Suggestion: disable");
+			await harness.pressKey("\x1b");
+
+			/* Без аргументов /suggestions переключает эффективное true в явное false и сохраняет его */
+			await harness.submitInput("/suggestions");
+			expect(JSON.parse(readFileSync(configFile, "utf8"))).toMatchObject({
+				toolDensity: "diff-focus",
+				promptSuggestions: false,
+			});
+
+			await harness.dispose();
+			harness = undefined;
+
+			/* После перезапуска явное promptSuggestions: false уважается даже при установленном pi-next-prompt */
+			harness = await createInteractiveHarness({
+				agentDir: sharedAgentDir,
+				width: 100,
+				height: 28,
+				loadDefaultExtension: false,
+				additionalExtensionPaths: extensionPaths,
+				responses: [fauxAssistantMessage(`Post-restart reply (${order})`)],
+				suggestionResponses: [fauxAssistantMessage("MUST_STAY_DISABLED")],
+			});
+
+			await harness.submitInput(`Turn after explicit off (${order})`);
+			await new Promise<void>((resolve) => setTimeout(resolve, 40));
+			expect(harness.suggestionCalls).toHaveLength(0);
+
+			await harness.dispose();
+			harness = undefined;
+		}
+
+		/* Следующая чистая сессия без внешнего плагина остаётся выключенной по умолчанию (без утечки состояния) */
+		harness = await createInteractiveHarness({
+			agentDir: allocateTempDir("pi-ui-clean-after-superseded-"),
+			width: 100,
+			height: 28,
+			responses: [fauxAssistantMessage("Fresh install reply")],
+			suggestionResponses: [fauxAssistantMessage("MUST_NOT_LEAK")],
+		});
+
+		await harness.submitInput("Fresh install turn");
+		await new Promise<void>((resolve) => setTimeout(resolve, 40));
+		expect(harness.suggestionCalls).toHaveLength(0);
+	});
 });
 
 describe("Prompt Suggestion configuration, sanitization, and external superseder rules", () => {

@@ -10,6 +10,7 @@ import { withConartiInternalRegistration } from "../../shared/extension-supersed
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import {
+	loadExplicitPromptSuggestions,
 	loadPiUiUserConfig,
 	updatePiUiUserConfig,
 } from "../../shared/pi-ui-config.ts";
@@ -27,7 +28,10 @@ import {
 	PROMPT_SUGGESTION_INSTRUCTION,
 	sanitizePromptSuggestion,
 } from "./model.ts";
-import { installExternalSuggestionSuperseder } from "./supersede-external.ts";
+import {
+	installExternalSuggestionSuperseder,
+	type ExternalSuggestionSupersederHandle,
+} from "./supersede-external.ts";
 
 export {
 	MAX_PROMPT_SUGGESTION_LENGTH,
@@ -41,6 +45,7 @@ const SUGGESTIONS_MODES = ["on", "off"] as const;
 const SUGGESTION_BRIDGE_KEY = Symbol.for("conarti.pi-ui.prompt-suggestion-bridge.v1");
 
 interface PromptSuggestionBridge {
+	isEnabled(): boolean;
 	setEnabled(next: boolean): boolean;
 	hasActive(): boolean;
 	accept(editor: ComposerEditorPort): boolean;
@@ -49,10 +54,12 @@ interface PromptSuggestionBridge {
 
 function getSuggestionBridgeSlot(): { bridge?: PromptSuggestionBridge } {
 	const g = globalThis as Record<symbol, { bridge?: PromptSuggestionBridge } | undefined>;
-	if (!g[SUGGESTION_BRIDGE_KEY]) {
-		g[SUGGESTION_BRIDGE_KEY] = {};
-	}
-	return g[SUGGESTION_BRIDGE_KEY]!;
+	return (g[SUGGESTION_BRIDGE_KEY] ??= {});
+}
+
+export function isPromptSuggestionsEnabled(): boolean {
+	return getSuggestionBridgeSlot().bridge?.isEnabled()
+		?? loadPiUiUserConfig().promptSuggestions;
 }
 
 export function setPromptSuggestionsEnabled(next: boolean): boolean {
@@ -76,9 +83,54 @@ function resolveActiveTui() {
 	return getActiveHostRuntime()?.tui ?? getActiveComposerEditor()?.getTui();
 }
 
+function resolveEffectivePromptSuggestionsEnabled(
+	superseder: ExternalSuggestionSupersederHandle,
+): boolean {
+	const explicit = loadExplicitPromptSuggestions();
+	return explicit !== undefined ? explicit : superseder.hasSupersededExternal();
+}
+
+function createSuggestionComposerHooks(state: {
+	readonly isEnabled: () => boolean;
+	readonly getActiveSuggestion: () => string | undefined;
+	readonly clearActiveSuggestion: () => void;
+}): ComposerHooks {
+	return {
+		hasDraftAttachments: () => getActivePromptChipRegistry().hasActiveDraftChips(),
+		getEmptyPlaceholder: () => {
+			const suggestion = state.isEnabled() ? state.getActiveSuggestion() : undefined;
+			if (!suggestion) return undefined;
+			return loadPiUiUserConfig().showShortcutsBar ? suggestion : `${suggestion} [Tab]`;
+		},
+		onEmptyPlaceholderClick: (editor) => {
+			const suggestion = state.isEnabled() ? state.getActiveSuggestion() : undefined;
+			if (!suggestion) return false;
+			state.clearActiveSuggestion();
+			editor.acceptTextWithUndoSnapshot(suggestion);
+			return true;
+		},
+		interceptEmptyDraftInput: (data, editor) => {
+			const suggestion = state.isEnabled() ? state.getActiveSuggestion() : undefined;
+			if (!suggestion) return false;
+			if (matchesKey(data, "tab") || matchesKey(data, "right")) {
+				state.clearActiveSuggestion();
+				editor.acceptTextWithUndoSnapshot(suggestion);
+				return true;
+			}
+			if ((data === "\x1b" || matchesKey(data, "escape")) && editor.isSessionIdle()) {
+				state.clearActiveSuggestion();
+				return true;
+			}
+			return false;
+		},
+	};
+}
+
 export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
-	installExternalSuggestionSuperseder(pi);
-	let enabled = loadPiUiUserConfig().promptSuggestions;
+	const superseder = installExternalSuggestionSuperseder(pi, () => {
+		enabled = resolveEffectivePromptSuggestionsEnabled(superseder);
+	});
+	let enabled = resolveEffectivePromptSuggestionsEnabled(superseder);
 	let activeSuggestion: string | undefined;
 	let lastRequest: AgentMessage[] = [];
 	let pendingController: AbortController | undefined;
@@ -95,38 +147,16 @@ export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 		}
 	};
 
-	const suggestionComposerHooks: ComposerHooks = {
-		hasDraftAttachments: () => getActivePromptChipRegistry().hasActiveDraftChips(),
-		getEmptyPlaceholder: () => {
-			if (!enabled || !activeSuggestion) return undefined;
-			return loadPiUiUserConfig().showShortcutsBar
-				? activeSuggestion
-				: `${activeSuggestion} [Tab]`;
-		},
-		onEmptyPlaceholderClick: (editor) => {
-			if (!enabled || !activeSuggestion) return false;
-			const accepted = activeSuggestion;
+	const suggestionComposerHooks = createSuggestionComposerHooks({
+		isEnabled: () => enabled,
+		getActiveSuggestion: () => activeSuggestion,
+		clearActiveSuggestion: () => {
 			activeSuggestion = undefined;
-			editor.acceptTextWithUndoSnapshot(accepted);
-			return true;
 		},
-		interceptEmptyDraftInput: (data, editor) => {
-			if (!enabled || !activeSuggestion) return false;
-			if (matchesKey(data, "tab") || matchesKey(data, "right")) {
-				const accepted = activeSuggestion;
-				activeSuggestion = undefined;
-				editor.acceptTextWithUndoSnapshot(accepted);
-				return true;
-			}
-			if ((data === "\x1b" || matchesKey(data, "escape")) && editor.isSessionIdle()) {
-				activeSuggestion = undefined;
-				return true;
-			}
-			return false;
-		},
-	};
+	});
 
 	getSuggestionBridgeSlot().bridge = {
+		isEnabled: () => enabled,
 		setEnabled: (next) => {
 			enabled = updatePiUiUserConfig({ promptSuggestions: next }).promptSuggestions;
 			if (!enabled) clearPromptSuggestion();
@@ -168,7 +198,7 @@ export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 					return;
 				}
 
-				const current = loadPiUiUserConfig().promptSuggestions;
+				const current = isPromptSuggestionsEnabled();
 				const next = arg === "on" ? true : arg === "off" ? false : !current;
 				const active = setPromptSuggestionsEnabled(next);
 				ctx.ui.notify(
@@ -204,7 +234,7 @@ export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 		});
 
 		pi.on("session_start", async (event) => {
-			enabled = loadPiUiUserConfig().promptSuggestions;
+			enabled = resolveEffectivePromptSuggestionsEnabled(superseder);
 			registerFeatureComposerHooks("prompt-suggestion", suggestionComposerHooks);
 			if (event.reason !== "reload") {
 				clearPromptSuggestion({ resetContextPrefix: true });

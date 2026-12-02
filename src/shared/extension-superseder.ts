@@ -9,6 +9,9 @@ const INTERNAL_REGISTRATION_DEPTH_KEY = Symbol.for(
 const SUPERSEDED_EXTENSION_PREDICATES_KEY = Symbol.for(
 	"conarti.pi-ui.superseded-extension-predicates.v1",
 );
+const RUNNER_SUPERSEDED_STATE_KEY = Symbol.for(
+	"conarti.pi-ui.runner-superseded-state.v1",
+);
 
 const INTERNAL_STACK_TOKENS = [
 	"extension-superseder",
@@ -103,26 +106,79 @@ export function isSupersededExtension(ext: unknown): boolean {
 	return false;
 }
 
+interface RunnerSupersededState {
+	readonly matchedByRunner: WeakMap<object, Set<string>>;
+	lastActiveRunner?: WeakRef<object>;
+}
+
+function getRunnerSupersededState(): RunnerSupersededState {
+	const g = globalThis as Record<symbol, RunnerSupersededState | undefined>;
+	if (!g[RUNNER_SUPERSEDED_STATE_KEY]) {
+		g[RUNNER_SUPERSEDED_STATE_KEY] = { matchedByRunner: new WeakMap() };
+	}
+	return g[RUNNER_SUPERSEDED_STATE_KEY]!;
+}
+
+function recordRunnerSupersededPredicate(runner: object, predicateId: string): void {
+	const state = getRunnerSupersededState();
+	let matched = state.matchedByRunner.get(runner);
+	if (!matched) {
+		matched = new Set();
+		state.matchedByRunner.set(runner, matched);
+	}
+	matched.add(predicateId);
+}
+
+export function hasSupersededExtensionInActiveRunner(predicateId: string): boolean {
+	const state = getRunnerSupersededState();
+	const runner = state.lastActiveRunner?.deref();
+	if (!runner) return false;
+	return state.matchedByRunner.get(runner)?.has(predicateId) ?? false;
+}
+
+function collectMatchedPredicates(
+	ext: object,
+	predicates: ReadonlyMap<string, SupersededExtensionPredicate>,
+): string[] {
+	const matched: string[] = [];
+	for (const [predicateId, predicate] of predicates.entries()) {
+		if (predicate(ext)) matched.push(predicateId);
+	}
+	return matched;
+}
+
+function clearSupersededExtensionRegistrations(ext: object): void {
+	const rec = ext as {
+		shortcuts?: Map<unknown, unknown>;
+		commands?: Map<unknown, unknown>;
+		handlers?: Map<unknown, unknown>;
+		entryRenderers?: Map<unknown, unknown>;
+		messageRenderers?: Map<unknown, unknown>;
+	};
+	rec.shortcuts?.clear?.();
+	rec.commands?.clear?.();
+	rec.handlers?.clear?.();
+	rec.entryRenderers?.clear?.();
+	rec.messageRenderers?.clear?.();
+}
+
 export function neutralizeRunnerExtensions(runner: unknown): void {
 	if (!runner || typeof runner !== "object") return;
 	const extensions = (runner as { extensions?: unknown[] }).extensions;
 	if (!Array.isArray(extensions)) return;
-	if (getPredicatesMap().size === 0) return;
+	const predicates = getPredicatesMap();
+	if (predicates.size === 0) return;
+
+	getRunnerSupersededState().lastActiveRunner = new WeakRef(runner);
 
 	for (const ext of extensions) {
-		if (!isSupersededExtension(ext)) continue;
-		const rec = ext as {
-			shortcuts?: Map<unknown, unknown>;
-			commands?: Map<unknown, unknown>;
-			handlers?: Map<unknown, unknown>;
-			entryRenderers?: Map<unknown, unknown>;
-			messageRenderers?: Map<unknown, unknown>;
-		};
-		rec.shortcuts?.clear?.();
-		rec.commands?.clear?.();
-		rec.handlers?.clear?.();
-		rec.entryRenderers?.clear?.();
-		rec.messageRenderers?.clear?.();
+		if (!ext || typeof ext !== "object") continue;
+		const matchedIds = collectMatchedPredicates(ext, predicates);
+		if (matchedIds.length === 0) continue;
+		for (const predicateId of matchedIds) {
+			recordRunnerSupersededPredicate(runner, predicateId);
+		}
+		clearSupersededExtensionRegistrations(ext);
 	}
 }
 

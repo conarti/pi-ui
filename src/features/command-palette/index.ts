@@ -51,7 +51,7 @@ import {
 import { getOutlineSettings } from "../outline-rail/index.ts";
 import { setSessionMode, showPlanApproval } from "../plan-approval/index.ts";
 import { showSlotArbitrationModal } from "../slot-arbitration/index.ts";
-import { setPromptSuggestionsEnabled } from "../prompt-suggestion/index.ts";
+import { isPromptSuggestionsEnabled, setPromptSuggestionsEnabled } from "../prompt-suggestion/index.ts";
 import { getStickyConfig } from "../sticky-prompt/index.ts";
 
 interface PaletteItem {
@@ -206,14 +206,14 @@ export async function showCommandPalette(pi: ExtensionAPI, ctx: ExtensionContext
 			group: t("palette.group.settings"),
 			icon: "✦",
 			label: t("palette.item.suggestionsToggle", {
-				action: userCfg.promptSuggestions
+				action: isPromptSuggestionsEnabled()
 					? t("palette.action.disable")
 					: t("palette.action.enable"),
 			}),
 			hint: "/suggestions",
 			keywords: "prompt suggestions follow-up background tokens",
 			run: () => {
-				const next = setPromptSuggestionsEnabled(!loadPiUiUserConfig().promptSuggestions);
+				const next = setPromptSuggestionsEnabled(!isPromptSuggestionsEnabled());
 				ctx.ui.notify(
 					t("suggestions.toggled", { state: next ? t("state.on") : t("state.off") }),
 					"info",
