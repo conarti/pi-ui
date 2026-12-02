@@ -20,12 +20,7 @@ import {
 } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
-import type {
-	IndexedTurn,
-	StickyDisplayMode,
-	TurnNavigationSnapshot,
-	TurnViewport,
-} from "../../shared/turn-viewport.ts";
+import type { IndexedTurn, StickyDisplayMode } from "../../shared/turn-viewport.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import { dispatchLocalShortcut } from "../slot-arbitration/index.ts";
 import {
@@ -53,7 +48,12 @@ interface MutableStickyPromptConfig {
 	mode: StickyDisplayMode;
 }
 
-const STICKY_CONFIG_KEY = Symbol.for("conarti.pi-ui.sticky-config.v1");
+interface StickyPromptRuntimeState {
+	readonly config: MutableStickyPromptConfig;
+	activeSlot?: StickyPromptSlot;
+}
+
+const STICKY_STATE_KEY = Symbol.for("conarti.pi-ui.sticky-config.v2");
 const STICKY_USAGE = "/sticky [toggle | prev | next | expand | time | auto | always | status]";
 
 const DEFAULT_STICKY_CONFIG: StickyPromptConfig = {
@@ -62,26 +62,26 @@ const DEFAULT_STICKY_CONFIG: StickyPromptConfig = {
 	mode: "auto",
 };
 
-let activeStickySlot: StickyPromptSlot | undefined;
-
-function getMutableStickyConfig(): MutableStickyPromptConfig {
-	return getGlobalSlot<MutableStickyPromptConfig>(STICKY_CONFIG_KEY, () => ({
-		...DEFAULT_STICKY_CONFIG,
+function getStickyState(): StickyPromptRuntimeState {
+	return getGlobalSlot<StickyPromptRuntimeState>(STICKY_STATE_KEY, () => ({
+		config: { ...DEFAULT_STICKY_CONFIG },
 	}));
 }
 
 export function getStickyConfig(): Readonly<StickyPromptConfig> {
-	return getMutableStickyConfig();
+	return getStickyState().config;
 }
 
 export function updateStickyConfig(
 	patch: Partial<StickyPromptConfig>,
 ): Readonly<StickyPromptConfig> {
-	const cfg = getMutableStickyConfig();
+	const state = getStickyState();
+	const cfg = state.config;
 	if (patch.enabled !== undefined) cfg.enabled = patch.enabled;
 	if (patch.showTimestamp !== undefined) cfg.showTimestamp = patch.showTimestamp;
 	if (patch.mode !== undefined) cfg.mode = patch.mode;
-	activeStickySlot?.invalidate();
+	state.activeSlot?.invalidate();
+	requestRender();
 	return cfg;
 }
 
@@ -121,10 +121,7 @@ class StickyPromptSlot implements Component {
 		readonly truncated: boolean;
 	};
 
-	constructor(
-		private readonly viewport: FullscreenViewportContext,
-		private readonly turnViewport: TurnViewport,
-	) {}
+	constructor(private readonly viewport: FullscreenViewportContext) {}
 
 	invalidate(): void {
 		this.renderCache = undefined;
@@ -140,23 +137,20 @@ class StickyPromptSlot implements Component {
 		this.lastVisibleHeight = 0;
 		this.lastPushOffset = 0;
 		this.renderCache = undefined;
-		this.turnViewport.invalidate();
+		this.viewport.turns.invalidate();
 	}
 
 	dispose(): void {
 		this.disposed = true;
-		if (activeStickySlot === this) {
-			activeStickySlot = undefined;
+		const state = getStickyState();
+		if (state.activeSlot === this) {
+			state.activeSlot = undefined;
 		}
 		this.reset();
 	}
 
-	hasActivePrompt(): boolean {
-		return this.active !== undefined;
-	}
-
 	toggleExpanded(): void {
-		const target = this.active ?? this.turnViewport.referenceTurn();
+		const target = this.active ?? this.viewport.turns.referenceTurn();
 		if (!target) return;
 		if (this.expanded.has(target.id)) {
 			this.expanded.delete(target.id);
@@ -167,10 +161,10 @@ class StickyPromptSlot implements Component {
 	}
 
 	navigate(direction: "prev" | "next"): void {
-		const snapshot = this.turnViewport.getNavigationSnapshot();
-		const target = direction === "prev" ? snapshot.prevTurn : snapshot.nextTurn;
+		const target =
+			direction === "prev" ? this.viewport.turns.prevTurn() : this.viewport.turns.nextTurn();
 		if (!target) return;
-		this.turnViewport.jumpToTurn(target.index, { direction });
+		this.viewport.turns.jumpToTurn(target.index, { direction });
 	}
 
 	private handleMove(
@@ -233,7 +227,7 @@ class StickyPromptSlot implements Component {
 				action.hit.onClick?.(event.screenX, event.screenY);
 				return { handled: true, render: true };
 			case "jump-turn-start":
-				this.turnViewport.jumpToTurn(action.turnIndex, { direction: "prev" });
+				this.viewport.turns.jumpToTurn(action.turnIndex, { direction: "prev" });
 				return { handled: true, render: true };
 			case "toggle-expand":
 				this.toggleExpanded();
@@ -245,18 +239,18 @@ class StickyPromptSlot implements Component {
 
 	renderStickyOverlay(width: number, viewportWidth?: number): StickyOverlayRender {
 		const cfg = getStickyConfig();
-		const snapshot =
-			!this.disposed && cfg.enabled && width >= 16 && this.viewport.scroll.children[0]
-				? this.turnViewport.getNavigationSnapshot({ viewportWidth })
-				: undefined;
+		const canQuery =
+			!this.disposed && cfg.enabled && width >= 16 && Boolean(this.viewport.scroll.children[0]);
+		const turns = canQuery ? this.viewport.turns.getTurns(viewportWidth) : undefined;
+		const pinned = canQuery ? this.viewport.turns.pinnedTurn(cfg.mode, viewportWidth) : undefined;
 
-		const lines = this.renderCardLines(width, cfg, snapshot);
-		const nextTurn = snapshot ? findNextMountedTurnAfter(snapshot.turns, this.active) : undefined;
+		const lines = this.renderCardLines(width, cfg, turns, pinned);
+		const nextTurn = turns ? findNextMountedTurnAfter(turns, this.active) : undefined;
 		const projection = projectStickyOverlayGeometry({
 			fullHeight: lines.length,
 			activeTurn: this.active,
 			nextTurn,
-			scrollTop: snapshot?.scrollTop ?? (this.viewport.scroll.scrollTop ?? 0),
+			scrollTop: this.viewport.scroll.scrollTop ?? 0,
 			mode: cfg.mode,
 		});
 		const output = materializeStickyOverlayRender(lines, width, projection, {
@@ -275,14 +269,15 @@ class StickyPromptSlot implements Component {
 	private renderCardLines(
 		cardWidth: number,
 		cfg: Readonly<StickyPromptConfig>,
-		snapshot: TurnNavigationSnapshot | undefined,
+		turns: readonly IndexedTurn[] | undefined,
+		pinnedTurn: IndexedTurn | undefined,
 	): string[] {
 		this.active = undefined;
 		this.pillHits = [];
 		this.lastTruncated = false;
 
-		if (snapshot) {
-			this.expanded = pruneUnmountedExpandedIds(this.expanded, snapshot.turns);
+		if (turns) {
+			this.expanded = pruneUnmountedExpandedIds(this.expanded, turns);
 		}
 
 		const selection = resolveStickyTurnSelection({
@@ -290,8 +285,8 @@ class StickyPromptSlot implements Component {
 			enabled: cfg.enabled,
 			cardWidth,
 			hasContent: Boolean(this.viewport.scroll.children[0]),
-			activeTurn: snapshot?.pinnedTurn(cfg.mode),
-			viewportHeight: snapshot?.viewportHeight ?? (this.viewport.scroll.viewportHeight ?? 0),
+			activeTurn: pinnedTurn,
+			viewportHeight: this.viewport.scroll.viewportHeight ?? 0,
 			expandedIds: this.expanded,
 		});
 
@@ -347,10 +342,9 @@ class StickyPromptSlot implements Component {
 
 export function createStickyPromptSlot(
 	viewport: FullscreenViewportContext,
-	turnViewport: TurnViewport,
 ): NonNullable<MountedViewportSlots["topSlot"]> {
-	const slot = new StickyPromptSlot(viewport, turnViewport);
-	activeStickySlot = slot;
+	const slot = new StickyPromptSlot(viewport);
+	getStickyState().activeSlot = slot;
 	return slot;
 }
 
@@ -384,7 +378,7 @@ function applyStickyConfigCommand(sub: string, ctx: ExtensionContext): boolean {
 }
 
 function handleStickyCommand(args: string, ctx: ExtensionContext): void {
-	const slot = activeStickySlot;
+	const slot = getStickyState().activeSlot;
 	if (!slot) {
 		ctx.ui.notify(t("sticky.fullscreenOnly"), "info");
 		return;
@@ -447,17 +441,18 @@ export function registerStickyPromptFeature(pi: ExtensionAPI): void {
 	pi.registerShortcut("alt+s", {
 		description: t("sticky.shortcut.expand"),
 		handler: async () => {
-			if (activeStickySlot && getStickyConfig().enabled && activeStickySlot.hasActivePrompt()) {
-				activeStickySlot.toggleExpanded();
+			const slot = getStickyState().activeSlot;
+			if (slot && getStickyConfig().enabled) {
+				slot.toggleExpanded();
 			}
 		},
 	});
 
 	const refreshActiveSlot = () => {
-		if (activeStickySlot) requestRender();
+		if (getStickyState().activeSlot) requestRender();
 	};
 	const resetActiveSlot = () => {
-		activeStickySlot?.reset();
+		getStickyState().activeSlot?.reset();
 		requestRender();
 	};
 
@@ -479,6 +474,6 @@ export function registerStickyPromptFeature(pi: ExtensionAPI): void {
 	pi.on("session_shutdown", () => {
 		unsubscribeExpandKey?.();
 		unsubscribeExpandKey = undefined;
-		activeStickySlot = undefined;
+		getStickyState().activeSlot = undefined;
 	});
 }

@@ -77,7 +77,6 @@ import {
 	setActiveTurnSession,
 	type TurnSession,
 } from "./shared/turn-session.ts";
-import { createTurnViewport } from "./shared/turn-viewport.ts";
 
 function registerUnifiedConfigCommands(pi: ExtensionAPI): void {
 	const toggleChoices = ["on", "off", "status"] as const;
@@ -176,24 +175,15 @@ function mountFullscreenViewportSlots(
 	hostRuntime: Awaited<ReturnType<typeof acquireHostRuntime>>,
 	turnSession: TurnSession,
 ): (() => void) | undefined {
-	return mountFullscreenViewport(hostRuntime, (viewport) => {
-		const turnViewport = createTurnViewport({
-			session: turnSession,
-			scroll: viewport.scroll,
-			getViewportWidth: () => viewport.tui.terminal?.columns ?? 80,
-			requestRender: () => viewport.requestRender(),
-		});
-
-		const stickySlot = createStickyPromptSlot(viewport, turnViewport);
-		const pinnedHeader = createPinnedSessionHeaderSlot(pi, ctx);
-		const outlineRail = createOutlineRailSlot(viewport, turnViewport);
-
-		return {
-			pinnedHeader,
-			topSlot: stickySlot,
-			rightRail: outlineRail,
-		};
-	});
+	return mountFullscreenViewport(
+		hostRuntime,
+		(viewport) => ({
+			pinnedHeader: createPinnedSessionHeaderSlot(pi, ctx),
+			topSlot: createStickyPromptSlot(viewport),
+			rightRail: createOutlineRailSlot(viewport),
+		}),
+		{ turnSession },
+	);
 }
 
 export default function conartiPiUi(pi: ExtensionAPI): void {

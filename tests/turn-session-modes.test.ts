@@ -10,6 +10,8 @@ import { formatTurnTime } from "../src/shared/turn-skill-format.ts";
 import {
 	createInteractiveHarness,
 	fauxAssistantMessage,
+	makeAssistantEntry,
+	makeUserEntry,
 	type InteractiveHarness,
 } from "./harness/index.ts";
 
@@ -120,7 +122,6 @@ describe.each(["regular", "fullscreen"] as const)(
 				});
 				expect(resolved?.skills.map((s) => s.name)).toEqual(["demo-skill"]);
 
-				/* Standalone skill invocation (no user body) also renders immediately on message_start */
 				await harness.typeText("/skill:demo-skill");
 				await harness.submitDraft();
 				await harness.waitForIdle();
@@ -184,6 +185,48 @@ describe.each(["regular", "fullscreen"] as const)(
 			} finally {
 				unsubscribe();
 			}
+		});
+
+		it("aligns post-compaction mounted UserMessageComponents with canonical branch ordinals and timestamps", async () => {
+			const t1 = new Date(2026, 0, 15, 9, 0).getTime();
+			const t2 = new Date(2026, 0, 15, 9, 5).getTime();
+			const t3 = new Date(2026, 0, 15, 9, 10).getTime();
+			harness = await createInteractiveHarness({
+				tuiMode,
+				theme: "dark",
+				width: 110,
+				height: 24,
+				initialEntries: [
+					makeUserEntry("u1", null, "Compacted turn one", t1),
+					makeAssistantEntry("a1", "u1", "Early reply", t1 + 1000),
+					{
+						type: "compaction",
+						id: "cmp-1",
+						parentId: "a1",
+						timestamp: new Date(t1 + 2000).toISOString(),
+						summary: "Compacted earlier turn",
+						firstKeptEntryId: "u2",
+						tokensBefore: 16000,
+					},
+					makeUserEntry("u2", "cmp-1", "Kept turn two", t2),
+					makeAssistantEntry("a2", "u2", "Reply two", t2 + 1000),
+					makeUserEntry("u3", "a2", "Kept turn three", t3),
+					makeAssistantEntry("a3", "u3", "Reply three", t3 + 1000),
+				],
+			});
+
+			const cards = findMountedUserCards(getActiveHostRuntime()?.chatContainer);
+			expect(cards).toHaveLength(2);
+			expect(resolveTurnForComponent(cards[0]!)).toMatchObject({
+				id: "u2",
+				ordinal: 2,
+				userBodyText: "Kept turn two",
+			});
+			expect(resolveTurnForComponent(cards[1]!)).toMatchObject({
+				id: "u3",
+				ordinal: 3,
+				userBodyText: "Kept turn three",
+			});
 		});
 	},
 );

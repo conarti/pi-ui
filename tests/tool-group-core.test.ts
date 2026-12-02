@@ -17,7 +17,7 @@ import {
 } from "../src/features/tool-calls/group-core.ts";
 import { buildRowResultSnapshot } from "../src/features/tool-calls/row-renderer.ts";
 import type { RowState } from "../src/features/tool-calls/types.ts";
-import { findAnchorTop } from "../src/shared/fullscreen-layout.ts";
+import { findAnchorTop } from "../src/shared/viewport-line-ops.ts";
 import { loadPackageThemes } from "./harness/index.ts";
 
 describe("Tool Group Core — pure Tool Density folding and Response Metrics hoisting", () => {

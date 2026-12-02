@@ -9,12 +9,7 @@ import {
 	type TuiMouseEvent,
 } from "@earendil-works/pi-tui";
 import { getThemeSurfacePalette, themeFgRgb } from "./ansi.ts";
-import {
-	getRenderedOverlayLayouts,
-	getTopmostVisibleOverlay,
-	type LayoutRect,
-	type RenderedOverlayLayout,
-} from "./host-tui-tree.ts";
+import type { LayoutRect, RenderedOverlayLayout } from "./host-tui-tree.ts";
 
 const KITTY_IMAGE_SEQ_RE = /\x1b_G[^\x1b]*\x1b\\/g;
 const ITERM2_IMAGE_SEQ_RE = /(?:\x1b\[\d+A)?\x1b\]1337;File=[^\x07]*\x07/g;
@@ -121,7 +116,7 @@ function consumeEscapeAt(
 	return { nextIndex: index + Math.min(2, line.length - index), activeBg: currentBg };
 }
 
-export function extractActiveBgSgrAtColumn(line: string, targetCol: number): string {
+function extractActiveBgSgrAtColumn(line: string, targetCol: number): string {
 	if (!line.includes("\x1b[")) return "";
 	let activeBg = "";
 	let col = 0;
@@ -148,7 +143,7 @@ export function extractActiveBgSgrAtColumn(line: string, targetCol: number): str
 	return activeBg;
 }
 
-export function stripInlineImageSequences(line: string): string {
+function stripInlineImageSequences(line: string): string {
 	return line.replace(KITTY_IMAGE_SEQ_RE, "").replace(ITERM2_IMAGE_SEQ_RE, "");
 }
 
@@ -173,7 +168,7 @@ function resolveKittyVerticalBounds(
 	return { curY, curH: undefined };
 }
 
-export function cropKittyLineBelowSticky(
+function cropKittyLineBelowSticky(
 	line: string,
 	coveredRows: number,
 	maxVisibleRows: number,
@@ -668,29 +663,4 @@ export function isCoveredByScrollToEndIndicator(
 	const rect = self.scrollToEndIndicatorRect;
 	if (!rect) return false;
 	return screenY === rect.row && screenX >= rect.column && screenX < rect.column + rect.width;
-}
-
-export function forwardWheelToTopmostModal(
-	self: { requestRender?: () => void },
-	event: WheelMouseEventLike & { readonly screenX: number; readonly screenY: number },
-): boolean {
-	const topmostModal = getTopmostVisibleOverlay(self);
-	if (!topmostModal) return false;
-	const layout = getRenderedOverlayLayouts(self).find((item) => item.entry === topmostModal);
-	const modalComp = topmostModal.component as
-		| { handleMouse?: (ev: unknown) => { handled?: boolean; render?: boolean } | undefined }
-		| undefined;
-	if (layout && typeof modalComp?.handleMouse === "function") {
-		const res = modalComp.handleMouse({
-			...event,
-			x: event.screenX - layout.col,
-			y: event.screenY - layout.row,
-			width: layout.width,
-			height: layout.height,
-		});
-		if (res?.render) {
-			self.requestRender?.();
-		}
-	}
-	return true;
 }

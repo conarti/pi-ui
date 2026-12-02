@@ -26,7 +26,7 @@ import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { loadPiUiUserConfig, updatePiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import { sanitizeTurnText } from "../../shared/turn-skill-format.ts";
-import type { IndexedTurn, TurnViewport, TurnVisibleRange } from "../../shared/turn-viewport.ts";
+import type { IndexedTurn, TurnVisibleRange } from "../../shared/turn-viewport.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 
 export interface OutlineSettings {
@@ -208,9 +208,7 @@ class OutlinePreviewPopup implements Component {
 	}
 }
 
-class OutlineRailSlot implements Component {
-	readonly basisWidth = RAIL_WIDTH;
-
+class OutlineRailSlot {
 	private readonly popup: OutlinePreviewPopup;
 	private readonly popupController: ReturnType<typeof createHoverPopupController>;
 	private lastBounds: OutlineRailBounds | undefined;
@@ -220,18 +218,13 @@ class OutlineRailSlot implements Component {
 	private lastRenderedHeight = -1;
 	private syncScheduled = false;
 
-	constructor(
-		private readonly viewport: FullscreenViewportContext,
-		private readonly turnViewport: TurnViewport,
-	) {
+	constructor(private readonly viewport: FullscreenViewportContext) {
 		this.popup = new OutlinePreviewPopup(viewport.theme);
 		this.popupController = createHoverPopupController({
 			id: "outlineRail.preview",
 			onDismiss: () => this.clearHover(true),
 		});
 	}
-
-	invalidate(): void {}
 
 	dispose(): void {
 		this.popupController.dispose();
@@ -245,7 +238,7 @@ class OutlineRailSlot implements Component {
 		if (!getOutlineSettings().enabled || size.width < MIN_TERMINAL_WIDTH_FOR_RAIL || size.height < 4) {
 			return false;
 		}
-		return this.turnViewport.getTurnCount() >= MIN_TURNS_FOR_RAIL;
+		return this.viewport.turns.getTurnCount() >= MIN_TURNS_FOR_RAIL;
 	};
 
 	clearHover(fromRender = false): void {
@@ -358,7 +351,7 @@ class OutlineRailSlot implements Component {
 		const changed = this.syncHoverTarget(
 			bounds,
 			hit,
-			this.turnViewport.getTurns(),
+			this.viewport.turns.getTurns(),
 			event.screenY,
 			false,
 		);
@@ -370,19 +363,15 @@ class OutlineRailSlot implements Component {
 		hit: RailHit | undefined,
 	): TuiMouseEventResult | undefined {
 		const targetIdx = bounds ? resolveRailHitTarget(bounds, hit) : undefined;
-		const turns = this.turnViewport.getTurns();
+		const turns = this.viewport.turns.getTurns();
 		if (targetIdx === undefined || !turns[targetIdx]) return undefined;
 		const direction = hit?.kind === "up" ? "prev" : hit?.kind === "down" ? "next" : "jump";
 		this.hidePopup();
-		this.turnViewport.jumpToTurn(targetIdx, { direction });
+		this.viewport.turns.jumpToTurn(targetIdx, { direction });
 		return { handled: true, render: true };
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		if (event.type === "wheel" && event.wheelDelta) {
-			this.viewport.scroll.scrollBy(event.wheelDelta);
-			return { handled: true, render: true };
-		}
 		if (hasBlockingModalOverlay(this.viewport.tui)) {
 			this.clearHover();
 			return undefined;
@@ -467,8 +456,7 @@ class OutlineRailSlot implements Component {
 	renderRailFrame(width: number, explicitHeight?: number, minTop = 0): OutlineRailFrame {
 		const safeWidth = Math.max(1, Math.min(width, RAIL_WIDTH));
 		const height = Math.max(0, explicitHeight ?? this.viewport.scroll.viewportHeight ?? 0);
-		const snapshot = this.turnViewport.getNavigationSnapshot({ viewportHeight: height });
-		const turns = snapshot.turns;
+		const turns = this.viewport.turns.getTurns();
 
 		this.scheduleHeightSync(height, turns.length);
 
@@ -482,7 +470,7 @@ class OutlineRailSlot implements Component {
 		const bounds = computeOutlineBounds({
 			height,
 			turnCount: turns.length,
-			range: snapshot.visibleTurnRange,
+			range: this.viewport.turns.visibleTurnRange(undefined, height),
 			minTop,
 		});
 		this.lastBounds = bounds;
@@ -499,17 +487,12 @@ class OutlineRailSlot implements Component {
 		this.paintRailLines(lines, bounds);
 		return { lines, bounds };
 	}
-
-	render(width: number): string[] {
-		return [...this.renderRailFrame(width).lines];
-	}
 }
 
 export function createOutlineRailSlot(
 	viewport: FullscreenViewportContext,
-	turnViewport: TurnViewport,
 ): NonNullable<MountedViewportSlots["rightRail"]> {
-	return new OutlineRailSlot(viewport, turnViewport);
+	return new OutlineRailSlot(viewport);
 }
 
 function toggleOutlineVisibility(ctx: ExtensionContext): void {

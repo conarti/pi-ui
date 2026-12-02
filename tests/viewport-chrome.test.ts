@@ -922,7 +922,6 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 			],
 		});
 
-		/* Submit Turn 2 with a Prompt Chip on row 2 and 4 lines so its Sticky Prompt truncates */
 		await harness.typeText("Turn two header line");
 		await harness.pressKey("\x1b[13;2u");
 		await harness.typeText("Second line with ");
@@ -942,7 +941,6 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(turn2Start).toBeGreaterThan(8);
 		expect(turn3Start).toBeGreaterThan(turn2Start + 8);
 
-		/* 1. Turn 1 Sticky Prompt at pushOffset = 1 (fullHeight = 5, visibleHeight = 4): /tdd sits at screen y = 3 (localY = 0) */
 		scroll.scrollTo(turn2Start - 4, { disableFollow: true });
 		const skillPushScreen = harness.screen();
 		const skillCol = skillPushScreen.rowText(3).indexOf("/tdd");
@@ -954,13 +952,11 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		await harness.sendInput("\x1b");
 		expect(harness.screen().text()).not.toContain("push-skill-sentinel");
 
-		/* 2. Turn 2 Sticky Prompt at pushOffset = 1 (fullHeight = 5, visibleHeight = 4): Prompt Chip sits at screen y = 4 (localY = 1) */
 		scroll.scrollTo(turn3Start - 4, { disableFollow: true });
 		const pastePush1Screen = harness.screen();
 		const pasteCol = pastePush1Screen.rowText(4).indexOf("[📋 Pasted #1 · 4 lines]");
 		expect(pasteCol).toBeGreaterThan(2);
 
-		/* Hovering Prompt Chip at localY = 1 under pushOffset = 1 opens its Hover Popup immediately; clicking also opens it */
 		await harness.mouseMove(pasteCol + 2, 4);
 		expect(harness.screen().text()).toContain("PASTE_SENTINEL_1");
 		await harness.sendInput("\x1b");
@@ -970,7 +966,6 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		await harness.sendInput("\x1b");
 		expect(harness.screen().text()).not.toContain("PASTE_SENTINEL_1");
 
-		/* 3. Turn 2 Sticky Prompt at pushOffset = 2 (distanceToNext = 3, visibleHeight = 3): lower visible row localY = 1 (screen y = 4) has localY + pushOffset >= visibleHeight */
 		scroll.scrollTo(turn3Start - 3, { disableFollow: true });
 		const pastePush2Screen = harness.screen();
 		expect(pastePush2Screen.rowText(3)).toContain("[📋 Pasted #1 · 4 lines]");
@@ -980,7 +975,6 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		await harness.mouseClick(10, 4);
 		expect(harness.screen().text()).toContain("Fourth hidden truncated line");
 
-		/* 4. Untruncated Sticky Prompt at pushOffset = 2 (fullHeight = 4, visibleHeight = 2): clicking lower visible row localY = 1 (screen y = 4) jumps to Turn 1 start */
 		await harness.dispose();
 		harness = await createInteractiveHarness({
 			theme: "dark",
@@ -1093,5 +1087,103 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(getOutlineSettings()).toEqual({ enabled: true });
 		harness.flushFrame();
 		expect(getActiveViewportGeometry(runtime.tui)?.rail?.windowEnd).toBe(3);
+	});
+
+	it("toggles expansion of the reference Turn via Alt+S when auto mode suppresses the active Sticky Prompt", async () => {
+		const t1 = new Date(2026, 3, 19, 14, 0).getTime();
+		const t2 = t1 + 60_000;
+		const fiveLinePrompt = [
+			"Reference line one",
+			"Reference line two",
+			"Reference line three",
+			"Reference line four hidden",
+			"Reference line five hidden",
+		].join("\n");
+		const longReply = buildLines("alt-s-ref-reply", 24);
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 96,
+			height: 24,
+			initialEntries: [
+				makeUserEntry("u1", null, fiveLinePrompt, t1),
+				makeAssistantEntry("a1", "u1", longReply, t1 + 1000),
+				makeUserEntry("u2", "a1", "Second reference turn", t2),
+				makeAssistantEntry("a2", "u2", longReply, t2 + 1000),
+			],
+		});
+
+		const runtime = getActiveHostRuntime()!;
+		const scroll = runtime.scroll!;
+		scroll.scrollTo(0, { disableFollow: true });
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.sticky).toBeUndefined();
+
+		await harness.pressKey("\x1bs");
+
+		scroll.scrollTo(10, { disableFollow: true });
+		harness.flushFrame();
+		const expandedBand = Array.from({ length: 8 }, (_, r) =>
+			harness!.screen().sliceText(3 + r, 0, 96),
+		).join("\n");
+		expect(expandedBand).toContain("Reference line four hidden");
+		expect(expandedBand).toContain("Reference line five hidden");
+
+		scroll.scrollTo(0, { disableFollow: true });
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.sticky).toBeUndefined();
+
+		await harness.pressKey("\x1bs");
+
+		scroll.scrollTo(10, { disableFollow: true });
+		harness.flushFrame();
+		const collapsedBand = Array.from({ length: 6 }, (_, r) =>
+			harness!.screen().sliceText(3 + r, 0, 96),
+		).join("\n");
+		expect(collapsedBand).toContain("+2 lines (Alt+s)");
+		expect(collapsedBand).not.toContain("Reference line five hidden");
+	});
+
+	it("immediately invalidates and re-renders the mounted Sticky Prompt slot when updateStickyConfig is called", async () => {
+		const t1 = new Date(2026, 3, 19, 15, 25).getTime();
+		const t2 = t1 + 60_000;
+		const longReply = buildLines("sticky-update-reply", 24);
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 96,
+			height: 24,
+			initialEntries: [
+				makeUserEntry("u1", null, "Immediate sticky update prompt", t1),
+				makeAssistantEntry("a1", "u1", longReply, t1 + 1000),
+				makeUserEntry("u2", "a1", "Second sticky update prompt", t2),
+				makeAssistantEntry("a2", "u2", longReply, t2 + 1000),
+			],
+		});
+
+		const runtime = getActiveHostRuntime()!;
+		runtime.scroll!.scrollTo(0, { disableFollow: true });
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.sticky).toBeUndefined();
+
+		const renderSpy = vi.spyOn(runtime, "requestRender");
+		updateStickyConfig({ mode: "always", showTimestamp: true });
+		expect(renderSpy).toHaveBeenCalled();
+		renderSpy.mockClear();
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.sticky?.mode).toBe("always");
+		expect(harness.screen().rowText(4)).toContain("Immediate sticky update prompt");
+		expect(harness.screen().rowText(4)).toContain("15:25");
+
+		updateStickyConfig({ showTimestamp: false });
+		expect(renderSpy).toHaveBeenCalled();
+		renderSpy.mockClear();
+		harness.flushFrame();
+		expect(harness.screen().rowText(4)).toContain("Immediate sticky update prompt");
+		expect(harness.screen().rowText(4)).not.toContain("15:25");
+
+		updateStickyConfig({ enabled: false });
+		expect(renderSpy).toHaveBeenCalled();
+		renderSpy.mockRestore();
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.sticky).toBeUndefined();
 	});
 });

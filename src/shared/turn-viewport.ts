@@ -70,20 +70,14 @@ export interface TurnViewportOptions {
 	readonly scroll: TurnViewportScrollTarget;
 	readonly getViewportWidth: () => number;
 	readonly requestRender: () => void;
-	readonly getTranscriptWidth?: (viewportWidth?: number) => number;
 }
 
 export interface TurnViewport {
 	invalidate(): void;
-	getBranchTurns(): readonly BranchTurn[];
+	dispose(): void;
 	getTurnCount(): number;
-	getContentWidth(viewportWidth?: number): number;
 	getTurns(viewportWidth?: number): readonly IndexedTurn[];
 	jumpToTurn(turnIndex: number, options?: JumpToTurnOptions): IndexedTurn | undefined;
-	getNavigationSnapshot(options?: {
-		readonly viewportWidth?: number;
-		readonly viewportHeight?: number;
-	}): TurnNavigationSnapshot;
 	pinnedTurn(mode?: StickyDisplayMode, viewportWidth?: number): IndexedTurn | undefined;
 	referenceTurn(viewportWidth?: number): IndexedTurn | undefined;
 	visibleTurnRange(viewportWidth?: number, explicitHeight?: number): TurnVisibleRange | undefined;
@@ -198,22 +192,8 @@ export function collectStructuralUserMetrics(doc: Component, width: number): Mou
 export function selectStickyTurn(
 	turns: readonly IndexedTurn[],
 	scrollTop: number,
-	mode?: StickyDisplayMode,
-): IndexedTurn | undefined;
-export function selectStickyTurn(
-	turns: readonly IndexedTurn[],
-	scrollTop: number,
-	followingEnd: boolean,
-	mode: StickyDisplayMode,
-): IndexedTurn | undefined;
-export function selectStickyTurn(
-	turns: readonly IndexedTurn[],
-	scrollTop: number,
-	modeOrFollowingEnd: StickyDisplayMode | boolean = "auto",
-	maybeMode?: StickyDisplayMode,
+	mode: StickyDisplayMode = "auto",
 ): IndexedTurn | undefined {
-	const mode: StickyDisplayMode =
-		typeof modeOrFollowingEnd === "string" ? modeOrFollowingEnd : (maybeMode ?? "auto");
 	const mounted = turns.filter((turn) => turn.mounted);
 	if (mounted.length === 0) return undefined;
 	const above = mounted.findLast((item) => item.start < scrollTop);
@@ -340,7 +320,7 @@ class ScrollTurnViewport implements TurnViewport {
 		this.options = options;
 	}
 
-	invalidate(): void {
+	private clearCaches(): void {
 		this.cacheDoc = undefined;
 		this.cacheDocLayout = undefined;
 		this.cacheSessionVersion = -1;
@@ -348,11 +328,16 @@ class ScrollTurnViewport implements TurnViewport {
 		this.cacheContentHeight = -1;
 		this.cacheMountedCount = -1;
 		this.cacheZeroHeightChildCount = -1;
+		this.cacheTurns = [];
+	}
+
+	invalidate(): void {
+		this.clearCaches();
 		this.options.session.invalidate();
 	}
 
-	getBranchTurns(): readonly BranchTurn[] {
-		return this.options.session.getBranchTurns();
+	dispose(): void {
+		this.clearCaches();
 	}
 
 	getTurnCount(): number {
@@ -369,10 +354,8 @@ class ScrollTurnViewport implements TurnViewport {
 		return Math.max(branchCount, mountedCount);
 	}
 
-	getContentWidth(viewportWidth?: number): number {
-		const transcriptWidth = this.options.getTranscriptWidth
-			? this.options.getTranscriptWidth(viewportWidth)
-			: (viewportWidth ?? this.options.getViewportWidth());
+	private getContentWidth(viewportWidth?: number): number {
+		const transcriptWidth = viewportWidth ?? this.options.getViewportWidth();
 		return Math.max(1, this.options.scroll.getContentWidth(Math.max(1, transcriptWidth)));
 	}
 
@@ -464,7 +447,7 @@ class ScrollTurnViewport implements TurnViewport {
 		return target;
 	}
 
-	getNavigationSnapshot(options?: {
+	private getNavigationSnapshot(options?: {
 		readonly viewportWidth?: number;
 		readonly viewportHeight?: number;
 	}): TurnNavigationSnapshot {

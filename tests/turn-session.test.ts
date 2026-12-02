@@ -1,40 +1,5 @@
-import { beforeAll, describe, expect, it } from "vitest";
-import {
-	initTheme,
-	SkillInvocationMessageComponent,
-	UserMessageComponent,
-} from "@earendil-works/pi-coding-agent";
-import { Container, Spacer } from "@earendil-works/pi-tui";
-import {
-	createTurnSession,
-	projectBranchTurns,
-	resolveTurnForComponent,
-	setActiveTurnSession,
-} from "../src/shared/turn-session.ts";
-
-beforeAll(() => {
-	initTheme("dark", false);
-});
-
-function createMarkdownTheme() {
-	return {
-		heading: (t: string) => t,
-		link: (t: string) => t,
-		linkUrl: (t: string) => t,
-		code: (t: string) => t,
-		codeBlock: (t: string) => t,
-		codeBlockBorder: (t: string) => t,
-		quote: (t: string) => t,
-		quoteBorder: (t: string) => t,
-		hr: (t: string) => t,
-		listBullet: (t: string) => t,
-		bold: (t: string) => t,
-		italic: (t: string) => t,
-		strikethrough: (t: string) => t,
-		underline: (t: string) => t,
-		codeBlockIndent: "  ",
-	};
-}
+import { describe, expect, it } from "vitest";
+import { createTurnSession, projectBranchTurns } from "../src/shared/turn-session.ts";
 
 describe("projectBranchTurns (pure in-process Turn projection)", () => {
 	const now = new Date(2026, 10, 26, 12, 0);
@@ -97,10 +62,15 @@ describe("projectBranchTurns (pure in-process Turn projection)", () => {
 		});
 	});
 
-	it("preserves sequential ordinals across compaction and handles skill-only invocations", () => {
+	it("preserves sequential ordinals across compaction, skips whitespace-only prompts, and handles skill-only invocations", () => {
 		const ts1 = new Date(2026, 10, 25, 9, 5).getTime();
 		const ts2 = new Date(2026, 10, 25, 9, 10).getTime();
 		const entries = [
+			{
+				type: "message",
+				id: "u0",
+				message: { role: "user", timestamp: ts1 - 1000, content: "   \n\t  " },
+			},
 			{
 				type: "message",
 				id: "u1",
@@ -139,18 +109,13 @@ describe("projectBranchTurns (pure in-process Turn projection)", () => {
 	});
 });
 
-describe("createTurnSession (mode-agnostic in-process session Turn projection)", () => {
-	it("reconciles in-flight message_start user prompts before message_end and retires them once committed", () => {
-		const mdTheme = createMarkdownTheme();
-		const chat = new Container();
+describe("createTurnSession (pure branch and pending Turn reconciliation)", () => {
+	it("reconciles in-flight message_start prompts before commit, caches per render pass, and invalidates on version bumps", () => {
 		const ts1 = new Date(2026, 10, 25, 10, 0).getTime();
 		const ts2 = new Date(2026, 10, 25, 10, 5).getTime();
-
 		const entries: unknown[] = [
 			{ type: "message", id: "u1", message: { role: "user", timestamp: ts1, content: "First prompt" } },
 		];
-		const card1 = new UserMessageComponent("First prompt", mdTheme);
-		chat.addChild(card1);
 
 		let renderPass = 1;
 		let configVersion = 1;
@@ -162,69 +127,45 @@ describe("createTurnSession (mode-agnostic in-process session Turn projection)",
 				branchCalls += 1;
 				return entries as never;
 			},
-			getChatRoot: () => chat,
+			getChatRoot: () => undefined,
 			getTimestampFormat: () => "time",
 			getConfigVersion: () => configVersion,
 			getReconstructVersion: () => reconstructVersion,
 			getRenderPassId: () => renderPass,
 			cwd: "/repo",
 		});
-		setActiveTurnSession(session);
 
 		try {
-			const firstResolveA = resolveTurnForComponent(card1);
-			const firstResolveB = resolveTurnForComponent(card1);
-			expect(firstResolveA).toBeDefined();
-			expect(firstResolveA).toBe(firstResolveB);
-			expect(firstResolveA).toMatchObject({
+			const initialTurns = session.getBranchTurns();
+			expect(initialTurns).toHaveLength(1);
+			expect(initialTurns[0]).toMatchObject({
 				id: "u1",
 				ordinal: 1,
 				userBodyText: "First prompt",
 				formattedTime: "10:00",
 			});
+			expect(session.getBranchTurns()).toBe(initialTurns);
 			expect(branchCalls).toBe(1);
 
-			/* Simulate message_start prior to message_end persistence */
 			session.recordPendingUserMessage({
 				role: "user",
 				timestamp: ts2,
-				content: [
-					{
-						type: "text",
-						text: '<skill name="tdd" location="/repo/.agents/skills/tdd/SKILL.md">\nRed first.\n</skill>\n\nSecond prompt',
-					},
-				],
+				content:
+					'<skill name="tdd" location="/repo/.agents/skills/tdd/SKILL.md">\nRed first.\n</skill>\n\nSecond prompt',
 			});
-			const skillCard = new SkillInvocationMessageComponent(
-				{
-					name: "tdd",
-					location: "/repo/.agents/skills/tdd/SKILL.md",
-					content: "Red first.",
-					userMessage: "Second prompt",
-				},
-				mdTheme,
-			);
-			const card2 = new UserMessageComponent("Second prompt", mdTheme);
-			chat.addChild(new Spacer(1));
-			chat.addChild(skillCard);
-			chat.addChild(new Spacer(1));
-			chat.addChild(card2);
-
 			renderPass += 1;
-			const pendingTurn = resolveTurnForComponent(card2);
-			expect(pendingTurn).toMatchObject({
+
+			const withPending = session.getBranchTurns();
+			expect(withPending).toHaveLength(2);
+			expect(withPending[1]).toMatchObject({
 				ordinal: 2,
 				userBodyText: "Second prompt",
 				reconstructedPrompt: "/tdd · Second prompt",
 				formattedTime: "10:05",
 			});
-			expect(pendingTurn?.skills.map((skill) => skill.name)).toEqual(["tdd"]);
-			expect(session.getBranchTurns()).toHaveLength(2);
+			expect(withPending[1]!.skills.map((skill) => skill.name)).toEqual(["tdd"]);
+			expect(session.getBranchTurns()).toBe(withPending);
 
-			/* Same render pass returns referentially identical pending Turn */
-			expect(resolveTurnForComponent(card2)).toBe(pendingTurn);
-
-			/* Commit entry to branch and clear pending */
 			entries.push({
 				type: "message",
 				id: "u2",
@@ -238,127 +179,26 @@ describe("createTurnSession (mode-agnostic in-process session Turn projection)",
 			session.clearPendingUserMessage();
 			renderPass += 1;
 
-			const committedTurn = resolveTurnForComponent(card2);
-			expect(committedTurn).toMatchObject({
+			const committed = session.getBranchTurns();
+			expect(committed).toHaveLength(2);
+			expect(committed[1]).toMatchObject({
 				id: "u2",
 				ordinal: 2,
 				userBodyText: "Second prompt",
 				formattedTime: "10:05",
 			});
-			expect(committedTurn?.skills.map((skill) => skill.name)).toEqual(["tdd"]);
 
-			/* Config version bump invalidates cached formattedTime */
+			const versionBeforeBump = session.getVersion();
 			configVersion += 1;
 			reconstructVersion += 1;
 			renderPass += 1;
-			const afterBump = resolveTurnForComponent(card2);
-			expect(afterBump).not.toBe(committedTurn);
-			expect(afterBump?.id).toBe("u2");
+
+			const afterBump = session.getBranchTurns();
+			expect(afterBump).not.toBe(committed);
+			expect(session.getVersion()).toBeGreaterThan(versionBeforeBump);
+			expect(afterBump[1]?.id).toBe("u2");
 		} finally {
 			session.dispose();
-			setActiveTurnSession(undefined);
 		}
-	});
-
-	it("merges preceding standalone SkillInvocationMessageComponent metadata onto paired UserMessageComponent when branch is unhydrated", () => {
-		const mdTheme = createMarkdownTheme();
-		const chat = new Container();
-		const skillCard = new SkillInvocationMessageComponent(
-			{
-				name: "mounted-skill",
-				location: "/repo/.agents/skills/mounted-skill/SKILL.md",
-				content: "Body",
-				userMessage: "inspect mounted turn",
-			},
-			mdTheme,
-		);
-		const userCard = new UserMessageComponent("inspect mounted turn", mdTheme);
-		chat.addChild(skillCard);
-		chat.addChild(new Spacer(1));
-		chat.addChild(userCard);
-
-		const session = createTurnSession({
-			getBranch: () => [],
-			getChatRoot: () => chat,
-			cwd: "/repo",
-		});
-
-		const resolved = session.resolveTurnForComponent(userCard);
-		expect(resolved).toMatchObject({
-			ordinal: 1,
-			userBodyText: "inspect mounted turn",
-			reconstructedPrompt: "/mounted-skill · inspect mounted turn",
-			previewText: "/mounted-skill · inspect mounted turn",
-		});
-		expect(resolved?.skills.map((skill) => skill.name)).toEqual(["mounted-skill"]);
-		session.dispose();
-	});
-
-	it("aligns post-compaction mounted cards by messageId and tail offset without ScrollView", () => {
-		const mdTheme = createMarkdownTheme();
-		const chat = new Container();
-		const ts = [
-			new Date(2026, 10, 25, 9, 0).getTime(),
-			new Date(2026, 10, 25, 9, 5).getTime(),
-			new Date(2026, 10, 25, 9, 10).getTime(),
-		];
-		const entries = [
-			{ type: "message", id: "u1", message: { role: "user", timestamp: ts[0], content: "Compacted one" } },
-			{ type: "message", id: "u2", message: { role: "user", timestamp: ts[1], content: "Kept two" } },
-			{ type: "message", id: "u3", message: { role: "user", timestamp: ts[2], content: "Kept three" } },
-		];
-
-		const card2 = new UserMessageComponent("Kept two", mdTheme);
-		const card3 = new UserMessageComponent("Kept three", mdTheme);
-		chat.addChild(card2);
-		chat.addChild(card3);
-
-		const session = createTurnSession({
-			getBranch: () => entries as never,
-			getChatRoot: () => chat,
-			getTimestampFormat: () => "time",
-		});
-
-		expect(session.resolveTurnForComponent(card2)).toMatchObject({
-			id: "u2",
-			ordinal: 2,
-			formattedTime: "09:05",
-		});
-		expect(session.resolveTurnForComponent(card3)).toMatchObject({
-			id: "u3",
-			ordinal: 3,
-			formattedTime: "09:10",
-		});
-		session.dispose();
-	});
-
-	it("skips whitespace-only UserMessageComponents so non-empty cards align cleanly with branch turns", () => {
-		const mdTheme = createMarkdownTheme();
-		const chat = new Container();
-		const ts1 = new Date(2026, 10, 25, 9, 0).getTime();
-		const entries = [
-			{ type: "message", id: "u0", message: { role: "user", timestamp: ts1 - 500, content: "   \n\t  " } },
-			{ type: "message", id: "u1", message: { role: "user", timestamp: ts1, content: "Visible prompt" } },
-		];
-
-		const emptyCard = new UserMessageComponent("   \n\t  ", mdTheme);
-		const visibleCard = new UserMessageComponent("Visible prompt", mdTheme);
-		chat.addChild(emptyCard);
-		chat.addChild(visibleCard);
-
-		const session = createTurnSession({
-			getBranch: () => entries as never,
-			getChatRoot: () => chat,
-			getTimestampFormat: () => "time",
-		});
-
-		expect(session.resolveTurnForComponent(emptyCard)).toBeUndefined();
-		expect(session.resolveTurnForComponent(visibleCard)).toMatchObject({
-			id: "u1",
-			ordinal: 1,
-			userBodyText: "Visible prompt",
-			formattedTime: "09:00",
-		});
-		session.dispose();
 	});
 });

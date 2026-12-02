@@ -230,7 +230,7 @@
 		"maxCyrillicComments": 2
 	},
 	"src/shared/fullscreen-layout.ts": {
-		"maxLines": 966,
+		"maxLines": 781,
 		"complexity": 26
 	},
 	"src/shared/global-slot.ts": {
@@ -328,9 +328,6 @@
 	},
 	"tests/harness/vitest-setup.ts": {
 		"maxCyrillicComments": 2
-	},
-	"tests/host-runtime.test.ts": {
-		"maxCyrillicComments": 3
 	},
 	"tests/modal-card.test.ts": {
 		"maxCyrillicComments": 1

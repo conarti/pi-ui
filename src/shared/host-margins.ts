@@ -251,30 +251,61 @@ function shouldSkipInset(
 	return false;
 }
 
-/**
- * Transparent wrapper for default Pi host components that applies outer margins
- * `computeOuterCanvasMargin(width)` with a referential cache (ADR-0008) and mouse coordinate translation.
- */
-class InsetHostComponent implements Component {
-	private lastPad = 0;
-	private lastInnerWidth = 0;
-	private renderCache: RenderCacheEntry | undefined;
+abstract class BaseInsetComponent implements Component {
+	protected lastPad = 0;
+	protected lastInnerWidth = 0;
 
 	constructor(readonly inner: Component) {
 		markSelfMarginedComponent(this);
 	}
 
-	invalidate(): void {
-		this.renderCache = undefined;
-		this.inner.invalidate?.();
-	}
+	protected abstract computePad(width: number): number;
+	protected abstract readonly preserveDispatchTarget: boolean;
 
-	render(width: number): readonly string[] {
-		const pad = computeOuterCanvasMargin(width);
+	protected computeInsetMetrics(width: number): { readonly pad: number; readonly innerWidth: number } {
+		const pad = this.computePad(width);
 		const innerWidth = Math.max(1, width - pad * 2);
 		this.lastPad = pad;
 		this.lastInnerWidth = innerWidth;
+		return { pad, innerWidth };
+	}
 
+	invalidate(): void {
+		this.inner.invalidate?.();
+	}
+
+	abstract render(width: number): readonly string[];
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		return forwardInsetMouseEvent(
+			this.inner,
+			event,
+			this.lastPad,
+			this.lastInnerWidth,
+			this.preserveDispatchTarget,
+		);
+	}
+}
+
+/**
+ * Transparent wrapper for default Pi host components that applies outer margins
+ * `computeOuterCanvasMargin(width)` with a referential cache (ADR-0008) and mouse coordinate translation.
+ */
+class InsetHostComponent extends BaseInsetComponent {
+	protected readonly preserveDispatchTarget = true;
+	private renderCache: RenderCacheEntry | undefined;
+
+	protected computePad(width: number): number {
+		return computeOuterCanvasMargin(width);
+	}
+
+	override invalidate(): void {
+		this.renderCache = undefined;
+		super.invalidate();
+	}
+
+	render(width: number): readonly string[] {
+		const { pad, innerWidth } = this.computeInsetMetrics(width);
 		const rawLines = this.inner.render(innerWidth);
 		if (pad === 0) {
 			this.renderCache = undefined;
@@ -292,10 +323,6 @@ class InsetHostComponent implements Component {
 		const outLines = insetRenderedLines(rawLines, innerWidth, pad);
 		this.renderCache = { width, pad, rawLines, outLines };
 		return outLines;
-	}
-
-	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		return forwardInsetMouseEvent(this.inner, event, this.lastPad, this.lastInnerWidth, true);
 	}
 }
 
@@ -401,12 +428,11 @@ function normalizeHostStringArrayWidget(component: Component): void {
 	}
 }
 
-class InsetExtensionWidgetComponent implements Component, Focusable {
-	private lastPad = 0;
-	private lastInnerWidth = 0;
+class InsetExtensionWidgetComponent extends BaseInsetComponent implements Focusable {
+	protected readonly preserveDispatchTarget = false;
 
-	constructor(private readonly inner: Component) {
-		markSelfMarginedComponent(this);
+	protected computePad(width: number): number {
+		return computeWidgetSidePadding(width);
 	}
 
 	get focused(): boolean {
@@ -419,26 +445,14 @@ class InsetExtensionWidgetComponent implements Component, Focusable {
 		}
 	}
 
-	invalidate(): void {
-		this.inner.invalidate?.();
-	}
-
 	render(width: number): string[] {
-		const pad = computeWidgetSidePadding(width);
-		const innerWidth = Math.max(1, width - pad * 2);
-		this.lastPad = pad;
-		this.lastInnerWidth = innerWidth;
-
+		const { pad, innerWidth } = this.computeInsetMetrics(width);
 		const rawLines = this.inner.render(innerWidth);
 		return insetRenderedLines(rawLines, innerWidth, pad);
 	}
 
 	handleInput(data: string): void {
 		this.inner.handleInput?.(data);
-	}
-
-	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		return forwardInsetMouseEvent(this.inner, event, this.lastPad, this.lastInnerWidth, false);
 	}
 }
 

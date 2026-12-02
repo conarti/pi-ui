@@ -23,10 +23,10 @@ import {
 	VStack,
 } from "@earendil-works/pi-tui";
 import {
-	findAnchorTop,
 	getActiveViewportGeometry,
 	preserveViewportAnchor,
 } from "../src/shared/fullscreen-layout.ts";
+import { findAnchorTop } from "../src/shared/viewport-line-ops.ts";
 import { getActiveHostRuntime, type HostModeSnapshot } from "../src/shared/host-runtime.ts";
 import {
 	findChatContainer,
@@ -564,7 +564,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		await harness.submitInput("Mode change prompt 1");
 		await harness.submitInput("Mode change prompt 2");
 
-		/* regular -> fullscreen triggers switchTuiMode (and beforeTerminalStart during renderer start) */
 		expect(await harness.setTuiMode("fullscreen")).toBe(true);
 		expect(events.some((ev) => ev.reason === "switchTuiMode" && ev.isFullscreen)).toBe(true);
 		expect(events.some((ev) => ev.reason === "beforeTerminalStart" && ev.isFullscreen)).toBe(true);
@@ -572,30 +571,25 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(geoAfterFs?.boxRect.y).toBe(3);
 		expect(geoAfterFs?.railRect).toBeDefined();
 
-		/* setLayoutRoot on the active TuiAltScreen notifies subscribers */
 		const rawAlt = unwrapHostTui(runtime.tui) as TuiAltScreen;
 		const countBeforeSetLayout = events.length;
 		rawAlt.setLayoutRoot(Reflect.get(rawAlt, "layoutRoot") as Parameters<TuiAltScreen["setLayoutRoot"]>[0]);
 		expect(events.slice(countBeforeSetLayout).some((ev) => ev.reason === "setLayoutRoot")).toBe(true);
 
-		/* stop() + start() triggers beforeTerminalStart notification */
 		const countBeforeRestart = events.length;
 		runtime.tui.stop();
 		runtime.tui.start();
 		expect(events.slice(countBeforeRestart).some((ev) => ev.reason === "beforeTerminalStart")).toBe(true);
 
-		/* fullscreen -> regular detaches viewport geometry */
 		expect(await harness.setTuiMode("regular")).toBe(true);
 		expect(events.at(-1)).toMatchObject({ reason: "switchTuiMode", isFullscreen: false, disposed: false });
 		expect(getActiveViewportGeometry(runtime.tui)).toBeUndefined();
 
-		/* Unsubscribing stops further notifications */
 		unsubscribe();
 		const countAfterUnsub = events.length;
 		expect(await harness.setTuiMode("fullscreen")).toBe(true);
 		expect(events.length).toBe(countAfterUnsub);
 
-		/* Hot /reload disposes previous runtime and mounts fresh viewport slots cleanly */
 		const postSwitchEvents: HostModeSnapshot["reason"][] = [];
 		runtime.onModeChange((snapshot) => {
 			postSwitchEvents.push(snapshot.reason);
@@ -608,7 +602,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(reloadedRuntime.isFullscreen).toBe(true);
 		expect(getActiveViewportGeometry(reloadedRuntime.tui)?.boxRect.y).toBe(3);
 
-		/* Verify hooks did not stack: switch regular -> fullscreen once emits exactly one switchTuiMode event */
 		const reloadEvents: HostModeSnapshot["reason"][] = [];
 		const unsubReloaded = reloadedRuntime.onModeChange((snapshot) => {
 			reloadEvents.push(snapshot.reason);
@@ -665,7 +658,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 
 		const scroll = getActiveHostRuntime()!.scroll!;
 
-		/* Scroll past the thinking and tool blocks so lead-paragraph-1 is scrolled above scrollTop and ANCHOR_SENTINEL_ROW_A sits in view */
 		let anchorRow = -1;
 		for (let top = 1; top <= 80; top += 1) {
 			scroll.scrollTo(top, { disableFollow: true });
@@ -679,7 +671,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(anchorRow).toBeGreaterThanOrEqual(8);
 		expect(scroll.isFollowingEnd).toBe(false);
 
-		/* 1. Ctrl+T (app.thinking.toggle) collapses/expands thinking above viewport while keeping anchorRow stable */
 		const topBeforeThinking = scroll.scrollTop;
 		await harness.pressKey("\x14");
 		const afterThinkingHit = harness.screen().findText("ANCHOR_SENTINEL_ROW_A");
@@ -690,7 +681,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		await harness.pressKey("\x14");
 		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(anchorRow);
 
-		/* 2. Ctrl+O (app.tools.expand) expands/collapses tool output above viewport while keeping anchorRow stable */
 		const topBeforeTools = scroll.scrollTop;
 		await harness.pressKey("\x0f");
 		const afterToolsHit = harness.screen().findText("ANCHOR_SENTINEL_ROW_A");
@@ -701,7 +691,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		await harness.pressKey("\x0f");
 		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(anchorRow);
 
-		/* 3. Expanding a Tool Density group keeps its anchored header row stable on screen */
 		let groupRow = -1;
 		for (let top = 0; top <= 60; top += 1) {
 			scroll.scrollTo(top, { disableFollow: true });
@@ -717,7 +706,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(harness.screen().text()).toContain("Read alpha.txt");
 		expect(harness.screen().findText("Explored 2 files")?.row).toBe(groupRow);
 
-		/* 4. Toggling Silent Mode on and off while scrolled mid-transcript keeps ANCHOR_SENTINEL_ROW_A anchored */
 		let silentAnchorRow = -1;
 		for (let top = 1; top <= 80; top += 1) {
 			scroll.scrollTo(top, { disableFollow: true });
