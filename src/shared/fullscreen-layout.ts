@@ -12,6 +12,13 @@ import {
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { getThemeSurfacePalette, themeFgRgb } from "./ansi.ts";
+import {
+	findScrollViewLayoutBox,
+	getRenderedOverlayLayouts,
+	isCoveredByRenderedOverlay,
+	type LayoutBoxNode,
+	type LayoutRect,
+} from "./host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
 
 export const OUTER_CANVAS_MARGIN = 2;
@@ -62,22 +69,6 @@ export interface StickyPushOffset {
 	readonly pushOffset: number;
 	readonly visibleHeight: number;
 	readonly distanceToNext: number;
-}
-
-export interface LayoutRect {
-	readonly x: number;
-	readonly y: number;
-	readonly width: number;
-	readonly height: number;
-}
-
-export interface LayoutBoxNode {
-	readonly component: unknown;
-	readonly rect: LayoutRect;
-	readonly clip: LayoutRect;
-	readonly children?: readonly LayoutBoxNode[];
-	readonly scrollView?: ScrollView;
-	readonly scrollContentLines?: readonly string[];
 }
 
 export interface CompositedFrameGeometry {
@@ -327,19 +318,6 @@ function stripItermUpwardBleed(line: string, rowOffsetFromStickyBottom: number):
 	return moveUpRows > rowOffsetFromStickyBottom ? stripInlineImageSequences(line) : line;
 }
 
-export function findScrollViewLayoutBox(
-	box: LayoutBoxNode | undefined,
-	scroll: ScrollView,
-): LayoutBoxNode | undefined {
-	if (!box) return undefined;
-	if (box.scrollView === scroll || box.component === scroll) return box;
-	for (const child of box.children ?? []) {
-		const found = findScrollViewLayoutBox(child, scroll);
-		if (found) return found;
-	}
-	return undefined;
-}
-
 function decodeButtonName(button: number): "left" | "middle" | "right" | "none" {
 	switch (button & 3) {
 		case 0:
@@ -378,24 +356,6 @@ function createChromeMouseEvent(
 		ctrl: (rawButton & 16) !== 0,
 		...(type === "click" ? { clickCount: 1 } : {}),
 	};
-}
-
-export function isCoveredByRenderedOverlay(self: any, screenX: number, screenY: number): boolean {
-	const layouts = self?.renderedOverlayLayouts;
-	if (!Array.isArray(layouts)) return false;
-	for (let i = layouts.length - 1; i >= 0; i--) {
-		const layout = layouts[i];
-		if (
-			layout &&
-			screenX >= layout.col &&
-			screenX < layout.col + layout.width &&
-			screenY >= layout.row &&
-			screenY < layout.row + layout.height
-		) {
-			return true;
-		}
-	}
-	return false;
 }
 
 function isCoveredByScrollToEndIndicator(self: any, screenX: number, screenY: number): boolean {
@@ -821,12 +781,7 @@ export class ViewportChromeCompositor {
 			return postSelection;
 		}
 
-		const overlayLayouts: ReadonlyArray<{
-			row: number;
-			col: number;
-			width: number;
-			height: number;
-		}> = Array.isArray(self?.renderedOverlayLayouts) ? self.renderedOverlayLayouts : [];
+		const overlayLayouts = getRenderedOverlayLayouts(self);
 
 		if (isPrimaryScrollSelection) {
 			if (overlayLayouts.length === 0) return postSelection;

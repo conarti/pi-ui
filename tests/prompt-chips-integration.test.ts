@@ -10,7 +10,8 @@ import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import type { PersistedPromptChipsPayload } from "../src/features/prompt-chips/registry.ts";
 import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
 import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
-import { getActiveHostRuntime, type HostClipboardProvider } from "../src/shared/host-runtime.ts";
+import type { HostClipboardProvider } from "../src/shared/host-os-adapters.ts";
+import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import {
 	createInteractiveHarness,

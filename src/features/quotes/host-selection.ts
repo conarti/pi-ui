@@ -6,19 +6,19 @@ import {
 	visibleWidth,
 	type TUI,
 } from "@earendil-works/pi-tui";
+import { copyToClipboard } from "../../shared/host-os-adapters.ts";
+import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import {
 	findScrollViewLayoutBox,
 	isCoveredByRenderedOverlay,
-} from "../../shared/fullscreen-layout.ts";
-import {
-	getActiveHostRuntime,
 	isSameHostTui,
+	readLayoutRoot,
 	unwrapHostTui,
-} from "../../shared/host-runtime.ts";
+} from "../../shared/host-tui-tree.ts";
 import { t } from "../../shared/i18n.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
-import { copyToClipboard, hookMethod } from "../../shared/runtime-hooks.ts";
+import { hookMethod } from "../../shared/runtime-hooks.ts";
 import {
 	extractCleanSelectionText,
 	type SelectedTranscriptLine,
@@ -28,8 +28,6 @@ import {
 	type SelectionPointGeometry,
 } from "./selection-core.ts";
 import type { SelectionQuoteOverlayController } from "./selection-popup.ts";
-
-type LayoutRootNode = Parameters<typeof findScrollViewLayoutBox>[0];
 
 interface RawSelectionPoint {
 	readonly row: number;
@@ -81,12 +79,6 @@ export function copySelectionAndFlash(selectedText: string, tui: TUI): void {
 	invokeHostMethod(renderer, "clearTextSelection");
 	invokeHostMethod(renderer, "flash", t("quotes.selectionPopup.copied"), 1200);
 	invokeHostMethod(renderer, "requestRender");
-}
-
-function readLayoutRoot(renderer: TuiAltScreen): LayoutRootNode {
-	const layout = Reflect.get(renderer, "currentLayout");
-	if (!isObjectRecord(layout)) return undefined;
-	return Reflect.get(layout, "root") as LayoutRootNode;
 }
 
 function readSelectionPoint(value: unknown): RawSelectionPoint | undefined {

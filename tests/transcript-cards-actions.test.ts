@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { resetCapabilitiesCache, setCapabilities, setCapabilityOverrides } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
-import { defaultHostExternalOpener, getActiveHostRuntime } from "../src/shared/host-runtime.ts";
+import { defaultHostExternalOpener } from "../src/shared/host-os-adapters.ts";
+import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import {
 	createAssistantMessageEventStream,
 	createInteractiveHarness,

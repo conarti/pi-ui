@@ -16,7 +16,8 @@ import {
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
-import { findChatContainer, getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
+import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
+import { findChatContainer, getContainerChildLines } from "../../shared/host-tui-tree.ts";
 import { withPiUiConfigRenderPass } from "../../shared/pi-ui-config.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
 import { captureViewport, isHostComponentKind } from "../../shared/viewport-anchor.ts";
@@ -488,7 +489,7 @@ export class ToolGroupController {
 				!isSilentModeActive() &&
 				isGroupStyle(style) &&
 				typeof event?.width === "number" &&
-				(self as { childLines?: { width?: number } }).childLines?.width !== event.width
+				getContainerChildLines(self)?.width !== event.width
 			) {
 				self.render(event.width);
 			}

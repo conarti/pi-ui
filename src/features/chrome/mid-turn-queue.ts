@@ -26,7 +26,8 @@ import {
 	installHostComponentMargins,
 	markSelfMarginedComponent,
 } from "../../shared/host-margins.ts";
-import { getActiveHostRuntime, getFocusedHostComponent } from "../../shared/host-runtime.ts";
+import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { getFocusedHostComponent } from "../../shared/host-tui-tree.ts";
 import {
 	captureActiveInteractiveMode,
 	executeHostSendNow,

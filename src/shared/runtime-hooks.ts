@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { getGlobalSlot } from "./global-slot.ts";
 
 export type MethodBehavior = (self: any, args: any[], original: (...args: any[]) => any) => any;
 export type LegacyHookMarker = string | symbol;
@@ -16,8 +16,8 @@ function isHookRecord(value: unknown): value is HookRecord {
 }
 
 /**
- * Reload-safe prototype method hook: wraps `target[method]` once per process
- * and hot-swaps `behavior` across `/reload` calls without stacking wrappers.
+ * Безопасный для `/reload` перехват метода прототипа: оборачивает `target[method]` один раз
+ * за жизнь процесса и подменяет обработчик `behavior` на месте без наращивания цепочки обёрток.
  */
 export function hookMethod(
 	target: object,
@@ -74,54 +74,6 @@ export function hookMethod(
 	return true;
 }
 
-export interface RuntimeClipboardSink {
-	writeClipboardText(text: string): boolean;
-	writeHostTerminal(sequence: string): boolean;
-}
-
-const CLIPBOARD_SINK_KEY = Symbol.for("conarti.pi-ui.runtime-clipboard-sink.v1");
-
-export function registerRuntimeClipboardSink(sink: RuntimeClipboardSink | undefined): void {
-	(globalThis as Record<symbol, RuntimeClipboardSink | undefined>)[CLIPBOARD_SINK_KEY] = sink;
-}
-
-function getRuntimeClipboardSink(): RuntimeClipboardSink | undefined {
-	return (globalThis as Record<symbol, RuntimeClipboardSink | undefined>)[CLIPBOARD_SINK_KEY];
-}
-
-export function copyToClipboard(text: string): void {
-	if (!text) return;
-	const sink = getRuntimeClipboardSink();
-	try {
-		if (sink?.writeClipboardText(text)) {
-			return;
-		}
-	} catch {
-		/* Ошибки пользовательского буфера обмена не должны прерывать рендер */
-		return;
-	}
-	if (process.platform === "darwin") {
-		try {
-			const child = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
-			child.on("error", () => {});
-			child.stdin?.end(text, "utf8");
-		} catch {
-			/* Переходим к резервной отправке OSC 52 */
-		}
-	}
-	try {
-		const b64 = Buffer.from(text, "utf8").toString("base64");
-		if (b64.length <= 100_000) {
-			const osc52 = `\x1b]52;c;${b64}\x07`;
-			if (!sink?.writeHostTerminal(osc52)) {
-				process.stdout.write(osc52);
-			}
-		}
-	} catch {
-		/* Игнорируем сбои записи в поток вывода */
-	}
-}
-
 interface CopyFeedbackTimerEntry<TTarget extends object> {
 	readonly target: TTarget;
 	readonly timer: ReturnType<typeof setTimeout>;
@@ -142,16 +94,8 @@ export function createCopyFeedbackTimerRegistry<
 	resetTarget: (target: TTarget) => void,
 ): CopyFeedbackTimerRegistry<TTarget> {
 	const key = Symbol.for(symbolName);
-	const getSet = (): Set<CopyFeedbackTimerEntry<TTarget>> => {
-		const g = globalThis as Record<
-			symbol,
-			Set<CopyFeedbackTimerEntry<TTarget>> | undefined
-		>;
-		if (!g[key]) {
-			g[key] = new Set();
-		}
-		return g[key]!;
-	};
+	const getSet = (): Set<CopyFeedbackTimerEntry<TTarget>> =>
+		getGlobalSlot(key, () => new Set<CopyFeedbackTimerEntry<TTarget>>());
 
 	return {
 		arm(target, onExpire, delayMs = 1300) {
@@ -198,11 +142,7 @@ interface HoverTracker {
 const HOVER_KEY = Symbol.for("conarti.pi-ui.hover-tracker.v1");
 
 function getHoverTracker(): HoverTracker {
-	const g = globalThis as Record<symbol, HoverTracker | undefined>;
-	if (!g[HOVER_KEY]) {
-		g[HOVER_KEY] = { owner: null };
-	}
-	return g[HOVER_KEY]!;
+	return getGlobalSlot<HoverTracker>(HOVER_KEY, () => ({ owner: null }));
 }
 
 export function claimHover(owner: unknown, onClear: () => void): void {

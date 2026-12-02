@@ -32,8 +32,7 @@ const ALLOWED_FS_ONLY_SRC_FILES = [
 
 const ALLOWED_CHILD_PROCESS_ONLY_SRC_FILES = [
 	"src/features/chrome/header.ts",
-	"src/shared/host-runtime.ts",
-	"src/shared/runtime-hooks.ts",
+	"src/shared/host-os-adapters.ts",
 ];
 
 const ALLOWED_FS_AND_CHILD_PROCESS_SRC_FILES = [
@@ -60,14 +59,9 @@ const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 	"src/shared/animation-scheduler.ts",
 	"src/shared/ansi.ts",
 	"src/shared/extension-superseder.ts",
-	"src/shared/host-margins.ts",
-	"src/shared/host-runtime.ts",
 	"src/shared/i18n.ts",
 	"src/shared/keyboard-layout.ts",
-	"src/shared/modal-card.ts",
-	"src/shared/runtime-hooks.ts",
 	"src/shared/slot-arbitration.ts",
-	"src/shared/viewport-anchor.ts",
 ];
 
 const PURE_UNIT_TEST_FILES = [

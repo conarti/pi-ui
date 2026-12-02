@@ -10,7 +10,24 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { HStack, ScrollView, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
-import { getActiveHostRuntime, unwrapHostTui } from "../src/shared/host-runtime.ts";
+import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
+import {
+	findChatContainer,
+	findPrimaryScroll,
+	findRenderedOverlayRect,
+	findScrollViewLayoutBox,
+	getContainerChildLines,
+	getFocusedHostComponent,
+	getRenderedOverlayLayouts,
+	getTopmostVisibleOverlay,
+	isCoveredByRenderedOverlay,
+	isSameHostTui,
+	pruneComponentFromRenderedOverlays,
+	pruneOrphanedProbeOverlays,
+	readLayoutRoot,
+	resolveComponentScreenY,
+	unwrapHostTui,
+} from "../src/shared/host-tui-tree.ts";
 import { hookMethod } from "../src/shared/runtime-hooks.ts";
 import {
 	createInteractiveHarness,
@@ -395,5 +412,75 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 
 		const rootChildren = (harness.tui as unknown as { children?: Array<{ children?: unknown[] }> }).children ?? [];
 		expect(rootChildren[5]?.children ?? []).toEqual([]);
+	});
+
+	it("inspects real InteractiveMode layout tree, container childLines, and rendered overlays via host-tui-tree", async () => {
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 100,
+			height: 28,
+			responses: [fauxAssistantMessage("Centralized TUI tree inspection reply.")],
+		});
+
+		await harness.submitInput("Inspect host tree");
+
+		const runtime = getActiveHostRuntime()!;
+		const rawRenderer = unwrapHostTui(runtime.tui);
+		expect(isSameHostTui(runtime.tui, rawRenderer)).toBe(true);
+		expect(isSameHostTui(runtime.tui, undefined)).toBe(false);
+
+		const focused = getFocusedHostComponent(runtime.tui);
+		expect(focused).toBeTruthy();
+		expect(resolveComponentScreenY(runtime.tui, runtime.scroll!)).toBe(3);
+		expect(resolveComponentScreenY(runtime.tui, {})).toBeUndefined();
+
+		const layoutRoot = readLayoutRoot(runtime.tui);
+		expect(layoutRoot).toBeDefined();
+		const scrollBox = findScrollViewLayoutBox(layoutRoot, runtime.scroll!);
+		expect(scrollBox?.rect.y).toBe(3);
+		expect(scrollBox?.scrollContentLines?.length ?? 0).toBeGreaterThan(0);
+
+		const layoutHostRoot = Reflect.get(rawRenderer, "layoutRoot");
+		expect(findPrimaryScroll(layoutHostRoot as never)).toBe(runtime.scroll);
+		expect(findChatContainer(runtime.tui, runtime.scroll)).toBe(runtime.chatContainer);
+
+		const childLines = getContainerChildLines(runtime.chatContainer);
+		expect(childLines).toBeDefined();
+		expect(childLines!.width).toBeGreaterThan(0);
+		expect(childLines!.lines.length).toBeGreaterThan(0);
+
+		/* Реальный неблокирующий оверлей виден в renderedOverlayLayouts, но не считается блокирующей модалкой */
+		const probeComponent = {
+			invalidate() {},
+			render: () => ["probe overlay"],
+		};
+		const probeHandle = runtime.tui.showOverlay(probeComponent, {
+			nonCapturing: true,
+			col: 10,
+			row: 6,
+			width: 16,
+		});
+		harness.flushFrame();
+
+		expect(getTopmostVisibleOverlay(runtime.tui)).toBeUndefined();
+		const probeRect = findRenderedOverlayRect(runtime.tui, probeComponent);
+		expect(probeRect).toMatchObject({ col: 10, row: 6, width: 16, height: 1 });
+		expect(isCoveredByRenderedOverlay(runtime.tui, 12, 6)).toBe(true);
+		expect(isCoveredByRenderedOverlay(runtime.tui, 1, 6)).toBe(false);
+		expect(getRenderedOverlayLayouts(runtime.tui).some((item) => item.entry?.component === probeComponent)).toBe(
+			true,
+		);
+
+		pruneComponentFromRenderedOverlays(runtime.tui, probeComponent);
+		expect(findRenderedOverlayRect(runtime.tui, probeComponent)).toBeUndefined();
+		expect(isCoveredByRenderedOverlay(runtime.tui, 12, 6)).toBe(false);
+		probeHandle.hide();
+		pruneOrphanedProbeOverlays(runtime.tui, false);
+
+		/* Открытие реальной Command Palette регистрируется как getTopmostVisibleOverlay */
+		await harness.sendInput("\x0b");
+		expect(getTopmostVisibleOverlay(runtime.tui)).toBeDefined();
+		await harness.sendInput("\x1b");
+		expect(getTopmostVisibleOverlay(runtime.tui)).toBeUndefined();
 	});
 });

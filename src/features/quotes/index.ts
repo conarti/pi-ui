@@ -2,10 +2,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isKeyRelease, matchesKey } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getActiveComposerEditor } from "../../shared/composer-port.ts";
-import {
-	getActiveHostRuntime,
-	resolveActiveClipboardProvider,
-} from "../../shared/host-runtime.ts";
+import { resolveActiveClipboardProvider } from "../../shared/host-os-adapters.ts";
+import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord, registerOptionShortcutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";

@@ -7,7 +7,8 @@ import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
 import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
 import { parseAnsiColorRgb, rgbHueDegrees } from "../src/shared/ansi.ts";
-import { getActiveHostRuntime, unwrapHostTui } from "../src/shared/host-runtime.ts";
+import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
+import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { updatePiUiUserConfig } from "../src/shared/pi-ui-config.ts";
 import {

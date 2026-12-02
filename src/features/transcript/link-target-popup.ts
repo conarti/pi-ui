@@ -1,14 +1,14 @@
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { getActiveHostRuntime, resolveActiveExternalOpener } from "../../shared/host-runtime.ts";
+import { copyToClipboard, resolveActiveExternalOpener } from "../../shared/host-os-adapters.ts";
+import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import {
 	createClickedHoverPopup,
 	createFramedHoverPopupComponent,
 } from "../../shared/hover-popup.ts";
 import { t } from "../../shared/i18n.ts";
 import type { InspectableLinkTarget } from "../../shared/link-targets.ts";
-import { copyToClipboard } from "../../shared/runtime-hooks.ts";
 
 const LINK_POPUP_SLOT_KEY = Symbol.for("conarti.pi-ui.link-target-popup.v1");
 

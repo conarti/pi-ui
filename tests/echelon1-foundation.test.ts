@@ -10,9 +10,9 @@ import {
 } from "../src/shared/ansi.ts";
 import {
 	defaultHostExternalOpener,
-	getActiveHostRuntime,
 	resolveActiveExternalOpener,
-} from "../src/shared/host-runtime.ts";
+} from "../src/shared/host-os-adapters.ts";
+import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { loadPiUiUserConfig } from "../src/shared/pi-ui-config.ts";
 import { getSessionWorkflow } from "../src/shared/session-workflow.ts";
 import {

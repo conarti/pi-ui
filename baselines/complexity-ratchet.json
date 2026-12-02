@@ -51,20 +51,13 @@
 		"maxDoubleCasts": 1
 	},
 	"src/shared/fullscreen-layout.ts": {
-		"maxLines": 1063,
+		"maxLines": 1022,
 		"complexity": 101,
 		"maxDepth": 9,
 		"maxParams": 9,
 		"allowLegacyExplicitAny": true,
 		"maxLinesPerFunction": 222,
 		"maxDoubleCasts": 1
-	},
-	"src/shared/host-runtime.ts": {
-		"maxLines": 950,
-		"maxLinesPerFunction": 232,
-		"allowLegacyExplicitAny": true,
-		"complexity": 35,
-		"maxDoubleCasts": 4
 	},
 	"src/shared/keyboard-layout.ts": {
 		"complexity": 74,

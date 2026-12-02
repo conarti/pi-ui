@@ -6,14 +6,11 @@ import type {
 	ComposerHooks,
 	ComposerPointerInfo,
 } from "../../shared/composer-port.ts";
-import { resolveComponentScreenY } from "../../shared/host-layout.ts";
-import {
-	getActiveHostRuntime,
-	resolveActiveClipboardProvider,
-} from "../../shared/host-runtime.ts";
+import { copyToClipboard, resolveActiveClipboardProvider } from "../../shared/host-os-adapters.ts";
+import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { resolveComponentScreenY } from "../../shared/host-tui-tree.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import { copyToClipboard } from "../../shared/runtime-hooks.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	extractPastedImageFilesSync,

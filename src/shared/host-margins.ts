@@ -16,6 +16,8 @@ import {
 } from "@earendil-works/pi-tui";
 import { getActiveComposerEditor } from "./composer-port.ts";
 import { computeOuterCanvasMargin } from "./fullscreen-layout.ts";
+import { getGlobalSlot } from "./global-slot.ts";
+import { getContainerChildLines } from "./host-tui-tree.ts";
 import { hookMethod } from "./runtime-hooks.ts";
 import { isSlotOwnedByPiUi } from "./slot-arbitration.ts";
 
@@ -40,28 +42,18 @@ interface RenderCacheEntry {
 	readonly outLines: readonly string[];
 }
 
-function getOrInitGlobal<T>(key: symbol, create: () => T): T {
-	const g = globalThis as Record<symbol, T | undefined>;
-	let value = g[key];
-	if (value === undefined) {
-		value = create();
-		g[key] = value;
-	}
-	return value;
-}
-
 /**
  * Помечает компонент `@conarti/pi-ui`, который уже рисует собственные внешние поля
  * `computeOuterCanvasMargin(width)` и не должен оборачиваться повторно.
  */
 export function markSelfMarginedComponent<T extends object>(component: T): T {
-	getOrInitGlobal(SELF_MARGINED_COMPONENTS_KEY, () => new WeakSet<object>()).add(component);
+	getGlobalSlot(SELF_MARGINED_COMPONENTS_KEY, () => new WeakSet<object>()).add(component);
 	return component;
 }
 
 export function isSelfMarginedComponent(component: unknown): boolean {
 	if (typeof component !== "object" || component === null) return false;
-	return getOrInitGlobal(SELF_MARGINED_COMPONENTS_KEY, () => new WeakSet<object>()).has(component);
+	return getGlobalSlot(SELF_MARGINED_COMPONENTS_KEY, () => new WeakSet<object>()).has(component);
 }
 
 function sameLineContents(a: readonly string[], b: readonly string[]): boolean {
@@ -270,7 +262,7 @@ class InsetHostComponent implements Component {
 }
 
 function getOrCreateInsetWrapper(child: Component): InsetHostComponent {
-	const cache = getOrInitGlobal(INSET_WRAPPERS_KEY, () => new WeakMap<Component, InsetHostComponent>());
+	const cache = getGlobalSlot(INSET_WRAPPERS_KEY, () => new WeakMap<Component, InsetHostComponent>());
 	let wrapped = cache.get(child);
 	if (!wrapped) {
 		wrapped = new InsetHostComponent(child);
@@ -326,7 +318,7 @@ function bindHostContainerMargins(
 	hookMethod(container, "handleMouse", `hostMargins.${kind}.mouse`, (self, args, original) => {
 		const hostContainer = self as Container;
 		const event = args[0] as { width?: number } | undefined;
-		const cachedLines = Reflect.get(hostContainer, "childLines") as { readonly width?: number } | undefined;
+		const cachedLines = getContainerChildLines(hostContainer);
 		if (
 			typeof event?.width === "number" &&
 			cachedLines?.width !== event.width &&

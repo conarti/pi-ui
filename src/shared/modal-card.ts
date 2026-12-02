@@ -25,30 +25,36 @@ import {
 	type RgbTuple,
 	type ThemeSurfacePalette,
 } from "./ansi.ts";
+import { getGlobalSlot } from "./global-slot.ts";
+import { getTopmostVisibleOverlay } from "./host-tui-tree.ts";
 import { createBracketedPasteTracker, matchesLayoutChord } from "./keyboard-layout.ts";
 import { claimHover } from "./runtime-hooks.ts";
 import { requestRender } from "./ui-action-bridge.ts";
 
 export { getThemeSurfacePalette, type PillVariant, type RgbTuple };
 
-type OverlayInspectableTui = TUI & {
-	getTopmostVisibleOverlay?: () => unknown;
-};
-
 const BLOCKING_DIALOG_COUNT_SYMBOL = Symbol.for("conarti.pi-ui.blocking-dialog-count.v1");
 
+interface BlockingDialogSlot {
+	count: number;
+}
+
+function getBlockingDialogSlot(): BlockingDialogSlot {
+	return getGlobalSlot<BlockingDialogSlot>(BLOCKING_DIALOG_COUNT_SYMBOL, () => ({ count: 0 }));
+}
+
 function getBlockingDialogCount(): number {
-	const value = (globalThis as Record<PropertyKey, unknown>)[BLOCKING_DIALOG_COUNT_SYMBOL];
-	return typeof value === "number" && value > 0 ? value : 0;
+	const count = getBlockingDialogSlot().count;
+	return count > 0 ? count : 0;
 }
 
 function setBlockingDialogCount(next: number): void {
-	(globalThis as Record<PropertyKey, unknown>)[BLOCKING_DIALOG_COUNT_SYMBOL] = Math.max(0, next);
+	getBlockingDialogSlot().count = Math.max(0, next);
 }
 
 /**
- * Registers a non-overlay blocking dialog (such as the model-driven questionnaire)
- * while it is mounted so user-invoked Modal Cards treat it as an active blocking modal.
+ * Регистрирует не-оверлейный блокирующий диалог (например, анкету `ask_user`),
+ * чтобы пользовательские `Modal Card` и `Hover Popup` учитывали его как активную модалку.
  */
 export function registerBlockingDialog(): () => void {
 	setBlockingDialogCount(getBlockingDialogCount() + 1);
@@ -61,16 +67,12 @@ export function registerBlockingDialog(): () => void {
 }
 
 /**
- * Returns true when a capturing modal overlay or registered blocking dialog is currently visible.
- * Non-capturing overlays (such as Hover Popup previews) and hidden overlays are ignored.
+ * Возвращает `true`, если виден захватывающий фокус оверлей или зарегистрированный блокирующий диалог.
+ * Незахватывающие `Hover Popup` и скрытые оверлеи игнорируются.
  */
 export function hasBlockingModalOverlay(tui: TUI): boolean {
 	if (getBlockingDialogCount() > 0) return true;
-	const inspectable = tui as OverlayInspectableTui;
-	if (typeof inspectable.getTopmostVisibleOverlay === "function") {
-		return Boolean(inspectable.getTopmostVisibleOverlay());
-	}
-	return false;
+	return Boolean(getTopmostVisibleOverlay(tui));
 }
 
 const NOOP_COMPONENT: Component = {
