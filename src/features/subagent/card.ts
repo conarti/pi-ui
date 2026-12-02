@@ -428,7 +428,7 @@ function createCachedCardComponent(
 }
 
 /**
- * Создаёт компонент заголовка карточки `Subagent` (статус, роль, `[model · thinking]`, `[Background]`, превью задачи).
+ * Creates the `Subagent` card header component (status glyph, role, `[model · thinking]`, `[Background]`, task preview).
  */
 export function createSubagentCallComponent(
 	args: SubagentCallArgsLike,
@@ -455,8 +455,8 @@ export interface SubagentResultRenderMeta {
 }
 
 /**
- * Создаёт компонент тела карточки `Subagent` (живая подписка по `runId`, кнопка `[Stop]`, сводка и телеметрия)
- * с референсным кэшированием строк (ADR-0008).
+ * Creates the `Subagent` card body component (live `runId` subscription, `[Stop]` control, summary, telemetry)
+ * with referential line caching (`ADR-0008`).
  */
 export function createSubagentResultComponent(
 	rawDetails: unknown,
@@ -537,8 +537,8 @@ function extractMessageText(content: SubagentNotificationMessageLike["content"])
 }
 
 /**
- * Создаёт сворачиваемую карточку уведомления о завершении фонового `Subagent` (`pi.registerMessageRenderer`)
- * с референсным кэшированием строк (ADR-0008).
+ * Creates the collapsible background `Subagent` completion notification card (`pi.registerMessageRenderer`)
+ * with referential line caching (`ADR-0008`).
  */
 export function createSubagentNotificationComponent(
 	message: SubagentNotificationMessageLike,

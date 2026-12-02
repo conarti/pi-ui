@@ -323,8 +323,8 @@ function writePrivateTempFile(prefix: string, fileName: string, content: string)
 }
 
 /**
- * Создаёт приватный (`0o600`) временный файл `outputPath` для фонового запуска `Subagent`
- * и возвращает порт инкрементальной перезаписи внутри граничного модуля `runner.ts`.
+ * Creates a private (`0o600`) temporary `outputPath` file for a background `Subagent` run
+ * and returns an incremental overwrite port inside the `runner.ts` edge boundary.
  */
 export function createSubagentOutputSink(
 	runId: string,
@@ -342,7 +342,7 @@ export function createSubagentOutputSink(
 			try {
 				writeFileSync(created.filePath, content, { encoding: "utf8", mode: 0o600 });
 			} catch {
-				/* Игнорируем сбои записи во временный файл после очистки ОС */
+				/* Ignore transient write errors if the OS cleaned up tempdir during shutdown */
 			}
 		},
 	};

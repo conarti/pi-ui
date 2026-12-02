@@ -75,7 +75,7 @@ function appendStepsMarkdown(lines: string[], steps: readonly SubagentToolStep[]
 }
 
 /**
- * Формирует полный Markdown-документ фонового запуска `Subagent` для записи в `outputPath`.
+ * Formats the full Markdown document for a background `Subagent` run persisted to `outputPath`.
  */
 export function formatBackgroundOutputDocument(
 	details: SubagentDetails,
@@ -127,7 +127,7 @@ export function formatBackgroundOutputDocument(
 }
 
 /**
- * Формирует лаконичный ответ `tool_result` при запуске `subagent` с `run_in_background: true`.
+ * Formats the concise `tool_result` text returned immediately when `run_in_background: true` launches.
  */
 export function formatBackgroundLaunchText(details: SubagentDetails): string {
 	const target = isSubagentBatchDetails(details)
@@ -144,7 +144,7 @@ export function formatBackgroundLaunchText(details: SubagentDetails): string {
 }
 
 /**
- * Формирует сообщение пробуждения сессии при естественном завершении фонового `Subagent`.
+ * Formats the session wakeup message delivered when a background `Subagent` settles naturally.
  */
 export function formatBackgroundWakeupContent(
 	details: SubagentDetails,
@@ -158,7 +158,7 @@ export function formatBackgroundWakeupContent(
 }
 
 /**
- * Формирует запись контекста при остановке фонового `Subagent` пользователем через `[Stop]`.
+ * Formats the context notice recorded when the user stops a background `Subagent` via `[Stop]`.
  */
 export function formatUserCancelledContextText(details: SubagentDetails): string {
 	return `Background Subagent run \`${details.runId}\` was stopped by the user (${formatDetailsHeadline(details)}; status: aborted; outputPath: ${details.outputPath}).`;
@@ -187,7 +187,7 @@ function formatRunningProgressPreview(details: SubagentDetails): string {
 }
 
 /**
- * Формирует неблокирующий текстовый снимок `action: "status"` для фонового запуска.
+ * Formats a non-blocking `action: "status"` snapshot for a background `Subagent` run.
  */
 export function formatBackgroundStatusReport(
 	entry: BackgroundRunSnapshotView,
@@ -209,7 +209,7 @@ export function formatBackgroundStatusReport(
 }
 
 /**
- * Формирует неблокирующий список всех фоновых запусков сессии (`action: "list"`).
+ * Formats the non-blocking list of all background `Subagent` runs in the session (`action: "list"`).
  */
 export function formatBackgroundListReport(
 	entries: readonly BackgroundRunSnapshotView[],

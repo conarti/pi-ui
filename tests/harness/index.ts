@@ -62,14 +62,27 @@ export const ZERO_USAGE = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 } as const;
 
+export interface WaitForConditionOptions {
+	readonly timeoutMs?: number;
+	readonly label?: string;
+}
+
 export async function waitForCondition(
 	predicate: () => boolean,
-	timeoutMs = 1500,
+	timeoutOrOptions?: number | WaitForConditionOptions,
 ): Promise<void> {
+	const rawTimeout =
+		typeof timeoutOrOptions === "number"
+			? timeoutOrOptions
+			: (timeoutOrOptions?.timeoutMs ?? 1500);
+	const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 0 ? rawTimeout : 1500;
+	const label = typeof timeoutOrOptions === "object" ? timeoutOrOptions?.label : undefined;
 	const deadline = Date.now() + timeoutMs;
 	while (!predicate()) {
 		if (Date.now() > deadline) {
-			throw new Error("Timed out waiting for condition");
+			throw new Error(
+				label ? `Timed out waiting for condition: ${label}` : "Timed out waiting for condition",
+			);
 		}
 		await new Promise<void>((resolve) => setTimeout(resolve, 5));
 	}

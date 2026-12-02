@@ -9,6 +9,7 @@ interface FileRatchetEntry {
 	readonly maxLines?: number;
 	readonly maxDoubleCasts?: number;
 	readonly maxLineComments?: number;
+	readonly maxCyrillicComments?: number;
 	readonly allowLegacyExplicitAny?: boolean;
 }
 
@@ -19,7 +20,7 @@ const BANNED_FAKE_HOST_PATTERNS = [
 	},
 ];
 
-/* Только перечисленные граничные модули могут обращаться к node:fs и node:child_process (ADR-0008) */
+/* Only listed edge modules may import node:fs and node:child_process (ADR-0008) */
 const ALLOWED_FS_ONLY_SRC_FILES = [
 	"src/features/prompt-chips/clipboard.ts",
 	"src/features/prompt-suggestion/supersede-external.ts",
@@ -42,7 +43,7 @@ const ALLOWED_FS_AND_CHILD_PROCESS_SRC_FILES = [
 	"src/features/subagent/runner.ts",
 ];
 
-/* Замороженный список модулей с прямым доступом к globalThis; новые процессные слоты идут через getGlobalSlot() */
+/* Frozen allowlist for direct globalThis access; new process-wide slots must use getGlobalSlot() */
 const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 	"src/shared/global-slot.ts",
 	"src/features/outline-rail/index.ts",
@@ -131,8 +132,14 @@ const ratchetOverrides: NonNullable<OxlintConfig["overrides"]> = Object.entries(
 	if (entry.maxDoubleCasts !== undefined) {
 		rules["pi-ui/no-double-cast"] = ["error", { maxPerFile: entry.maxDoubleCasts }];
 	}
-	if (entry.maxLineComments !== undefined) {
-		rules["pi-ui/comment-discipline"] = ["error", { maxLineComments: entry.maxLineComments }];
+	if (entry.maxLineComments !== undefined || entry.maxCyrillicComments !== undefined) {
+		rules["pi-ui/comment-discipline"] = [
+			"error",
+			{
+				maxLineComments: entry.maxLineComments ?? 0,
+				maxCyrillicComments: entry.maxCyrillicComments ?? 0,
+			},
+		];
 	}
 	if (entry.allowLegacyExplicitAny) {
 		rules["typescript/no-explicit-any"] = "off";
@@ -214,7 +221,8 @@ export default defineConfig({
 		"unicorn/error-message": "error",
 		"unicorn/throw-new-error": "error",
 		"pi-ui/domain-naming": "error",
-		"pi-ui/comment-discipline": ["error", { maxLineComments: 0 }],
+		"pi-ui/comment-discipline": ["error", { maxLineComments: 0, maxCyrillicComments: 0 }],
+		"pi-ui/no-uncaught-void-promise": "error",
 	},
 	overrides: [
 		{
@@ -282,6 +290,7 @@ export default defineConfig({
 				"pi-ui/no-host-backdoors": ["error", { mode: "src" }],
 				"pi-ui/standardized-close-glyph": "error",
 				"pi-ui/self-rendered-tool-exposure": "error",
+				"pi-ui/core-ui-boundary": "error",
 			},
 		},
 		{

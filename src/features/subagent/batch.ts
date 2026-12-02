@@ -173,8 +173,7 @@ function normalizeBatchLaunch(
 }
 
 /**
- * Валидирует и нормализует входные параметры инструмента `Subagent`
- * (одиночный запуск, параллельный `tasks[]` батч, `run_in_background`, а также `status` / `cancel` / `list`).
+ * Validates and normalizes `Subagent` tool parameters (single task, `tasks[]` batch, `run_in_background`, and `status`/`cancel`/`list`).
  */
 export function normalizeSubagentToolInput(
 	input: SubagentToolInput,
@@ -262,7 +261,7 @@ interface BatchTaskCounts {
 }
 
 /**
- * Подсчитывает количество задач батча по состояниям (`done`, `running`, `pending`, `failed`, `aborted`).
+ * Tallies batch tasks across `done`, `running`, `pending`, `failed`, and `aborted` states.
  */
 export function summarizeBatchTaskCounts(
 	tasks: readonly SubagentBatchItemDetails[],
@@ -283,7 +282,7 @@ export function summarizeBatchTaskCounts(
 }
 
 /**
- * Форматирует компактные сегменты расхода токенов и стоимости (`↑in ↓out`, `Rcache`, `$cost`).
+ * Formats compact token and cost segments (`↑in ↓out`, `Rcache`, `$cost`).
  */
 export function formatUsageSegments(usage: SubagentUsage): string[] {
 	const parts: string[] = [];

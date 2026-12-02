@@ -349,7 +349,12 @@ const POPOVER_SPECS: Record<ComposerPopoverKind, PopoverKindSpec> = {
 			const picked = filterAvailableModels(ctx, searchQuery)[index];
 			if (!picked) return;
 			close();
-			void pi.setModel(picked).then(() => tui.requestRender());
+			void pi
+				.setModel(picked)
+				.then(() => tui.requestRender())
+				.catch((err: unknown) => {
+					ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
+				});
 		},
 	},
 	thinking: {

@@ -14,7 +14,7 @@
 
 ### Issue tracker
 
-Issues and specs are tracked in GitHub Issues on `conarti/pi-ui` via `gh`. See `docs/agents/issue-tracker.md`.
+Issues and specs are tracked in GitHub Issues on `conarti/pi-ui` via `gh` (off-TTY `--comments` omits the body; read with `--json` per `docs/agents/issue-tracker.md`).
 
 ### Triage labels
 

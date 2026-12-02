@@ -192,7 +192,7 @@ function abortBackgroundEntry(
 }
 
 /**
- * Создаёт начальный снимок `SubagentBatchDetails` для фонового батча `tasks[]`.
+ * Creates the initial `SubagentBatchDetails` snapshot for a background `tasks[]` batch.
  */
 export function createInitialBatchBackgroundDetails(
 	items: readonly SubagentBatchItemDetails[],
@@ -208,7 +208,7 @@ export function createInitialBatchBackgroundDetails(
 }
 
 /**
- * Возвращает список идентификаторов активных (`running`) фоновых запусков текущей сессии.
+ * Returns the active (`running`) background `Subagent` `runId`s in the current session.
  */
 export function getActiveBackgroundRunIds(): string[] {
 	const state = getRegistryState();
@@ -239,7 +239,7 @@ export type LaunchBackgroundRunResult =
 	| { readonly ok: false; readonly error: string };
 
 /**
- * Проверяет лимит в 4 одновременных фоновых запуска, выделяет `runId`, создаёт `outputPath` и регистрирует запуск.
+ * Enforces the 4-run background concurrency cap, allocates `runId`, creates `outputPath`, and registers the run.
  */
 export function launchBackgroundRunInRegistry(
 	options: LaunchBackgroundRunOptions,
@@ -283,7 +283,7 @@ export function launchBackgroundRunInRegistry(
 }
 
 /**
- * Обновляет живой прогресс фонового запуска, сбрасывает снимок в `outputPath` и инвалидирует карточку.
+ * Updates live progress for a background run, flushes `outputPath`, and invalidates subscribed TUI cards.
  */
 export function updateBackgroundRunProgress(runId: string, nextDetails: SubagentDetails): void {
 	const state = getRegistryState();
@@ -306,8 +306,8 @@ export function updateBackgroundRunProgress(runId: string, nextDetails: Subagent
 }
 
 /**
- * Завершает фоновый запуск естественным исходом (`completed`, `failed`, `max-turns`), сбрасывает полный отчёт
- * в `outputPath`, усекает inline-пробуждение > 100 000 символов до 8 000 символов и отправляет `followUp`.
+ * Settles a background run on natural completion (`completed`, `failed`, `max-turns`), flushes the full report
+ * to `outputPath`, spills inline wakeups > 100,000 chars to an 8,000-char preview, and delivers `followUp`.
  */
 export function settleBackgroundRunNaturally(
 	runId: string,
@@ -353,7 +353,7 @@ export function settleBackgroundRunNaturally(
 }
 
 /**
- * Гарантирует освобождение слота и запись ошибки в `outputPath`, если промис фонового запуска отклонился неожиданно.
+ * Releases the concurrency slot and persists failure details to `outputPath` if a detached promise rejects unexpectedly.
  */
 export function failBackgroundRunUnexpectedly(runId: string, rawError: unknown): void {
 	const state = getRegistryState();
@@ -375,7 +375,7 @@ export type BackgroundControlResult =
 	| { readonly ok: false; readonly error: string };
 
 /**
- * Неблокирующее чтение текущего состояния фонового запуска (`action: "status"`).
+ * Non-blocking status snapshot lookup for `action: "status"`.
  */
 export function getBackgroundStatusResult(
 	runId: string,
@@ -400,7 +400,7 @@ export function getBackgroundStatusResult(
 }
 
 /**
- * Неблокирующий список всех фоновых запусков текущей сессии (`action: "list"`).
+ * Non-blocking listing of all background runs in the current session (`action: "list"`).
  */
 export function getBackgroundListResult(now = Date.now()): { readonly text: string } {
 	const entries = [...getRegistryState().runs.values()];
@@ -408,7 +408,7 @@ export function getBackgroundListResult(now = Date.now()): { readonly text: stri
 }
 
 /**
- * Отмена фонового запуска моделью (`action: "cancel"`): завершает группу процессов без дублирующего `sendMessage`.
+ * Model-initiated cancellation (`action: "cancel"`): terminates the child process group without a duplicate wakeup.
  */
 export async function cancelBackgroundRunByModel(runId: string): Promise<BackgroundControlResult> {
 	const entry = getRegistryState().runs.get(runId);
@@ -430,8 +430,8 @@ export async function cancelBackgroundRunByModel(runId: string): Promise<Backgro
 }
 
 /**
- * Пользовательская остановка `[Stop]` на карточке: прерывает дочернюю группу процессов, обновляет карточку в `aborted`
- * и записывает отмену в контекст сессии с `triggerTurn: false` без запуска внеочередного хода LLM.
+ * User-initiated `[Stop]` click: terminates the child process group, updates the launch card to `aborted`,
+ * and records cancellation in session context with `triggerTurn: false`.
  */
 export function stopBackgroundRunByUser(runId: string): boolean {
 	const state = getRegistryState();
@@ -458,7 +458,7 @@ export function stopBackgroundRunByUser(runId: string): boolean {
 }
 
 /**
- * Возвращает неизменяемую ссылку на актуальный `SubagentDetails` фонового запуска для референсного кэша карточки (ADR-0008).
+ * Returns the immutable `SubagentDetails` reference for referential card render caching (`ADR-0008`).
  */
 export function getLiveBackgroundCardDetails(runId: string | undefined): SubagentDetails | undefined {
 	if (!runId) return undefined;
@@ -466,7 +466,7 @@ export function getLiveBackgroundCardDetails(runId: string | undefined): Subagen
 }
 
 /**
- * Проверяет, активен ли фоновый запуск в текущей сессии и доступен ли он для остановки кнопкой `[Stop]`.
+ * Returns `true` when `runId` is active in the current session and eligible for user `[Stop]`.
  */
 export function isBackgroundRunStoppable(runId: string | undefined): boolean {
 	if (!runId) return false;
@@ -476,7 +476,7 @@ export function isBackgroundRunStoppable(runId: string | undefined): boolean {
 }
 
 /**
- * Подписывает живую карточку транскрипта на обновления фонового запуска `runId`.
+ * Subscribes a live transcript card to state transitions on `runId`.
  */
 export function subscribeBackgroundRun(runId: string, listener: () => void): () => void {
 	const entry = getRegistryState().runs.get(runId);
@@ -490,7 +490,7 @@ export function subscribeBackgroundRun(runId: string, listener: () => void): () 
 }
 
 /**
- * Привязывает реестр к идентификатору сессии и очищает фоновые процессы при переключении сессии.
+ * Binds the registry to the active session ID and tears down background runs on session switch.
  */
 export function syncBackgroundRegistrySession(
 	sessionId: string | undefined,
@@ -509,8 +509,8 @@ export function syncBackgroundRegistrySession(
 }
 
 /**
- * Завершает все активные фоновые группы процессов (`SIGTERM` → `SIGKILL`), сбрасывает состояние сессии
- * и блокирует поздние уведомления завершения.
+ * Terminates all active background process groups (`SIGTERM` -> `SIGKILL`), clears session state,
+ * and suppresses late completion wakeups.
  */
 export function resetBackgroundRunsForSessionBoundary(): void {
 	const state = getRegistryState();

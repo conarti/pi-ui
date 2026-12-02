@@ -59,6 +59,7 @@ describe("static analysis and repository guardrails", () => {
 	it("enforces AST, comment, anti-mock, and architectural boundary rules via oxlint", () => {
 		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-oxlint-guard-"));
 		const singleSlashComment = `${"/"}/ single-line comment prohibited`;
+		const cyrillicBlockComment = "/* \u041f\u0440\u0438\u043c\u0435\u0440 */";
 		const tsIgnoreComment = `/* @ts-${"ignore"} prohibited */`;
 		const oxlintDisableComment = `/* oxlint-${"disable"} prohibited */`;
 		const jscpdIgnoreComment = `/* jscpd:ignore-${"start"} */`;
@@ -84,6 +85,22 @@ describe("static analysis and repository guardrails", () => {
 			);
 
 			writeFileSync(
+				join(tmpRoot, "src", "features", "alpha", "alpha-card.ts"),
+				'export const cardLabel = "card";\n',
+				"utf8",
+			);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "alpha", "background.ts"),
+				[
+					'import type { Component } from "@earendil-works/pi-tui";',
+					'import { cardLabel } from "./alpha-card.ts";',
+					"export const bgRef: Component | string = cardLabel;",
+				].join("\n"),
+				"utf8",
+			);
+
+			writeFileSync(
 				join(tmpRoot, "src", "features", "alpha", "index.ts"),
 				[
 					'import { execFileSync } from "node:child_process";',
@@ -91,12 +108,15 @@ describe("static analysis and repository guardrails", () => {
 					'import { inner } from "../beta/internal.ts";',
 					'export * from "./leaf.ts";',
 					singleSlashComment,
+					cyrillicBlockComment,
 					tsIgnoreComment,
 					oxlintDisableComment,
 					jscpdIgnoreComment,
 					'export const closeLabel = "[\u2715]";',
 					'const fakePi = { registerTool: (_cfg: unknown) => undefined };',
 					'fakePi.registerTool({ name: "custom_card", renderShell: "self" });',
+					"void Promise.resolve().then(() => 1);",
+					"void Promise.resolve().then(() => 1).catch(() => undefined);",
 					"export function runAlpha(x: unknown): number {",
 					"\tconst slot = (globalThis as Record<string, unknown>).slot;",
 					"\tconst casted = (x as unknown) as { hasOverlayEntries?: boolean };",
@@ -146,11 +166,29 @@ describe("static analysis and repository guardrails", () => {
 			expect(codes.has("pi-ui(standardized-close-glyph)")).toBe(true);
 			expect(codes.has("pi-ui(self-rendered-tool-exposure)")).toBe(true);
 			expect(codes.has("pi-ui(comment-discipline)")).toBe(true);
+			expect(codes.has("pi-ui(no-uncaught-void-promise)")).toBe(true);
+			expect(codes.has("pi-ui(core-ui-boundary)")).toBe(true);
 			expect(codes.has("vitest(no-focused-tests)")).toBe(true);
 
+			expect(
+				diagnostics.filter((d) => d.code === "pi-ui(no-uncaught-void-promise)"),
+			).toHaveLength(1);
 			expect(messages.some((m) => m.includes("inline linter suppression comments"))).toBe(true);
 			expect(messages.some((m) => m.includes("jscpd:ignore-start/end"))).toBe(true);
 			expect(messages.some((m) => m.includes("instead of single-line //"))).toBe(true);
+			expect(messages.some((m) => m.includes("write comments in English instead of Cyrillic"))).toBe(
+				true,
+			);
+			expect(
+				messages.some((m) =>
+					m.includes("must not import sibling TUI adapter modules"),
+				),
+			).toBe(true);
+			expect(
+				messages.some((m) =>
+					m.includes("must not import @earendil-works/pi-tui"),
+				),
+			).toBe(true);
 			expect(messages.some((m) => m.includes(".hasOverlayEntries"))).toBe(true);
 			expect(messages.some((m) => m.includes(".overlayStack"))).toBe(true);
 			expect(messages.some((m) => m.includes(".handleMouse(...)"))).toBe(true);

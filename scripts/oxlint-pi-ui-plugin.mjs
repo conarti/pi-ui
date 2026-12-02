@@ -1,4 +1,4 @@
-/* Локальный ESTree AST-плагин к oxlint для проектных инвариантов @conarti/pi-ui (ADR-0006, ADR-0008, ADR-0010) */
+/* Local ESTree AST plugin for @conarti/pi-ui architectural invariants (ADR-0006, ADR-0008, ADR-0010) */
 
 const BANNED_SRC_SYMBOLS = new Set([
 	"setHostRuntimeAdapter",
@@ -225,17 +225,22 @@ export default {
 				schema: [
 					{
 						type: "object",
-						properties: { maxLineComments: { type: "integer", minimum: 0 } },
+						properties: {
+							maxLineComments: { type: "integer", minimum: 0 },
+							maxCyrillicComments: { type: "integer", minimum: 0 },
+						},
 						additionalProperties: false,
 					},
 				],
 			},
 			create(context) {
 				const maxLineComments = context.options[0]?.maxLineComments ?? 0;
+				const maxCyrillicComments = context.options[0]?.maxCyrillicComments ?? 0;
 				return {
 					Program() {
 						const comments = context.sourceCode?.getAllComments?.() ?? [];
 						const lineComments = [];
+						const cyrillicComments = [];
 						for (const c of comments) {
 							if (/\b(?:oxlint|eslint)-disable\b|\bbiome-ignore\b/i.test(c.value)) {
 								context.report({
@@ -252,6 +257,9 @@ export default {
 							if (c.type === "Line") {
 								lineComments.push(c);
 							}
+							if (/[А-Яа-яЁё]/u.test(c.value)) {
+								cyrillicComments.push(c);
+							}
 						}
 						if (lineComments.length > maxLineComments) {
 							for (const c of lineComments.slice(maxLineComments)) {
@@ -260,6 +268,103 @@ export default {
 									message: `use block comments /* ... */ or /** ... */ instead of single-line // (${lineComments.length} > ${maxLineComments})`,
 								});
 							}
+						}
+						if (cyrillicComments.length > maxCyrillicComments) {
+							for (const c of cyrillicComments.slice(maxCyrillicComments)) {
+								context.report({
+									loc: c.loc,
+									message: `write comments in English instead of Cyrillic (${cyrillicComments.length} > ${maxCyrillicComments})`,
+								});
+							}
+						}
+					},
+				};
+			},
+		},
+
+		"no-uncaught-void-promise": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				return {
+					UnaryExpression(node) {
+						if (node.operator !== "void") return;
+						let cur = unwrapExpression(node.argument);
+						let sawPromiseChain = false;
+						let hasCatch = false;
+						while (cur && cur.type === "CallExpression") {
+							const callee = unwrapExpression(cur.callee);
+							const prop = getMemberPropertyName(callee);
+							if (prop === "then") {
+								sawPromiseChain = true;
+								const rejectArg = unwrapExpression(cur.arguments?.[1]);
+								if (
+									rejectArg &&
+									!(rejectArg.type === "Identifier" && rejectArg.name === "undefined")
+								) {
+									hasCatch = true;
+								}
+							} else if (prop === "finally") {
+								sawPromiseChain = true;
+							} else if (prop === "catch") {
+								sawPromiseChain = true;
+								hasCatch = true;
+							} else {
+								break;
+							}
+							cur =
+								callee?.type === "MemberExpression"
+									? unwrapExpression(callee.object)
+									: null;
+						}
+						if (sawPromiseChain && !hasCatch) {
+							context.report({
+								node,
+								message:
+									'detached "void ...then/finally()" promise chain must attach .catch(...) so rejections never go unhandled',
+							});
+						}
+					},
+				};
+			},
+		},
+
+		"core-ui-boundary": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				const rawFile = String(context.filename ?? "").replaceAll("\\", "/");
+				const match = /(?:^|\/)src\/features\/[^/]+\/([^/]+)\.ts$/u.exec(rawFile);
+				const stem = match?.[1] ?? "";
+				const isPureOrRuntimeStem =
+					Boolean(stem) &&
+					!stem.endsWith("-card") &&
+					/(?:core|reducer|^runner$|^batch(?:-runner)?$|^background(?:$|-))/u.test(stem);
+				const forbidsPiTui =
+					Boolean(stem) &&
+					/(?:reducer|^runner$|^batch(?:-runner)?$|^background(?:$|-)|^profiles$)/u.test(stem);
+
+				if (!isPureOrRuntimeStem && !forbidsPiTui) {
+					return {};
+				}
+
+				return {
+					ImportDeclaration(node) {
+						const source = typeof node.source?.value === "string" ? node.source.value : "";
+						if (!source) return;
+						if (
+							isPureOrRuntimeStem &&
+							/^\.\.?\/.*(?:card|modal|overlay|popup|view)(?:\.ts)?$/u.test(source)
+						) {
+							context.report({
+								node,
+								message:
+									"pure core and runtime feature modules must not import sibling TUI adapter modules (ADR-0010)",
+							});
+						} else if (forbidsPiTui && source === "@earendil-works/pi-tui") {
+							context.report({
+								node,
+								message:
+									"non-UI feature runtime/state modules must not import @earendil-works/pi-tui (ADR-0010)",
+							});
 						}
 					},
 				};

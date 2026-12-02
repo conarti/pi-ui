@@ -6,19 +6,56 @@
 		"maxLines": 1129,
 		"maxParams": 7,
 		"complexity": 91,
-		"maxLinesPerFunction": 437
+		"maxLinesPerFunction": 437,
+		"maxCyrillicComments": 5
+	},
+	"src/features/chrome/composer-atomic-nav.ts": {
+		"maxCyrillicComments": 5
+	},
+	"src/features/chrome/composer-draft-core.ts": {
+		"maxCyrillicComments": 9
+	},
+	"src/features/chrome/composer-popovers.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/chrome/mid-turn-queue.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/chrome/popover-specs.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/chrome/working-action-format.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/chrome/working-indicator.ts": {
+		"maxCyrillicComments": 3
 	},
 	"src/features/command-palette/index.ts": {
 		"maxLines": 782,
 		"complexity": 24,
-		"maxLinesPerFunction": 612
+		"maxLinesPerFunction": 612,
+		"maxCyrillicComments": 1
+	},
+	"src/features/context-inspector/inspector-modal.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/context-inspector/metrics-row.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/context-inspector/step-recorder.ts": {
+		"maxCyrillicComments": 1
 	},
 	"src/features/context-inspector/supersede-legacy.ts": {
 		"complexity": 21,
-		"maxDoubleCasts": 2
+		"maxDoubleCasts": 2,
+		"maxCyrillicComments": 3
+	},
+	"src/features/context-inspector/telemetry.ts": {
+		"maxCyrillicComments": 3
 	},
 	"src/features/outline-rail/index.ts": {
-		"complexity": 24
+		"complexity": 24,
+		"maxCyrillicComments": 1
 	},
 	"src/features/outline-rail/rail-view.ts": {
 		"maxParams": 7,
@@ -32,25 +69,177 @@
 	"src/features/plan-approval/index.ts": {
 		"maxLinesPerFunction": 155
 	},
+	"src/features/prompt-chips/formatting.ts": {
+		"maxCyrillicComments": 3
+	},
+	"src/features/prompt-chips/index.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/prompt-chips/persistence.ts": {
+		"maxCyrillicComments": 3
+	},
+	"src/features/prompt-chips/preview-popup.ts": {
+		"maxCyrillicComments": 3
+	},
+	"src/features/prompt-chips/registry.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/prompt-chips/session-controller.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/prompt-chips/tokens.ts": {
+		"maxCyrillicComments": 1
+	},
 	"src/features/prompt-suggestion/index.ts": {
-		"maxLinesPerFunction": 194
+		"maxLinesPerFunction": 194,
+		"maxCyrillicComments": 2
 	},
 	"src/features/prompt-suggestion/supersede-external.ts": {
 		"complexity": 24,
-		"maxDoubleCasts": 1
+		"maxDoubleCasts": 1,
+		"maxCyrillicComments": 3
+	},
+	"src/features/quotes/host-selection.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/quotes/selection-core.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/quotes/selection-popup.ts": {
+		"maxCyrillicComments": 4
+	},
+	"src/features/silent-mode/activity.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/silent-mode/index.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/silent-mode/silent-controller.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/silent-mode/thinking-cycle.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/silent-mode/working-progress.ts": {
+		"maxCyrillicComments": 1
 	},
 	"src/features/slot-arbitration/index.ts": {
 		"maxLinesPerFunction": 292,
-		"complexity": 21
+		"complexity": 21,
+		"maxCyrillicComments": 2
 	},
 	"src/features/sticky-prompt/index.ts": {
 		"complexity": 19
 	},
+	"src/features/sticky-prompt/sticky-state.ts": {
+		"maxCyrillicComments": 9
+	},
+	"src/features/subagent/batch-card.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/subagent/batch-runner.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/subagent/batch.ts": {
+		"maxCyrillicComments": 5
+	},
+	"src/features/subagent/capability-capture.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/subagent/core.ts": {
+		"maxCyrillicComments": 5
+	},
+	"src/features/subagent/index.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/subagent/profiles.ts": {
+		"maxCyrillicComments": 7
+	},
+	"src/features/subagent/runner.ts": {
+		"maxCyrillicComments": 8
+	},
+	"src/features/subagent/stream-reducer.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/tool-calls/classic-rows.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/tool-calls/config.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/tool-calls/density.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/tool-calls/group-core.ts": {
+		"maxCyrillicComments": 5
+	},
+	"src/features/tool-calls/index.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/tool-calls/invocation.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/tool-calls/language.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/tool-calls/nested.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/tool-calls/rendering.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/tool-calls/row-renderer.ts": {
+		"maxCyrillicComments": 3
+	},
+	"src/features/tool-calls/row-snapshot.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/tool-calls/shell-explore.ts": {
+		"maxCyrillicComments": 2
+	},
+	"src/features/tool-calls/types.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/transcript/markdown-actions.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/transcript/markdown-cards.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/features/transcript/prompt-card-layout.ts": {
+		"maxCyrillicComments": 4
+	},
+	"src/features/transcript/thinking-block.ts": {
+		"maxCyrillicComments": 5
+	},
+	"src/features/transcript/thinking-core.ts": {
+		"maxCyrillicComments": 3
+	},
+	"src/features/transcript/user-prompt.ts": {
+		"maxCyrillicComments": 2
+	},
 	"src/index.ts": {
-		"maxLinesPerFunction": 143
+		"maxLinesPerFunction": 143,
+		"maxCyrillicComments": 9
+	},
+	"src/shared/anchored-popup.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/shared/animation-scheduler.ts": {
+		"maxCyrillicComments": 6
 	},
 	"src/shared/ansi.ts": {
-		"complexity": 18
+		"complexity": 18,
+		"maxCyrillicComments": 7
+	},
+	"src/shared/clicked-hover-popup.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/shared/composer-port.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/shared/context-window.ts": {
+		"maxCyrillicComments": 2
 	},
 	"src/shared/extension-superseder.ts": {
 		"complexity": 17,
@@ -63,46 +252,74 @@
 		"maxParams": 9,
 		"allowLegacyExplicitAny": true,
 		"maxLinesPerFunction": 222,
-		"maxDoubleCasts": 1
+		"maxDoubleCasts": 1,
+		"maxCyrillicComments": 5
+	},
+	"src/shared/global-slot.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/shared/host-layout.ts": {
+		"maxCyrillicComments": 1
+	},
+	"src/shared/host-margins.ts": {
+		"maxCyrillicComments": 6
 	},
 	"src/shared/host-runtime.ts": {
 		"maxLines": 1068,
 		"maxLinesPerFunction": 232,
 		"allowLegacyExplicitAny": true,
 		"complexity": 35,
-		"maxDoubleCasts": 6
+		"maxDoubleCasts": 6,
+		"maxCyrillicComments": 12
+	},
+	"src/shared/host-session-queues.ts": {
+		"maxCyrillicComments": 3
+	},
+	"src/shared/i18n.ts": {
+		"maxCyrillicComments": 3
 	},
 	"src/shared/keyboard-layout.ts": {
 		"complexity": 74,
 		"maxLinesPerFunction": 143,
 		"maxDepth": 5,
-		"maxDoubleCasts": 3
+		"maxDoubleCasts": 3,
+		"maxCyrillicComments": 5
 	},
 	"src/shared/link-targets.ts": {
-		"complexity": 36
+		"complexity": 36,
+		"maxCyrillicComments": 1
+	},
+	"src/shared/markdown-serializers.ts": {
+		"maxCyrillicComments": 1
 	},
 	"src/shared/modal-card.ts": {
 		"maxLinesPerFunction": 167,
 		"complexity": 33,
-		"maxDoubleCasts": 2
+		"maxDoubleCasts": 2,
+		"maxCyrillicComments": 6
 	},
 	"src/shared/pi-ui-config.ts": {
 		"maxParams": 6,
-		"complexity": 23
+		"complexity": 23,
+		"maxCyrillicComments": 8
 	},
 	"src/shared/popup-markdown.ts": {
-		"complexity": 17
+		"complexity": 17,
+		"maxCyrillicComments": 4
 	},
 	"src/shared/runtime-hooks.ts": {
-		"allowLegacyExplicitAny": true
+		"allowLegacyExplicitAny": true,
+		"maxCyrillicComments": 4
 	},
 	"src/shared/selection-copy.ts": {
 		"complexity": 53,
 		"maxLinesPerFunction": 151,
-		"maxDepth": 8
+		"maxDepth": 8,
+		"maxCyrillicComments": 13
 	},
 	"src/shared/session-workflow.ts": {
-		"allowLegacyExplicitAny": true
+		"allowLegacyExplicitAny": true,
+		"maxCyrillicComments": 3
 	},
 	"src/shared/shell-analysis.ts": {
 		"maxLines": 829,
@@ -113,18 +330,141 @@
 		"maxLineComments": 23
 	},
 	"src/shared/skill-tags.ts": {
-		"complexity": 19
+		"complexity": 19,
+		"maxCyrillicComments": 3
 	},
 	"src/shared/slot-arbitration.ts": {
 		"maxLines": 1321,
 		"complexity": 31,
 		"allowLegacyExplicitAny": true,
-		"maxDoubleCasts": 10
+		"maxDoubleCasts": 10,
+		"maxCyrillicComments": 13
+	},
+	"src/shared/theme-contrast.ts": {
+		"maxCyrillicComments": 2
 	},
 	"src/shared/turn-index.ts": {
 		"allowLegacyExplicitAny": true,
 		"complexity": 26,
 		"maxLinesPerFunction": 126,
-		"maxDoubleCasts": 5
+		"maxDoubleCasts": 5,
+		"maxCyrillicComments": 2
+	},
+	"src/shared/viewport-anchor.ts": {
+		"maxCyrillicComments": 5
+	},
+	"tests/animation-scheduler.test.ts": {
+		"maxCyrillicComments": 13
+	},
+	"tests/composer-parity.test.ts": {
+		"maxCyrillicComments": 56
+	},
+	"tests/composer.test.ts": {
+		"maxCyrillicComments": 2
+	},
+	"tests/context-inspector-metrics.test.ts": {
+		"maxCyrillicComments": 21
+	},
+	"tests/default-pi-component-margins.test.ts": {
+		"maxCyrillicComments": 7
+	},
+	"tests/e2e-interactive-mode.test.ts": {
+		"maxCyrillicComments": 3
+	},
+	"tests/echelon1-e2e.test.ts": {
+		"maxCyrillicComments": 17
+	},
+	"tests/echelon1-foundation.test.ts": {
+		"maxCyrillicComments": 8
+	},
+	"tests/harness-env-isolation.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/harness/frame-invariants.ts": {
+		"maxCyrillicComments": 12
+	},
+	"tests/harness/interactive-harness.ts": {
+		"maxCyrillicComments": 14
+	},
+	"tests/harness/terminal-screen.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/harness/vitest-setup.ts": {
+		"maxCyrillicComments": 2
+	},
+	"tests/host-runtime.test.ts": {
+		"maxCyrillicComments": 3
+	},
+	"tests/modal-card.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/pi-ui-config.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/prompt-chips-integration.test.ts": {
+		"maxCyrillicComments": 10
+	},
+	"tests/prompt-chips.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/prompt-suggestion.test.ts": {
+		"maxCyrillicComments": 5
+	},
+	"tests/quotes-integration.test.ts": {
+		"maxCyrillicComments": 5
+	},
+	"tests/quotes.test.ts": {
+		"maxCyrillicComments": 2
+	},
+	"tests/session-mode-and-keybindings.test.ts": {
+		"maxCyrillicComments": 3
+	},
+	"tests/session-workflow.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/shell-analysis.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/slot-arbitration.test.ts": {
+		"maxCyrillicComments": 20
+	},
+	"tests/smoke.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/subagent-core.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/subagent-integration.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/telemetry-aggregation.test.ts": {
+		"maxCyrillicComments": 12
+	},
+	"tests/thinking-animation.test.ts": {
+		"maxCyrillicComments": 15
+	},
+	"tests/tool-density.test.ts": {
+		"maxCyrillicComments": 26
+	},
+	"tests/tool-group-core.test.ts": {
+		"maxCyrillicComments": 4
+	},
+	"tests/tool-step-summaries.test.ts": {
+		"maxCyrillicComments": 4
+	},
+	"tests/transcript-cards-actions.test.ts": {
+		"maxCyrillicComments": 17
+	},
+	"tests/turn-index.test.ts": {
+		"maxCyrillicComments": 10
+	},
+	"tests/viewport-chrome-geometry.test.ts": {
+		"maxCyrillicComments": 2
+	},
+	"tests/viewport-chrome.test.ts": {
+		"maxCyrillicComments": 1
+	},
+	"tests/viewport-grid-chrome.test.ts": {
+		"maxCyrillicComments": 1
 	}
 }

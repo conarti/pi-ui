@@ -491,7 +491,7 @@ export function applyOutputSpill(
 }
 
 /**
- * Строит полный (неусечённый) текст итогового отчёта `Subagent` по статусу завершения.
+ * Builds the full (untruncated) `Subagent` final report text for a settled status.
  */
 export function buildRawSubagentReport(
 	input: Omit<FormatSubagentReportInput, "persistOutput">,
@@ -536,8 +536,7 @@ export function buildRawSubagentReport(
 }
 
 /**
- * Формирует итоговый текст ответа `Subagent` для родительского хода:
- * добавляет заметку о лимите ходов / диагностику сбоя и сбрасывает отчёты > 100 000 символов в файл.
+ * Formats the `Subagent` final report for the parent turn, spilling outputs > 100,000 chars to disk.
  */
 export function formatSubagentFinalReport(
 	input: FormatSubagentReportInput,

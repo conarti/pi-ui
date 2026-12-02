@@ -3,7 +3,11 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertIsolatedAgentDirInvariant } from "./harness/frame-invariants.ts";
-import { createInteractiveHarness, type InteractiveHarness } from "./harness/index.ts";
+import {
+	createInteractiveHarness,
+	waitForCondition,
+	type InteractiveHarness,
+} from "./harness/index.ts";
 
 describe("InteractiveHarness and Vitest PI_CODING_AGENT_DIR isolation", () => {
 	const activeHarnesses: InteractiveHarness[] = [];
@@ -84,5 +88,21 @@ describe("InteractiveHarness and Vitest PI_CODING_AGENT_DIR isolation", () => {
 			if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
 		}
+	});
+
+	it("supports labeled options and guards non-finite timeouts in waitForCondition", async () => {
+		await expect(
+			waitForCondition(() => false, { timeoutMs: 15, label: "subagent wakeup" }),
+		).rejects.toThrow("Timed out waiting for condition: subagent wakeup");
+
+		let attempts = 0;
+		await waitForCondition(
+			() => {
+				attempts += 1;
+				return attempts >= 2;
+			},
+			{ timeoutMs: Number.NaN, label: "nan fallback" },
+		);
+		expect(attempts).toBe(2);
 	});
 });

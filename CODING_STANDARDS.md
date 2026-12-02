@@ -9,7 +9,7 @@ Review-stage conventions for `@conarti/pi-ui`. Mechanical invariants (AST comple
 
 ## Comments
 
-- Write comments in Russian using block syntax (`/* ... */` or `/** ... */`).
+- Write comments in English using block syntax (`/* ... */` or `/** ... */`).
 - Reserve comments for non-obvious invariants, host-runtime quirks, and protocol edge cases ("why"). Let clear function, variable, and test names express "what" without step-by-step narration comments inside test bodies.
 
 ## Overlays & Modal Guards

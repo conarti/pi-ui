@@ -39,7 +39,7 @@ export type RunSubagentBatchOutput = SubagentExecutionOutcome<SubagentBatchDetai
 const ABORTED_REPORT_TEXT = "[Subagent aborted.]";
 
 /**
- * Создаёт базовый начальный снимок `SubagentRunDetails` для подготовленной задачи.
+ * Creates the initial `SubagentRunDetails` snapshot for a prepared task.
  */
 export function createInitialTaskRunDetails(task: PreparedSubagentTask): SubagentRunDetails {
 	return {
