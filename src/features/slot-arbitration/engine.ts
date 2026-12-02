@@ -71,7 +71,7 @@ function notifyOwnershipListeners(slotId: string, ownerId: string): void {
 		try {
 			listener(slotId, ownerId);
 		} catch {
-			/* Ошибка одного слушателя не должна срывать переключение слотов */
+			/* A failing listener must not disrupt slot switching. */
 		}
 	}
 }
@@ -280,7 +280,7 @@ class SessionArbitrationController implements NamedResolutionContext {
 		if (own !== undefined) {
 			return own as ReturnType<ExtensionUIContext["getEditorComponent"]>;
 		}
-		/* Изолируем конкурирующие фабрики редактора, чтобы Composer не оборачивал чужой редактор */
+		/* Isolate competing editor factories so Composer does not wrap another extension's editor. */
 		if (this.singletonCandidates.editor.size > 0) return undefined;
 		return this.rawSlots.getEditorComponent?.();
 	}
@@ -300,7 +300,7 @@ class SessionArbitrationController implements NamedResolutionContext {
 			return;
 		}
 
-		/* Хост синхронно вызывает фабрику с реальными аргументами; декоратор должен вернуть тот же экземпляр Composer. */
+		/* The host invokes the factory synchronously with real arguments; a cooperative decorator must return the same Composer instance. */
 		let cooperative = false;
 		this.cooperativeEditorWrappers.set(ownerId, (...args) => {
 			const probe: EditorProbe = { ownerId };
@@ -311,7 +311,7 @@ class SessionArbitrationController implements NamedResolutionContext {
 				cooperative = probe.delegated !== undefined && proposed === probe.delegated;
 				if (cooperative) return proposed;
 			} catch {
-				/* Не ломаем Composer, если сторонняя фабрика не смогла его декорировать. */
+				/* Keep Composer intact if a third-party factory fails to decorate it. */
 				cooperative = false;
 			} finally {
 				this.editorProbe = previousProbe;
@@ -637,14 +637,14 @@ function createRunnerDelegate(): RunnerArbitrationDelegate {
 }
 
 /**
- * Устанавливает единый прототипный адаптер `Slot Arbitration` (ADR-0007) и декларативного superseding.
+ * Installs the unified prototype adapter for `Slot Arbitration` (ADR-0007) and declarative superseding.
  */
 export function installSlotArbitration(): void {
 	installRunnerAdapterHooks(createRunnerDelegate());
 }
 
 /**
- * Открывает модальную карточку `Slot Arbitration` и применяет выбранных владельцев слотов после её закрытия.
+ * Opens the `Slot Arbitration` modal card and applies the chosen slot owners after it closes.
  */
 export async function showSlotArbitrationModal(
 	ctx: ExtensionContext,
@@ -657,7 +657,7 @@ export async function showSlotArbitrationModal(
 	const slots = explicitSlots ? [...explicitSlots] : getContendedSlots();
 	const outcome = await openSlotArbitrationDialog(ctx, slots, mode, onShown);
 
-	/* Применяем изменения строго после закрытия модалки, чтобы фокус корректно перешёл на новый Editor при его смене */
+	/* Apply changes strictly after the modal closes so focus transfers cleanly when switching Editor owners. */
 	if (!outcome) return;
 	if (outcome.kind === "apply") {
 		applySlotOwners(outcome.owners);

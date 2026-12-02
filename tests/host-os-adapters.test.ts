@@ -150,7 +150,7 @@ describe("host-os-adapters (pure OS edge ports)", () => {
 		expect(copied).toEqual(["hello clipboard"]);
 		expect(sequences).toEqual([]);
 
-		/* Без writeText у провайдера copyToClipboard отправляет OSC 52 через зарегистрированный мост терминала */
+		/* Without writeText on the provider, copyToClipboard sends OSC 52 through the registered terminal bridge. */
 		const platformSpy = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
 		try {
 			setHostClipboardProvider({});

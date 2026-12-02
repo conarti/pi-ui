@@ -53,8 +53,8 @@ function setBlockingDialogCount(next: number): void {
 }
 
 /**
- * Регистрирует не-оверлейный блокирующий диалог (например, анкету `ask_user`),
- * чтобы пользовательские `Modal Card` и `Hover Popup` учитывали его как активную модалку.
+ * Registers a non-overlay blocking dialog (for example, an `ask_user` questionnaire)
+ * so custom `Modal Card` and `Hover Popup` instances treat it as an active modal.
  */
 export function registerBlockingDialog(): () => void {
 	setBlockingDialogCount(getBlockingDialogCount() + 1);
@@ -67,8 +67,8 @@ export function registerBlockingDialog(): () => void {
 }
 
 /**
- * Возвращает `true`, если виден захватывающий фокус оверлей или зарегистрированный блокирующий диалог.
- * Незахватывающие `Hover Popup` и скрытые оверлеи игнорируются.
+ * Returns `true` if a focus-capturing overlay or registered blocking dialog is visible.
+ * Non-capturing `Hover Popup` and hidden overlays are ignored.
  */
 export function hasBlockingModalOverlay(tui: TUI): boolean {
 	if (getBlockingDialogCount() > 0) return true;
@@ -148,8 +148,8 @@ function firstSingleLineGrapheme(text: string): string {
 }
 
 /**
- * Однострочный ввод поверх хостового `Input` с поддержкой навигации (`←/→`, `Home/End`, `Alt+←/→`),
- * вставки, Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`) и явного блочного курсора `CURSOR_MARKER + renderFakeCursor`.
+ * Single-line input over the host `Input` supporting navigation (`←/→`, `Home/End`, `Alt+←/→`),
+ * paste, Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z` / `Ctrl+Y`), and an explicit block cursor `CURSOR_MARKER + renderFakeCursor`.
  */
 export function createSingleLineInput(initialValue = ""): SingleLineInput {
 	const input = new Input({ prompt: "", placeholder: "" });
@@ -207,7 +207,7 @@ export function createSingleLineInput(initialValue = ""): SingleLineInput {
 		const trailing = segments.at(-1)?.trailingStartPrefixLength ?? 0;
 		if (!trailing && !hadPendingStart && !segments.some((segment) => segment.inPaste)) return undefined;
 
-		/* Хостовый Input буферизует тело вставки, но ожидает начальный маркер одним фрагментом. */
+		/* Host Input buffers the paste body but expects the opening marker in a single chunk. */
 		let changed = false;
 		for (const segment of segments) {
 			const prefix = trailing ? segment.trailingStartPrefixLength : 0;
@@ -407,7 +407,7 @@ function buildModalTopBorder(opts: {
 	const closeGlyph = renderCloseButton(theme, hoveredId === "top-close");
 	const closeW = visibleWidth(closeGlyph);
 
-	/* Сборка верхней рамки с гарантией видимости кнопки [×] справа */
+	/* Build the top border while guaranteeing the [×] button stays visible on the right */
 	let metaPart = headerMeta ? `${headerMeta}  ` : "";
 	if (closable && metaPart) {
 		const maxMetaW = Math.max(0, safeWidth - 9 - closeW);
@@ -422,7 +422,7 @@ function buildModalTopBorder(opts: {
 	const rightPart = rightContent ? ` ${rightContent} ` : "";
 	const rightWidth = visibleWidth(rightPart);
 
-	/* Резервируем "╭─" (2) + rightPart + "╮" (1) + минимум 1 тире рамки */
+	/* Reserve "╭─" (2) + rightPart + "╮" (1) + at least 1 border dash */
 	const maxLeftWidth = Math.max(2, safeWidth - 3 - rightWidth - (rightWidth > 0 ? 1 : 0));
 	const leftTitle = truncateToWidth(` ${spec.title} `, maxLeftWidth, "…");
 	const leftWidth = visibleWidth(leftTitle);
@@ -467,7 +467,7 @@ function buildModalTabHeaderRows(opts: {
 				? theme.fg("text", tab.label)
 				: themeFgRgb(theme, palette.codeMetaFg, tab.label);
 		const labelW = visibleWidth(tab.label);
-		/* Модальная рамка добавляет "│ " слева (2 колонки), верхняя рамка занимает y = 0 */
+		/* Modal border adds "│ " on the left (2 columns); top border occupies y = 0 */
 		hits.push({
 			id: hitId,
 			xStart: 2 + cursorX,
@@ -524,7 +524,7 @@ function buildModalPillRows(opts: {
 		});
 		const pillW = visibleWidth(rendered);
 
-		/* Переносим пилюлю на следующую строку футера при нехватке ширины */
+		/* Wrap the pill onto the next footer row when remaining width is insufficient */
 		if (currentRowWidth > 0 && currentRowWidth + gapW + pillW > innerWidth) {
 			rows.push(currentRowText);
 			rowIdx += 1;

@@ -32,9 +32,9 @@ export interface HostExternalOpener {
 }
 
 /**
- * Узкий мост от активного хост-рантайма к граничным OS-адаптерам:
- * даёт доступ к терминалу для OSC 52, приостановки TTY вокруг `$EDITOR`
- * и сессионным переопределениям буфера обмена / внешнего открывателя без циклического импорта.
+ * Narrow bridge from the active host runtime to boundary OS adapters:
+ * provides terminal access for OSC 52, TTY suspension around `$EDITOR`,
+ * and session-level clipboard / external opener overrides without circular imports.
  */
 export interface HostTerminalBridge {
 	getClipboardProvider?(): HostClipboardProvider | undefined;
@@ -117,7 +117,7 @@ function writeDarwinPbcopy(text: string): void {
 		child.on("error", () => {});
 		child.stdin?.end(text, "utf8");
 	} catch {
-		/* Переходим к резервной отправке OSC 52 */
+		/* Fall back to OSC 52 clipboard output */
 	}
 }
 
@@ -131,7 +131,7 @@ function writeOsc52Clipboard(text: string, bridge: HostTerminalBridge | undefine
 			}
 		}
 	} catch {
-		/* Игнорируем сбои записи в поток вывода */
+		/* Ignore stdout write failures */
 	}
 }
 
@@ -143,7 +143,7 @@ export function copyToClipboard(text: string): void {
 		try {
 			void writer(text);
 		} catch {
-			/* Ошибки пользовательского буфера обмена не должны прерывать рендер */
+			/* Custom clipboard errors must not interrupt rendering */
 		}
 		return;
 	}
@@ -278,7 +278,7 @@ async function runTerminalEditor(
 	slot.externalEditorRunning = true;
 	const launch = () => spawnTerminalEditor(command, args);
 	try {
-		/* Интерактивный редактор читает тот же терминал: мост хоста снимает raw mode до выхода дочернего процесса */
+		/* Interactive editor shares the terminal: host bridge suspends raw mode until the child exits */
 		return slot.bridge?.withSuspendedTerminal
 			? await slot.bridge.withSuspendedTerminal(launch)
 			: await launch();

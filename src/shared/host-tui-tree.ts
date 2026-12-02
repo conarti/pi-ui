@@ -112,8 +112,8 @@ function searchLayoutNodeScreenY(node: unknown, target: object): number | undefi
 }
 
 /**
- * Разворачивает Proxy-ссылку `InteractiveMode` (`this.ui`) до текущего рендерера (`this.renderer`),
- * чтобы `WeakMap` и проверки идентичности совпадали с `self` внутри прототипных хуков `TuiAltScreen`.
+ * Unwraps the `InteractiveMode` Proxy reference (`this.ui`) to the active renderer (`this.renderer`),
+ * so `WeakMap` lookups and identity checks match `self` inside `TuiAltScreen` prototype hooks.
  */
 export function unwrapHostTui<T>(tui: T): T {
 	if (!isObjectRecord(tui)) return tui;
@@ -143,7 +143,7 @@ export function getFocusedHostComponent(tui: TUI | undefined): Component | null 
 }
 
 /**
- * Возвращает корневой узел дерева раскладки последнего отрендеренного кадра хоста (`currentLayout.root`).
+ * Returns the root layout box node of the host's last rendered frame (`currentLayout.root`).
  */
 export function readLayoutRoot(tui: unknown): LayoutBoxNode | undefined {
 	if (!tui) return undefined;
@@ -156,7 +156,7 @@ export function readLayoutRoot(tui: unknown): LayoutBoxNode | undefined {
 }
 
 /**
- * Определяет верхнюю экранную строку смонтированного TUI-узла через дерево текущего кадра хоста.
+ * Resolves the top screen row of a mounted TUI node from the host's current frame layout tree.
  */
 export function resolveComponentScreenY(tui: TUI | undefined, target: object): number | undefined {
 	if (!tui) return undefined;
@@ -189,8 +189,8 @@ export function findPrimaryScroll(component: Component | undefined): ScrollView 
 }
 
 /**
- * Разрешает контейнер сообщений транскрипта как в fullscreen (`ScrollView`),
- * так и в обычном (`regular`) режиме вложенного документа Pi (`[header, ..., chatContainer]`).
+ * Resolves the transcript message container in both fullscreen (`ScrollView`) mode
+ * and regular nested Pi document mode (`[header, ..., chatContainer]`).
  */
 export function findChatContainer(tui: unknown, scroll?: ScrollView): Container | undefined {
 	const scrollChild: unknown = isObjectRecord(scroll) ? Reflect.get(scroll, "child") : undefined;
@@ -246,8 +246,8 @@ export function isCoveredByRenderedOverlay(tui: unknown, screenX: number, screen
 }
 
 /**
- * Синхронно удаляет скрытый компонент из `renderedOverlayLayouts`, чтобы следующий клик
- * в том же кадре не попал в уже закрытый `Hover Popup`.
+ * Synchronously removes a hidden component from `renderedOverlayLayouts` so a subsequent click
+ * in the same frame cannot hit an already closed `Hover Popup`.
  */
 export function pruneComponentFromRenderedOverlays(
 	tui: unknown,

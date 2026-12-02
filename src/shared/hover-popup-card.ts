@@ -126,8 +126,8 @@ function measureFramedSpecNaturalWidth(
 }
 
 /**
- * Вычисляет согласованные размеры `(width, height)` для рамочной карточки `Hover Popup`
- * с учётом рамок, кнопки `[×]`, миниатюр, строки статуса прокрутки и панели действий.
+ * Computes consistent `(width, height)` dimensions for a framed `Hover Popup` card,
+ * accounting for borders, the `[×]` button, thumbnails, scroll status row, and action bar.
  */
 export function measureFramedHoverPopupSize(
 	options: MeasureFramedHoverPopupOptions,
@@ -185,7 +185,7 @@ class FramedHoverPopupCard implements FramedHoverPopupComponent {
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (!this.lastInteractive) return undefined;
 		if (event.type === "wheel" && event.wheelDelta) {
-			/* overscroll = "contain": колесо внутри попапа прокручивает карточку, не утекая в фон */
+			/* overscroll = "contain": wheel inside the popup scrolls the card without leaking to the background */
 			const next = Math.max(0, Math.min(this.maxScroll, this.scrollOffset + event.wheelDelta));
 			const changed = next !== this.scrollOffset;
 			this.scrollOffset = next;
@@ -368,8 +368,8 @@ export function formatPopupScrollStatus(
 }
 
 /**
- * Создаёт декларативный компонент рамочной карточки `Hover Popup` с единой палитрой темы,
- * кнопкой закрытия `[×]`, миниатюрами, прокруткой (`overscroll = "contain"`), Markdown и кнопками действий.
+ * Creates a declarative framed `Hover Popup` card component with a unified theme palette,
+ * `[×]` close button, thumbnails, scrolling (`overscroll = "contain"`), Markdown, and action buttons.
  */
 export function createFramedHoverPopupComponent(
 	options: FramedHoverPopupOptions,

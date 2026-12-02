@@ -92,15 +92,15 @@ function parseSlotOwners(value: unknown): Record<string, string> {
 }
 
 /**
- * Вычисляет путь к пользовательскому конфигу `pi-ui.json` динамически через `getAgentDir()`,
- * чтобы переопределение `PI_CODING_AGENT_DIR` в тестах и при перезапусках применялось без кеширования.
+ * Computes the user config `pi-ui.json` path dynamically via `getAgentDir()`
+ * so `PI_CODING_AGENT_DIR` overrides in tests and restarts take effect without stale caching.
  */
 export function getPiUiConfigPath(): string {
 	return join(getAgentDir(), PI_UI_CONFIG_FILE);
 }
 
 /**
- * Возвращает путь к устаревшему конфигу `tool-display.json` для однократной прозрачной миграции.
+ * Returns the legacy `tool-display.json` config path for one-time transparent migration.
  */
 export function getLegacyToolDisplayConfigPath(): string {
 	return join(getAgentDir(), LEGACY_TOOL_DISPLAY_FILE);
@@ -162,7 +162,7 @@ const MISSING_STAT: FileStatSnapshot = {
 	mtimeNs: 0n,
 };
 
-/* Окно 50 мс защищает от грубого шага mtime (4 мс на tmpfs/ext4 в CI) при синхронной перезаписи в тестах */
+/* 50 ms window guards against coarse mtime granularity (4 ms on tmpfs/ext4 in CI) during synchronous test rewrites */
 const COARSE_MTIME_GUARD_NS = 50_000_000n;
 
 let cachedConfigPath = "";
@@ -252,8 +252,8 @@ function commitCachedConfig(
 }
 
 /**
- * Оборачивает синхронный проход рендера кадра TUI, чтобы сотни вызовов `loadPiUiUserConfig()`
- * и `getPiUiConfigVersion()` внутри одного кадра проверяли `statSync` не более одного раза.
+ * Wraps a synchronous TUI frame render pass so hundreds of `loadPiUiUserConfig()`
+ * and `getPiUiConfigVersion()` calls within a single frame invoke `statSync` at most once.
  */
 export function withPiUiConfigRenderPass<T>(fn: () => T): T {
 	if (renderPassDepth === 0) {
@@ -338,7 +338,7 @@ export function loadPiUiUserConfig(): PiUiUserConfig {
 		}
 	}
 
-	/* Однократная прозрачная миграция tool-display.json, пока в pi-ui.json ещё нет toolDensity */
+	/* One-time transparent migration from tool-display.json while pi-ui.json has no toolDensity yet */
 	const hasExplicitToolDensity =
 		parsedValidJson && rawObject !== undefined && "toolDensity" in rawObject;
 	const legacyStat = hasExplicitToolDensity ? MISSING_STAT : readStatSnapshot(legacyPath);
@@ -385,8 +385,8 @@ export function loadExplicitPromptSuggestions(): boolean | undefined {
 }
 
 /**
- * Атомарно обновляет поля `pi-ui.json`, сохраняя симлинки дотфайлов, права доступа
- * и соседние ключи будущей `Settings Modal`.
+ * Atomically updates fields in `pi-ui.json`, preserving dotfile symlinks, file permissions,
+ * and sibling keys for the upcoming `Settings Modal`.
  */
 export function updatePiUiUserConfig(patch: Partial<PiUiUserConfig>): PiUiUserConfig {
 	const targetPath = resolveConfigWritePath(getPiUiConfigPath());
@@ -405,7 +405,7 @@ export function updatePiUiUserConfig(patch: Partial<PiUiUserConfig>): PiUiUserCo
 			error instanceof SyntaxError ||
 			(error as NodeJS.ErrnoException).code === "ENOENT"
 		) {
-			/* Повреждённый или отсутствующий файл безопасно пересоздаётся с валидным объектом */
+			/* Corrupt or missing file is safely recreated with a valid object */
 		} else {
 			throw error;
 		}
@@ -468,7 +468,7 @@ export function updatePiUiUserConfig(patch: Partial<PiUiUserConfig>): PiUiUserCo
 }
 
 /**
- * Читает флаг `hideThinkingBlock` из нативного `settings.json` хоста для инициализации фазы размышлений.
+ * Reads the `hideThinkingBlock` flag from the host's native `settings.json` to initialize the thinking phase.
  */
 export function readHostHideThinkingBlock(): boolean {
 	try {
@@ -524,9 +524,9 @@ function isShiftTabBinding(value: unknown): boolean {
 }
 
 /**
- * Синхронизирует `"app.thinking.cycle": "alt+t"` в `keybindings.json` хоста Pi,
- * если биндинг ещё не задан пользователем или всё ещё указывает на `"shift+tab"`,
- * чтобы `Shift+Tab` переключал только `Session Mode` без двойного срабатывания thinking.
+ * Syncs `"app.thinking.cycle": "alt+t"` in the Pi host `keybindings.json`
+ * when the binding is not yet customized or still points to `"shift+tab"`,
+ * so `Shift+Tab` switches only `Session Mode` without double-triggering thinking.
  */
 export function syncThinkingCycleKeybinding(agentDir = getAgentDir()): boolean {
 	const targetPath = resolveConfigWritePath(join(agentDir, "keybindings.json"));
@@ -544,7 +544,7 @@ export function syncThinkingCycleKeybinding(agentDir = getAgentDir()): boolean {
 				return false;
 			}
 		} catch {
-			/* Не перезаписываем повреждённый пользовательский keybindings.json */
+			/* Do not overwrite a malformed user keybindings.json */
 			return false;
 		}
 	}

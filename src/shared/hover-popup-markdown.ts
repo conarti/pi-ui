@@ -24,7 +24,7 @@ const markdownCache: Array<{ readonly key: string; readonly lines: readonly stri
 const MAX_MARKDOWN_CACHE_ENTRIES = 8;
 
 /**
- * Определяет, содержит ли текст разметку Markdown (таблицы GFM, заголовки, списки, цитаты, код, ссылки).
+ * Detects whether text contains Markdown syntax (GFM tables, headings, lists, quotes, code, links).
  */
 export function hasMarkdownFormatting(text: string): boolean {
 	if (!text) return false;
@@ -37,7 +37,7 @@ export function hasMarkdownFormatting(text: string): boolean {
 }
 
 /**
- * Измеряет естественную видимую ширину строки после `Markdown.render()`, отбрасывая хвостовые пробелы.
+ * Measures the natural visible width of a line after `Markdown.render()`, trimming trailing spaces.
  */
 export function measurePopupLineNaturalWidth(line: string): number {
 	return visibleWidth(stripTerminalSequences(line).replace(/ +$/u, ""));
@@ -83,7 +83,7 @@ function formatRenderedMarkdownLines(
 }
 
 /**
- * Рендерит Markdown для карточек `Hover Popup` (`Prompt Chip`, `Skill Chip`) с кешированием.
+ * Renders Markdown for `Hover Popup` cards (`Prompt Chip`, `Skill Chip`) with caching.
  */
 export function renderPopupMarkdownLines(
 	sourceText: string,

@@ -10,8 +10,8 @@ const MAX_CACHED_SKILL_DOCS = 16;
 const skillDocumentCache = new Map<string, CachedSkillDocument>();
 
 /**
- * Загружает содержимое `SKILL.md` один раз при открытии `Skill Chip` попапа
- * с кэшированием по `(path, mtimeMs)` вне пути `render()`.
+ * Loads `SKILL.md` contents once when opening the `Skill Chip` popup,
+ * caching by `(path, mtimeMs)` outside the `render()` path.
  */
 export function loadSkillDocumentBody(skill: ParsedSkillInvocation): string {
 	if (skill.body.trim().length > 0) return skill.body;
@@ -31,7 +31,7 @@ export function loadSkillDocumentBody(skill: ParsedSkillInvocation): string {
 		skillDocumentCache.set(location, { mtimeMs, body });
 		return body;
 	} catch {
-		/* Если файл недоступен для чтения, показываем только путь */
+		/* If the file is unreadable, display only the path. */
 		return "";
 	}
 }

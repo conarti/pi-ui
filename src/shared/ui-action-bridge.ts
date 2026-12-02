@@ -30,8 +30,8 @@ function getBusSlot(): SessionActionBusSlot {
 }
 
 /**
- * Регистрирует обработчик одного действия в сессионной шине и возвращает диспоузер,
- * защищённый от снятия более поздней регистрации следующей сессии.
+ * Registers a single action handler on the session bus and returns a disposer
+ * guarded against removing a newer registration from a subsequent session.
  */
 export function registerSessionAction<K extends SessionActionName>(
 	action: K,
@@ -52,7 +52,7 @@ export function registerSessionAction<K extends SessionActionName>(
 }
 
 /**
- * Пакетно регистрирует набор обработчиков активной сессии и возвращает общий диспоузер.
+ * Batch-registers active session action handlers and returns a combined disposer.
  */
 export function registerSessionActions(handlers: Partial<SessionActionHandlers>): () => void {
 	const disposers: Array<() => void> = [];
@@ -76,8 +76,8 @@ export function hasSessionAction(action: SessionActionName): boolean {
 }
 
 /**
- * Атомарно очищает все обработчики сессионной шины при `session_shutdown`,
- * гарантируя отсутствие «зависших» колбэков после `/reload` или смены сессии.
+ * Atomically clears all session bus handlers on `session_shutdown`,
+ * guaranteeing no stale callbacks remain after `/reload` or a session switch.
  */
 export function resetSessionActionBus(): void {
 	getBusSlot().handlers = {};

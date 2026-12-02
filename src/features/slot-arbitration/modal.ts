@@ -179,7 +179,7 @@ function buildContendedBodyLines(
 			: theme.fg("text", label);
 
 		bodyLines.push(`${prefix}${labelStyled}`);
-		/* Вторая строка элемента — кликабельные пилюли кандидатов-владельцев */
+		/* Second row of the item: clickable candidate owner pills. */
 		const rowY = 1 + bodyLines.length;
 		bodyLines.push(buildCandidateRow(state, slot, idx, rowY, theme));
 	}
@@ -329,7 +329,7 @@ function handleSlotModalMouse(
 }
 
 /**
- * Отображает модальную карточку `Slot Arbitration` и возвращает выбор пользователя.
+ * Displays the `Slot Arbitration` modal card and returns the user's selection.
  */
 export async function openSlotArbitrationDialog(
 	ctx: ExtensionContext,

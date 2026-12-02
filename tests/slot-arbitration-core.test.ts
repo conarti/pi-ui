@@ -138,7 +138,7 @@ describe("Slot Arbitration pure core contracts", () => {
 			owned = false;
 			expect(isHostComposerSlotOwned()).toBe(false);
 
-			/* Повторный вызов без опций (например, из installMidTurnQueueUi) не должен затирать предикат */
+			/* A subsequent no-options call (e.g., from installMidTurnQueueUi) must not clobber the predicate. */
 			installHostComponentMargins();
 			expect(isHostComposerSlotOwned()).toBe(false);
 

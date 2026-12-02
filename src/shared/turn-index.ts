@@ -197,8 +197,8 @@ function appendBranchTurns(
 }
 
 /**
- * Проецирует ветку записей сессии в канонические `BranchTurn` с единым расчётом
- * `reconstructedPrompt`, `skills`, `previewText`, `title` и `formattedTime`.
+ * Projects a session entry branch into canonical `BranchTurn` records with unified
+ * `reconstructedPrompt`, `skills`, `previewText`, `title`, and `formattedTime`.
  */
 export function projectBranchTurns(
 	entries: readonly unknown[],
@@ -239,8 +239,8 @@ function isTurnComponent(node: Component): node is UserMessageComponent | SkillI
 }
 
 /**
- * Находит непосредственно предшествующий `SkillInvocationMessageComponent` (пропуская `Spacer`),
- * чтобы смонтированный до `message_end` `UserMessageComponent` сохранял метаданные вызванного навыка.
+ * Finds the immediately preceding `SkillInvocationMessageComponent` (skipping `Spacer`)
+ * so a `UserMessageComponent` mounted before `message_end` retains invoked skill metadata.
  */
 export function findPrecedingSkillBlockTag(
 	children: readonly unknown[],
@@ -288,8 +288,8 @@ function resolveFreshContainerLayout(
 }
 
 /**
- * Обходит кэшированную раскладку `Container.childLines`, чтобы `Turn.start` / `Turn.end`
- * совпадали со строками `ScrollView` без лишних проходов `render()`.
+ * Walks the cached `Container.childLines` layout so `Turn.start` / `Turn.end`
+ * match `ScrollView` rows without extra `render()` passes.
  */
 export function collectStructuralUserMetrics(doc: Component, width: number): MountedUserMetric[] {
 	const metrics: MountedUserMetric[] = [];
@@ -423,7 +423,7 @@ function alignBranchAndMountedTurns(
 		return mountedUsers.map((metric, idx) => buildMountedTurn(metric, idx));
 	}
 	if (mountedUsers.length > branchTurns.length) {
-		/* Новая карточка реплики уже смонтирована на message_start до записи в ветку на message_end */
+		/* New turn card is already mounted on message_start before the branch entry is recorded on message_end */
 		const indexed = branchTurns.map((bt, tIdx) => toIndexedTurn(bt, tIdx, mountedUsers[tIdx]));
 		for (let mIdx = branchTurns.length; mIdx < mountedUsers.length; mIdx += 1) {
 			indexed.push(buildMountedTurn(mountedUsers[mIdx]!, mIdx));
@@ -431,7 +431,7 @@ function alignBranchAndMountedTurns(
 		return indexed;
 	}
 
-	/* При компакте старые карточки удаляются, но если у карточек есть явный messageId, сопоставляем сначала по нему */
+	/* Compaction drops older cards; when cards carry an explicit messageId, match by ID first */
 	const { byId, used } = indexMountedMetricsById(branchTurns, mountedUsers);
 	const tailOffset = Math.max(0, branchTurns.length - mountedUsers.length);
 	return branchTurns.map((bt, tIdx) => {
@@ -453,8 +453,8 @@ function readScrollContentHeight(scroll: object): number {
 }
 
 /**
- * Единый источник канонической проекции `Turn`: индексация ветки, выравнивание после компакта,
- * кэширование строк/высот, выбор активного `Turn` и переход по ленте.
+ * Single source of canonical `Turn` projection: branch indexing, post-compaction alignment,
+ * row/height caching, active `Turn` selection, and transcript jumping.
  */
 export class TranscriptTurnIndex {
 	private readonly shell: FullscreenShellContext;
@@ -571,7 +571,7 @@ export class TranscriptTurnIndex {
 		}
 		this.seenEntries = branch.slice();
 		this.lastBranchConfigVersion = configVersion;
-		/* Фиксируем версию после проекции, чтобы первичная гидратация реестра не вызывала лишний пересчёт */
+		/* Record the version after projection so initial registry hydration does not trigger a redundant recalculation */
 		this.lastBranchReconstructVersion = this.readReconstructVersion();
 		this.branchVersion += 1;
 		return this.branchTurns;

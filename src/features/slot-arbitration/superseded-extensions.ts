@@ -33,7 +33,7 @@ const INTERNAL_STACK_TOKENS = [
 	"runner-adapter",
 ] as const;
 
-/* 1. Поглощённые legacy-скрипты response-metrics (pi-stamp) и embed-working-status */
+/* 1. Absorbed legacy scripts: response-metrics (pi-stamp) and embed-working-status */
 const LEGACY_RESPONSE_METRICS_PATH_RE =
 	/(?:^|[/\\])(?:pi-)?(?:response-metrics|pi-stamp)\.[cm]?[jt]s$/i;
 const LEGACY_WORKING_STATUS_PATH_RE =
@@ -51,14 +51,14 @@ const LEGACY_METRICS_EVENTS = new Set([
 	"agent_end",
 ]);
 
-/* 2. Поглощённый внешний пакет pi-next-prompt */
+/* 2. Absorbed external package: pi-next-prompt */
 const EXTERNAL_SUGGESTION_PREDICATE_ID = "promptSuggestion.external";
 const EXTERNAL_SUGGESTION_PACKAGE_RE =
 	/(?:^npm:|[/\\]node_modules[/\\])pi-next-prompt(?:$|[/\\]|@)/i;
 const INLINE_SUGGESTION_PROMPT_RE =
 	/\[Suggestion mode\]\s*Predict what the user will type next/i;
 
-/* 3. Поглощённый внешний пакет pi-quote-blocks */
+/* 3. Absorbed external package: pi-quote-blocks */
 const QUOTE_BLOCKS_PATH_RE =
 	/(?:^|[/\\]|npm:)pi-quote-blocks(?:$|[/\\]|\.[cm]?[jt]s$)|[/\\]quote-blocks\.[cm]?[jt]s$/i;
 const QUOTE_BLOCKS_WIDGET_KEY = "quote-blocks";
@@ -179,7 +179,7 @@ export function isSupersededLegacyTelemetryExtension(ext: unknown): boolean {
 		messageRenderers?: Map<string, unknown>;
 		toolRenderers?: unknown[];
 	};
-	/* Совпадение ключа рендера не доказывает происхождение скрипта; плагины с другими возможностями не отключаем целиком. */
+	/* A matching renderer key alone does not prove script origin; do not disable multi-capability plugins wholesale. */
 	if (hasExtraCapabilitiesForLegacyMetrics(rec)) return false;
 	if (!matchesExtensionSourcePath(ext, LEGACY_RESPONSE_METRICS_PATH_RE)) return false;
 	const entries = [...(rec.entryRenderers ?? [])];
@@ -194,7 +194,7 @@ export function isSupersededLegacyTelemetryExtension(ext: unknown): boolean {
 
 function matchesExternalSuggestionSource(source: string): boolean {
 	if (INLINE_SUGGESTION_PROMPT_RE.test(source)) return true;
-	/* Внешний пакет объявляет const PROMPT на уровне модуля, а jiti разворачивает импорты и optional chaining */
+	/* The external package declares const PROMPT at module level, while jiti rewrites imports and optional chaining. */
 	if (
 		/\bstreamSimple\b/.test(source) &&
 		/\bconvertToLlm\b/.test(source) &&
@@ -251,7 +251,7 @@ function matchesExternalSuggestionSourceFile(rec: {
 	tools?: Map<unknown, unknown>;
 	handlers?: Map<unknown, unknown>;
 }): boolean {
-	/* createExtensionAPI оборачивает обработчики в (...args) => handler(...args), поэтому для переименованных файлов без своих команд и тулов проверяем исходник модуля один раз */
+	/* createExtensionAPI wraps handlers in (...args) => handler(...args), so for renamed files with no commands or tools we inspect the module source once. */
 	if (
 		(rec.commands?.size ?? 0) !== 0 ||
 		(rec.tools?.size ?? 0) !== 0 ||
@@ -265,7 +265,7 @@ function matchesExternalSuggestionSourceFile(rec: {
 	try {
 		return matchesExternalSuggestionSource(readFileSync(filePath, "utf8"));
 	} catch {
-		/* Недоступный файл расширения пропускается без падения сессии */
+		/* Skip an unreadable extension file without crashing the session. */
 		return false;
 	}
 }
@@ -321,8 +321,8 @@ export function isSupersededQuoteBlocksExtension(ext: unknown): boolean {
 }
 
 /**
- * Декларативный реестр поглощённых legacy-расширений `@conarti/pi-ui` (ADR-0007):
- * только эти 3 скрипта нейтрализуются тихо без показа модальной карточки `Slot Arbitration`.
+ * Declarative registry of absorbed legacy extensions in `@conarti/pi-ui` (ADR-0007):
+ * only these 3 scripts are silently neutralized without showing the `Slot Arbitration` modal card.
  */
 export const SUPERSEDED_EXTENSION_DESCRIPTORS: readonly SupersededExtensionDescriptor[] = [
 	{
@@ -342,7 +342,7 @@ export const SUPERSEDED_EXTENSION_DESCRIPTORS: readonly SupersededExtensionDescr
 export const SUPERSEDED_WIDGET_DESCRIPTORS: readonly SupersededWidgetDescriptor[] = [
 	{
 		id: "contextInspector.legacyWorkingStatus",
-		/* Имя файла само по себе не подтверждает, что обработчик рисует старый статус. */
+		/* The filename alone does not confirm that the handler renders the legacy status widget. */
 		match: (ext, key) =>
 			key === "embed-working-status" &&
 			matchesExtensionSourcePath(ext, LEGACY_WORKING_STATUS_PATH_RE),

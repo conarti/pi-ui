@@ -107,7 +107,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 			(layoutRoot as { entries?: Array<{ component: unknown }> }).entries ?? [];
 		expect(entries.some((entry) => entry.component instanceof HStack)).toBe(false);
 
-		/* Контейнер widgetContainerBelow (индекс 5 в tui.children) не содержит пустых пробных виджетов */
+		/* widgetContainerBelow (index 5 in tui.children) contains no empty probe widgets. */
 		const rootChildren = (harness.tui as unknown as { children?: Array<{ children?: unknown[] }> }).children ?? [];
 		const widgetBelow = rootChildren[5];
 		expect(widgetBelow?.children ?? []).toEqual([]);
@@ -257,7 +257,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 			},
 		};
 
-		/* Имитация устаревшего расширения, сохранившего исходный метод под legacy-символом */
+		/* Simulate a legacy extension that saved the original method under a legacy symbol. */
 		const legacyOriginalSym = Symbol.for("test.legacy.original.render");
 		const unwrapped = proto.render;
 		Object.defineProperty(proto, legacyOriginalSym, { value: unwrapped });
@@ -276,7 +276,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(proto.render("a")).toBe("v1:orig:a");
 		expect(originalCalls).toBe(1);
 
-		/* Повторная регистрация при /reload обновляет обработчик на месте без вложенных обёрток */
+		/* Re-registering on /reload updates the handler in place without nested wrappers. */
 		hookMethod(
 			proto,
 			"render",
@@ -449,7 +449,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(childLines!.width).toBeGreaterThan(0);
 		expect(childLines!.lines.length).toBeGreaterThan(0);
 
-		/* Реальный неблокирующий оверлей виден в renderedOverlayLayouts, но не считается блокирующей модалкой */
+		/* A real non-blocking overlay appears in renderedOverlayLayouts without counting as a blocking modal. */
 		const probeComponent = {
 			invalidate() {},
 			render: () => ["probe overlay"],

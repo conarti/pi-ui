@@ -80,7 +80,7 @@ export function shortenSkillPath(
 			return rel;
 		}
 	} catch {
-		/* Игнорируем пути на разных корнях файловой системы */
+		/* Ignore paths on different filesystem roots */
 	}
 	const home = homedir();
 	if (home && trimmed.startsWith(home)) {

@@ -128,7 +128,7 @@ function safeHideHandle(handle: OverlayHandle | undefined): void {
 	try {
 		handle.hide();
 	} catch {
-		/* Хост мог уже закрыть оверлей при смене режима */
+		/* Host may have already closed the overlay during a mode switch */
 	}
 }
 
@@ -150,8 +150,8 @@ function resolveAnchoredRow(params: ClampAnchoredPopupParams, minRow: number): n
 }
 
 /**
- * Ограничивает прямоугольник якоренного `Hover Popup` границами терминала,
- * переворачивая его выше или ниже якоря при нехватке места.
+ * Clamps an anchored `Hover Popup` rectangle to terminal bounds,
+ * flipping it above or below the anchor when space is insufficient.
  */
 export function clampAnchoredPopupRect(params: ClampAnchoredPopupParams): AnchoredPopupRect {
 	const minCol = params.minCol ?? 1;
@@ -164,8 +164,8 @@ export function clampAnchoredPopupRect(params: ClampAnchoredPopupParams): Anchor
 }
 
 /**
- * Проверяет попадание указателя внутрь `Hover Popup` или в вертикальный коридор
- * между триггером и попапом до первого входа курсора внутрь карточки.
+ * Checks whether the pointer is inside the `Hover Popup` or within the vertical corridor
+ * between the trigger and popup before the cursor first enters the card.
  */
 export function isPointInAnchoredHoverBridge(params: AnchoredHoverBridgeParams): boolean {
 	const {
@@ -195,8 +195,8 @@ export function isPointInAnchoredHoverBridge(params: AnchoredHoverBridgeParams):
 }
 
 /**
- * Регистрирует колбэк закрытия транзиентного неблокирующего `Hover Popup`,
- * чтобы переключение режима TUI (`fullscreen` <-> `regular`) и внешний скролл не оставляли висящих попапов.
+ * Registers a dismiss callback for a transient non-blocking `Hover Popup`,
+ * preventing dangling popups on TUI mode switches (`fullscreen` <-> `regular`) and external scrolls.
  */
 export function registerTransientHoverDismisser(id: string, dismiss: () => void): () => void {
 	const map = getTransientHoverDismissers();
@@ -211,13 +211,13 @@ export function dismissTransientHoverPopups(): void {
 		try {
 			dismiss();
 		} catch {
-			/* Ошибки закрытия одиночного попапа не должны прерывать очистку остальных */
+			/* Failure to dismiss one popup must not abort cleanup of the rest */
 		}
 	}
 }
 
 /**
- * Единый обработчик клавиши `Escape` для всех транзиентных `Hover Popup` оверлеев.
+ * Shared `Escape` key handler for all transient `Hover Popup` overlays.
  */
 export function dismissTransientHoverPopupsOnEscape(data: string): { consume: true } | undefined {
 	if (isKeyRelease(data) || (data !== "\x1b" && !matchesKey(data, "escape"))) {
@@ -291,7 +291,7 @@ class ManagedHoverPopupController {
 			this.handle = undefined;
 		}
 		safeHideHandle(prevHandle);
-		/* Синхронно очищаем renderedOverlayLayouts, чтобы следующий клик не попал в скрытый попап */
+		/* Synchronously prune renderedOverlayLayouts so the next click cannot hit the hidden popup */
 		pruneComponentFromRenderedOverlays(prevState?.renderer, prevState?.component);
 		this.hiding = false;
 		if (notifyDismiss) this.config.onDismiss?.();
@@ -506,7 +506,7 @@ function installGlobalHoverPopupDismissHooks(): void {
 }
 
 /**
- * Создаёт единый контроллер жизненного цикла `nonCapturing` `Hover Popup` оверлея.
+ * Creates a unified lifecycle controller for a `nonCapturing` `Hover Popup` overlay.
  */
 export function createHoverPopupController(
 	config: HoverPopupControllerConfig,
@@ -515,7 +515,7 @@ export function createHoverPopupController(
 }
 
 /**
- * Упрощённый контроллер для кликабельных транскрипт-попапов (`Skill Chip`, ссылки/пути).
+ * Simplified controller for clickable transcript popups (`Skill Chip`, links/paths).
  */
 export function createClickedHoverPopup<
 	T extends Component & {

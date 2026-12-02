@@ -120,8 +120,8 @@ export function getRunnerExtensions(runner: RunnerLike): RunnerExtensionRecord[]
 }
 
 /**
- * Нейтрализует поглощённые legacy-расширения внутри `ExtensionRunner`,
- * никогда не затрагивая провайдерские расширения, зафиксированные на `DefaultResourceLoader`/`bindCore`.
+ * Neutralizes absorbed legacy extensions inside `ExtensionRunner`,
+ * never touching provider-bearing extensions captured on `DefaultResourceLoader`/`bindCore`.
  */
 export function neutralizeRunnerExtensions(runner: unknown): void {
 	if (!runner || typeof runner !== "object") return;
@@ -251,8 +251,8 @@ function installRunnerResolutionHooks(proto: object): void {
 }
 
 /**
- * Устанавливает единый адаптер перехвата `DefaultResourceLoader` и `ExtensionRunner`,
- * общий для динамического арбитража слотов и декларативной нейтрализации legacy-скриптов.
+ * Installs the unified `DefaultResourceLoader` and `ExtensionRunner` interception adapter
+ * shared by dynamic slot arbitration and declarative neutralization of legacy scripts.
  */
 export function installRunnerAdapterHooks(delegate?: RunnerArbitrationDelegate): void {
 	if (delegate) {

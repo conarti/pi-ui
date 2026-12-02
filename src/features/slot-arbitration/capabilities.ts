@@ -133,8 +133,8 @@ function getWrappedFns(): WeakSet<object> {
 }
 
 /**
- * Помечает обработчик команды `@conarti/pi-ui`, чтобы `ExtensionRunner` однозначно
- * отличал наше расширение от сторонних плагинов независимо от способа загрузки.
+ * Marks a `@conarti/pi-ui` command handler so `ExtensionRunner` can reliably
+ * distinguish our extension from third-party plugins regardless of how it was loaded.
  */
 export function markPiUiCommandHandler<T extends (...args: never[]) => unknown>(handler: T): T {
 	getPiUiMarkedFns().add(handler);
@@ -262,8 +262,8 @@ function resolveCandidateFromPath(rec: RunnerExtensionRecord): string | undefine
 }
 
 /**
- * Вычисляет стабильный идентификатор расширения для хранения в `pi-ui.json` (`slotOwners`)
- * и отображения в модальной карточке `Slot Arbitration`.
+ * Computes a stable extension owner ID for persistence in `pi-ui.json` (`slotOwners`)
+ * and display in the `Slot Arbitration` modal card.
  */
 export function deriveExtensionOwnerId(ext: unknown): string {
 	if (isPiUiExtension(ext)) return PI_UI_OWNER_ID;
@@ -272,7 +272,7 @@ export function deriveExtensionOwnerId(ext: unknown): string {
 	const baseSlug = sanitizeOwnerSlug(candidate ?? "third-party");
 	const path = rec.resolvedPath ?? rec.path ?? rec.sourceInfo?.path;
 	if (!path || path.startsWith("<")) return baseSlug;
-	/* Суффикс не зависит от наличия соседей и порядка загрузки; для npm сохраняем путь внутри пакета. */
+	/* The suffix does not depend on sibling extensions or load order; for npm packages, hash the path within the package. */
 	const normalized = normalize(path).replaceAll("\\", "/");
 	const pkg = extractNodeModulesPackage(normalized);
 	const identity = pkg
@@ -313,7 +313,7 @@ export function doesExtensionProvideToolRenderer(
 				return true;
 			}
 		} catch {
-			/* Ошибка стороннего резолвера при зондировании не должна ломать сессию */
+			/* A third-party resolver error during probing must not break the session. */
 		}
 	}
 	return false;

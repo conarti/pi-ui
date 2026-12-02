@@ -50,8 +50,8 @@ export interface ComposerPointerSnapshot {
 }
 
 /**
- * Внутренний интерфейс редактора для модулей среза `chrome` (`chrome-projection`, `composer-popovers`),
- * исключающий циклический импорт `composer.ts` и не расширяющий общий `ComposerEditorPort`.
+ * Internal editor interface for `chrome` slice modules (`chrome-projection`, `composer-popovers`),
+ * avoiding a circular import on `composer.ts` without expanding the shared `ComposerEditorPort`.
  */
 export interface ChromeComposerAccess extends ComposerEditorPort {
 	insertTextWithUndoSnapshot(text: string, preCapturedSnapshot?: unknown): void;
@@ -95,7 +95,7 @@ const BRACKETED_PASTE_START = "\x1b[200~";
 const BRACKETED_PASTE_END = "\x1b[201~";
 
 /**
- * Вычисляет максимальное число видимых строк многострочного черновика Composer:
+ * Computes the maximum visible line count for a multiline Composer draft:
  * `clamp(4, floor(termRows * 0.35), 10)`.
  */
 export function computeComposerMaxVisibleLines(termRows: number): number {
@@ -104,7 +104,7 @@ export function computeComposerMaxVisibleLines(termRows: number): number {
 }
 
 /**
- * Проверяет актуальность транзиентной подсказки верхней рамки Composer по времени.
+ * Checks whether the Composer top-border transient hint is still active at the given timestamp.
  */
 export function resolveActiveTransientHint(
 	hint: ComposerTransientHint | undefined,
@@ -135,8 +135,8 @@ function splitTrailingPasteStartPrefix(data: string): {
 }
 
 /**
- * Склеивает разорванные на границе чанка префиксы `\x1b[200~`, чтобы хостовый `Editor`
- * корректно входил в режим `isInPaste` без утечки управляющих байтов в черновик.
+ * Reassembles `\x1b[200~` prefixes split across chunk boundaries so the host `Editor`
+ * enters `isInPaste` mode cleanly without leaking control bytes into the draft.
  */
 export function reassemblePasteStartPrefix(
 	rawData: string,
@@ -154,8 +154,8 @@ export function reassemblePasteStartPrefix(
 }
 
 /**
- * Разделяет склеенные в одном чанке завершение текущей вставки `\x1b[201~` и хвост
- * следующего ввода/вставки, предотвращая сброс `pasteBuffer` в хостовом `Editor`.
+ * Splits a chunk that combines the end of the current paste (`\x1b[201~`) with trailing
+ * subsequent input/paste data, preventing the host `Editor` from discarding `pasteBuffer`.
  */
 export function splitInPasteChunkAtEndMarker(
 	data: string,
@@ -171,7 +171,7 @@ export function splitInPasteChunkAtEndMarker(
 }
 
 /**
- * Вычисляет геометрию горизонтальных полей и внутренней ширины рамки Composer.
+ * Computes the horizontal margin and inner width geometry of the Composer frame.
  */
 export function computeComposerBoxGeometry(totalWidth: number): ComposerBoxGeometry {
 	const outerPad = computeOuterCanvasMargin(totalWidth);
@@ -217,7 +217,7 @@ export interface ComposerVisualSliceGeometry<
 }
 
 /**
- * Находит спан чипа и его экранные координаты `(col, rowOffset)` под курсором мыши в многострочном черновике.
+ * Finds the chip span and its screen coordinates `(col, rowOffset)` under the mouse pointer in a multiline draft.
  */
 export function hitTestComposerSpanAtMouse<
 	TSpan extends { readonly start: number; readonly end: number },
@@ -264,7 +264,7 @@ function findSpanMatchingCursor<TSpan extends { readonly start: number; readonly
 }
 
 /**
- * Находит спан чипа и его экранные координаты `(col, rowOffset)` рядом с текстовой кареткой в многострочном черновике.
+ * Finds the chip span and its screen coordinates `(col, rowOffset)` adjacent to the text caret in a multiline draft.
  */
 export function hitTestComposerSpanAtCursor<
 	TSpan extends { readonly start: number; readonly end: number },
@@ -344,7 +344,7 @@ function isShiftEnterData(data: string): boolean {
 }
 
 /**
- * Классифицирует нажатие `Enter` с модификаторами в терминале.
+ * Classifies terminal `Enter` key chords with modifiers.
  */
 export function classifyComposerEnterChord(data: string): ComposerEnterChord {
 	if (isCtrlEnterData(data)) return { kind: "ctrl-enter" };
@@ -388,7 +388,7 @@ function resolveBusyTurnEnterDecision(params: {
 }
 
 /**
- * Чистое решение по обработке `Enter` / `Ctrl+Enter` / `Alt+Enter` в покое и во время активного хода.
+ * Pure decision logic for handling `Enter` / `Ctrl+Enter` / `Alt+Enter` when idle or mid-turn.
  */
 export function resolveComposerEnterDecision(params: {
 	readonly chord: ComposerEnterChord;
@@ -454,8 +454,8 @@ function consumeComposerCursorMarker(rawInner: string, rawIdx: number): string |
 }
 
 /**
- * Декорирует видимый перенесённый срез строки Composer атомарными токенами,
- * сохраняя служебные маркеры курсора вне стилизованных фрагментов.
+ * Decorates a visible wrapped Composer line slice with atomic tokens,
+ * keeping cursor marker sequences outside styled spans.
  */
 export function decorateComposerVisualSliceWithAtomicTokens(params: {
 	readonly rawInner: string;
@@ -593,8 +593,8 @@ function buildCaretAtomicTokenHit(
 }
 
 /**
- * Вычисляет согласованный снимок наведения/каретки по атомарным токенам Composer,
- * сохраняя экранные координаты указателя для коридора удержания `Hover Popup`.
+ * Computes a consistent hover/caret snapshot for Composer atomic tokens,
+ * preserving screen pointer coordinates for the `Hover Popup` safe-triangle corridor.
  */
 export function resolveComposerAtomicTokenHits(
 	params: Omit<ComposerVisualSliceGeometry, "findSpans"> & {

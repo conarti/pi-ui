@@ -80,7 +80,7 @@ function wrapExtensionTools(ext: RunnerExtensionRecord, wrapContext: WrapContext
 		const origExecute = registered?.definition?.execute;
 		if (typeof origExecute !== "function" || isWrappedFn(origExecute)) continue;
 		registered.definition.execute = markWrappedFn((...args: unknown[]) => {
-			/* Сигнатура execute(toolCallId, params, signal, onUpdate, ctx) — ctx всегда последний аргумент */
+			/* Signature is execute(toolCallId, params, signal, onUpdate, ctx) — ctx is always the last argument. */
 			const lastIdx = args.length - 1;
 			const candidateCtx = args[lastIdx];
 			if (isContextLike(candidateCtx)) {
@@ -92,7 +92,7 @@ function wrapExtensionTools(ext: RunnerExtensionRecord, wrapContext: WrapContext
 }
 
 /**
- * Оборачивает обработчики событий, команд и тулов расширения для изоляции `ctx.ui` по владельцу.
+ * Wraps extension event handlers, commands, and tools to isolate `ctx.ui` by owner.
  */
 export function wrapExtensionEntryPoints(
 	ext: RunnerExtensionRecord,
@@ -252,7 +252,7 @@ export function resolveContendedShortcuts(
 		ctx.getThirdPartyExtensions(),
 		(ext) => ctx.getOwnerId(ext),
 	);
-	/* Локальные обработчики учитывают фокус и состояние вставки; хост не должен вызывать их повторно. */
+	/* Local handlers respect focus and paste state; the host must not invoke them a second time. */
 	const localChords = new Set<string>(LOCALLY_DISPATCHED_SHORTCUTS);
 	includeLocallyDispatchedChords(contended, piUiExt, localChords);
 
@@ -300,7 +300,7 @@ export function resolveContendedRenderer(
 	if (!contenders) return original(customType);
 
 	const prefix = field === "messageRenderers" ? "messageRenderer" : "entryRenderer";
-	/* Хост хранит callback на карточке. Владелец выбирается при каждой пересборке, а не при создании карточки. */
+	/* The host stores the callback on the card; resolve the owner on each rebuild rather than at card creation. */
 	return (...args: unknown[]) => {
 		const winnerOwner = ctx.resolveActiveOwner(`${prefix}:${customType}`, contenders.keys());
 		const winnerExt = contenders.get(winnerOwner) ?? contenders.get(PI_UI_OWNER_ID);
@@ -335,7 +335,7 @@ export function resolveContendedToolRenderers(
 	original: (name: string, baseFn: () => unknown) => unknown,
 ): unknown {
 	ctx.syncExtensionsAndWrap();
-	/* Для базовых инструментов приоритет визуального рендеринга всегда за @conarti/pi-ui без модальных вопросов */
+	/* For core tools, @conarti/pi-ui always takes visual rendering priority without prompting via modal. */
 	if (CORE_TOOL_RENDERER_NAMES.has(toolName)) {
 		return resolveCoreToolRenderers(ctx, toolName, base, original);
 	}

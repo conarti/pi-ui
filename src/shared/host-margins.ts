@@ -39,8 +39,8 @@ function getComposerSlotOwnershipState(): ComposerSlotOwnershipState {
 }
 
 /**
- * Возвращает актуальный результат предиката владения слотом редактора (`editor`),
- * внедрённого из точки входа расширения без зависимости `shared` от `Slot Arbitration`.
+ * Returns the current result of the editor slot ownership predicate (`editor`),
+ * injected from the extension entry point without coupling `shared` to `Slot Arbitration`.
  */
 export function isHostComposerSlotOwned(): boolean {
 	return getComposerSlotOwnershipState().isOwned();
@@ -65,8 +65,8 @@ interface RenderCacheEntry {
 }
 
 /**
- * Помечает компонент `@conarti/pi-ui`, который уже рисует собственные внешние поля
- * `computeOuterCanvasMargin(width)` и не должен оборачиваться повторно.
+ * Marks a `@conarti/pi-ui` component that already renders its own outer margins
+ * via `computeOuterCanvasMargin(width)` and must not be wrapped again.
  */
 export function markSelfMarginedComponent<T extends object>(component: T): T {
 	getGlobalSlot(SELF_MARGINED_COMPONENTS_KEY, () => new WeakSet<object>()).add(component);
@@ -88,8 +88,8 @@ function sameLineContents(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * Добавляет симметричные внешние поля `pad` слева и справа к отрендеренным строкам
- * с жёстким сбросом ANSI-фона перед правым полем и сохранением inline-изображений.
+ * Adds symmetric outer margins `pad` on the left and right of rendered lines,
+ * resetting ANSI backgrounds before the right margin while preserving inline images.
  */
 export function insetRenderedLines(
 	rawLines: readonly string[],
@@ -114,8 +114,8 @@ export function insetRenderedLines(
 }
 
 /**
- * Переводит координаты мыши во внутреннее окно inset-компонента и проксирует событие в `inner.handleMouse`.
- * При `preserveDispatchTarget = true` сохраняет смещённый `target`/`focusTarget` для перетаскивания и фокуса.
+ * Translates mouse coordinates into an inset component's inner viewport and forwards the event to `inner.handleMouse`.
+ * When `preserveDispatchTarget = true`, keeps the shifted `target`/`focusTarget` for dragging and focus.
  */
 export function forwardInsetMouseEvent(
 	inner: Component,
@@ -236,8 +236,8 @@ function shouldSkipInset(
 }
 
 /**
- * Прозрачная обёртка дефолтных компонентов хоста Pi, применяющая внешние поля
- * `computeOuterCanvasMargin(width)` с референциальным кэшем (ADR-0008) и трансляцией координат мыши.
+ * Transparent wrapper for default Pi host components that applies outer margins
+ * `computeOuterCanvasMargin(width)` with a referential cache (ADR-0008) and mouse coordinate translation.
  */
 class InsetHostComponent implements Component {
 	private lastPad = 0;
@@ -366,16 +366,16 @@ function bindModeContainers(mode: unknown): void {
 }
 
 /**
- * Привязывает внешние поля к `chatContainer` до подписки `silent`/`groups`,
- * чтобы порядок обёрток гарантировал сокрытие notices в silent-режиме и группировку тулов.
+ * Binds outer margins to `chatContainer` before `silent`/`groups` hooks subscribe,
+ * so wrapper order preserves notice hiding in silent mode and tool grouping.
  */
 export function bindChatContainerMargins(chatContainer: Container | undefined): void {
 	bindHostContainerMargins(chatContainer, "chat");
 }
 
 /**
- * Устанавливает единые симметричные внешние поля `x = 2 .. width - 3` для дефолтных
- * компонентов Pi во всех основных контейнерах `InteractiveMode`.
+ * Installs uniform symmetric outer margins `x = 2 .. width - 3` for default
+ * Pi components across all primary `InteractiveMode` containers.
  */
 export function installHostComponentMargins(options?: HostMarginOptions): void {
 	if (options?.isComposerSlotOwned) {

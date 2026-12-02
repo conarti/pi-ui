@@ -156,13 +156,13 @@ function captureQueueChannelPayloads(
 }
 
 /**
- * Снимает полный согласованный снимок очередей `steer` и `followUp` вместе с вложенными изображениями.
+ * Captures a consistent snapshot of the `steer` and `followUp` queues including attached images.
  */
 export function snapshotHostQueues(
 	mode: HostInteractiveModeQueueSurface,
 ): HostQueuedSnapshot | undefined {
 	const { session } = mode;
-	/* Публичный peek показывает только следующую пачку; сверяем полный снимок агента с текстовой очередью сессии до её очистки. */
+	/* The public peek only shows the next batch; verify the full agent snapshot against the session text queue before clearing it. */
 	const agent = session.agent;
 	const all = mode.getAllQueuedMessages();
 	const steering = captureQueueChannelPayloads(
@@ -245,7 +245,7 @@ export async function executeHostSendNow(
 			}
 			return;
 		}
-		/* Восстанавливаем очередь до завершения нового хода, даже если ввод обработало расширение. */
+		/* Restore the queue before the new turn finishes, even if an extension intercepts the input. */
 		void mode.session
 			.prompt(item.text, {
 				images: item.images,

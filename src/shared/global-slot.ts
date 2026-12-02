@@ -1,5 +1,5 @@
 /**
- * Инициализирует и возвращает типизированный процессный слот в `globalThis` по `Symbol.for(...)`.
+ * Initializes and returns a typed process-wide slot on `globalThis` keyed by `Symbol.for(...)`.
  */
 export function getGlobalSlot<T>(key: symbol, create: () => T): T {
 	const store = globalThis as Record<symbol, T | undefined>;
@@ -12,7 +12,7 @@ export function getGlobalSlot<T>(key: symbol, create: () => T): T {
 }
 
 /**
- * Возвращает существующее значение процессного слота в `globalThis` без его создания.
+ * Returns the existing value of a process-wide slot on `globalThis` without creating it.
  */
 export function peekGlobalSlot<T>(key: symbol): T | undefined {
 	const store = globalThis as Record<symbol, T | undefined>;
