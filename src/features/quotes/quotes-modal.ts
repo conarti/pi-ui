@@ -14,7 +14,7 @@ import {
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { fgRgb } from "../../shared/ansi.ts";
-import { getActiveComposerEditor, getComposerHooks } from "../../shared/composer-port.ts";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	createModalCard,
@@ -465,10 +465,7 @@ export async function showQuotesManagerModal(
 		{ width: 76, minWidth: 46, anchor: "center", margin: 2 },
 	);
 
-	const activeEditor = getActiveComposerEditor();
-	if (activeEditor) {
-		getComposerHooks()?.onPointerOrCursorChange?.({ hovered: false }, activeEditor);
-	}
+	getActiveComposerEditor()?.syncPointerState({ clearHover: true });
 }
 
 export async function handleQuotesCommand(rawArgs: string, ctx: ExtensionContext): Promise<void> {

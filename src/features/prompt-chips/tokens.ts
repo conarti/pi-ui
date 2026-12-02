@@ -7,7 +7,7 @@ export const PASTE_CHIP_MAX_INLINE_CHARS = 300;
 /**
  * Единый источник грамматики встроенных токенов `Prompt Chip` для парсинга и подсветки.
  */
-export const PROMPT_CHIP_TOKEN_BODY_SOURCE =
+const PROMPT_CHIP_TOKEN_BODY_SOURCE =
 	"\\[(?:🖼 Image #(\\d+)|📋 Pasted #(\\d+) · (\\d+ (?:lines?|chars?))|❝ Quote #(\\d+) · (\\d+ lines?))\\]";
 
 const PROMPT_CHIP_TOKEN_RE = new RegExp(PROMPT_CHIP_TOKEN_BODY_SOURCE, "gu");

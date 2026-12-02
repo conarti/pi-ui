@@ -7,12 +7,12 @@ import {
 	type HitBox,
 	type RgbTuple,
 } from "../../shared/ansi.ts";
-import { getActiveComposerEditor, type ComposerEditorPort as ComposerPort } from "../../shared/composer-port.ts";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { getSessionWorkflow, MODE_META } from "../../shared/session-workflow.ts";
 import {
-	openCommandPaletteBridge as showCommandPalette,
+	invokeOpenCommandPalette as showCommandPalette,
 	runAppAction,
 } from "../../shared/ui-action-bridge.ts";
 import { cycleSessionMode, setSessionMode, showPlanApproval } from "../plan-approval/index.ts";
@@ -21,7 +21,7 @@ import {
 	dismissActivePromptSuggestion,
 	hasActivePromptSuggestion,
 } from "../prompt-suggestion/index.ts";
-import type { ComposerTransientHint } from "./composer-draft-core.ts";
+import type { ChromeComposerAccess as ComposerPort, ComposerTransientHint } from "./composer-draft-core.ts";
 import {
 	fitExactComposerWidth,
 	renderComposerEmptyPlaceholderCell,
@@ -459,7 +459,7 @@ export function resolveShortcutsBarHints(params: {
 	readonly parkedController?: ParkedAskUserLike;
 }): ShortcutHintItem[] {
 	const { pi, ctx, parkedController } = params;
-	const editor = getActiveComposerEditor();
+	const editor = getActiveComposerEditor<ComposerPort>();
 	const transient = editor?.getTransientHint();
 
 	if (parkedController?.isParked()) {

@@ -1,11 +1,14 @@
+import { CURSOR_MARKER } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import {
 	classifyComposerEnterChord,
 	computeAtomicChipSpaceCollapseDelete,
 	computeChipAutoSpaceInsertion,
+	decorateComposerVisualSliceWithAtomicTokens,
 	hitTestComposerSpanAtCursor,
 	hitTestComposerSpanAtMouse,
 	reassemblePasteStartPrefix,
+	resolveComposerAtomicTokenHits,
 	resolveComposerEnterDecision,
 	splitInPasteChunkAtEndMarker,
 } from "../src/features/chrome/composer-draft-core.ts";
@@ -155,5 +158,136 @@ describe("composer-draft-core pure state, chip spacing, and multiline hit-testin
 				midTurnEnterBehavior: "queue",
 			}),
 		).toEqual({ kind: "insert-newline" });
+	});
+
+	it("decorates wrapped visual slices with atomic tokens while preserving cursor markers and full logical tokens", () => {
+		const token = "[📋 Pasted #2 · 5 lines]";
+		const logicalLine = `say ${token} now`;
+		const span = { start: 4, end: 4 + token.length };
+		const findSpans = () => [span];
+		const styleToken = ({
+			text,
+			token: fullToken,
+			active,
+		}: {
+			readonly text: string;
+			readonly token: string;
+			readonly active: boolean;
+		}) => `<${active ? "A" : "I"}:${fullToken.slice(0, 3)}>${text}</>`;
+
+		const fakeStart = "\x1b_pi:fc\x07";
+		const fakeEnd = "\x1b_pi:/fc\x07";
+		const firstSliceRaw = `say ${CURSOR_MARKER}${fakeStart}[${fakeEnd}📋 Pasted #2`;
+		const firstStyled = decorateComposerVisualSliceWithAtomicTokens({
+			rawInner: firstSliceRaw,
+			slice: {
+				logicalLineIndex: 0,
+				logicalLine,
+				startCol: 0,
+				length: 17,
+				cursorLine: 0,
+				cursorCol: 4,
+			},
+			findSpans,
+			styleToken,
+		});
+		expect(firstStyled).toBe(
+			`say ${CURSOR_MARKER}${fakeStart}<A:[📋>[</>${fakeEnd}<A:[📋>📋 Pasted #2</>`,
+		);
+
+		const secondSliceStyled = decorateComposerVisualSliceWithAtomicTokens({
+			rawInner: " · 5 lines] now",
+			slice: {
+				logicalLineIndex: 0,
+				logicalLine,
+				startCol: 17,
+				length: logicalLine.length - 17,
+				cursorLine: 0,
+				cursorCol: 0,
+			},
+			findSpans,
+			styleToken,
+		});
+		expect(secondSliceStyled).toBe("<I:[📋> · 5 lines]</> now");
+
+		expect(
+			decorateComposerVisualSliceWithAtomicTokens({
+				rawInner: "plain text",
+				slice: undefined,
+				findSpans,
+				styleToken,
+			}),
+		).toBe("plain text");
+	});
+
+	it("resolves screen-column hovered and caret atomic token hits with hover-bridge coordinates", () => {
+		const token = "[📋 Pasted #2 · 5 lines]";
+		const lines = ["first line", `prefix ${token} tail`];
+		const visualLines = [
+			{ logicalLine: 0, startCol: 0, length: lines[0]!.length },
+			{ logicalLine: 1, startCol: 0, length: lines[1]!.length },
+		];
+		const findSpans = (l: string) => {
+			const idx = l.indexOf("[📋");
+			if (idx === -1) return [];
+			return [{ start: idx, end: idx + token.length }];
+		};
+
+		const hoverInfo = resolveComposerAtomicTokenHits({
+			hovered: true,
+			pointer: { x: 15, y: 2, screenX: 15, screenY: 22 },
+			topRow: 20,
+			focused: true,
+			leftOffset: 6,
+			visibleRows: 2,
+			scrollOffset: 0,
+			lines,
+			cursorLine: 1,
+			cursorCol: 7 + token.length,
+			visualLines,
+			findSpans,
+		});
+		expect(hoverInfo).toEqual({
+			hovered: true,
+			screenX: 15,
+			screenY: 22,
+			hoveredToken: {
+				start: 7,
+				end: 7 + token.length,
+				token,
+				col: 13,
+				screenY: 22,
+				triggerBounds: { xStart: 13, xEnd: 37, y: 22 },
+			},
+			caretToken: {
+				start: 7,
+				end: 7 + token.length,
+				token,
+				col: 13,
+				screenY: 22,
+			},
+		});
+
+		const bridgeInfo = resolveComposerAtomicTokenHits({
+			hovered: true,
+			pointer: { x: 15, y: 0, screenX: 15, screenY: 20 },
+			topRow: 20,
+			focused: false,
+			leftOffset: 6,
+			visibleRows: 2,
+			scrollOffset: 0,
+			lines,
+			cursorLine: 1,
+			cursorCol: 7 + token.length,
+			visualLines,
+			findSpans,
+		});
+		expect(bridgeInfo).toEqual({
+			hovered: true,
+			screenX: 15,
+			screenY: 20,
+			hoveredToken: undefined,
+			caretToken: undefined,
+		});
 	});
 });

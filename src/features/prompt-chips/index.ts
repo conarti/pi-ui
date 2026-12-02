@@ -177,7 +177,6 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 			registry.clearSession();
 			state.lastHydratedSessionSignature = "";
 			state.lastDraftText = "";
-			state.lastPointer = undefined;
 		}
 		const entries = ctx.sessionManager.getEntries?.() ?? ctx.sessionManager.getBranch?.() ?? [];
 		registry.restorePersistedEntries(entries);
@@ -237,7 +236,6 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 		overlayController.hide();
 		state.activeCtx = undefined;
 		state.lastEditor = undefined;
-		state.lastPointer = undefined;
 		state.lastDraftText = "";
 		state.lastHydratedSessionSignature = "";
 		state.sentPreviewFromHover = false;

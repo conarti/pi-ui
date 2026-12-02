@@ -16,7 +16,10 @@ import {
 	setActiveComposerEditor,
 	syncShortcutsBar,
 } from "./features/chrome/index.ts";
-import { registerCommandPaletteFeature } from "./features/command-palette/index.ts";
+import {
+	registerCommandPaletteFeature,
+	showCommandPalette,
+} from "./features/command-palette/index.ts";
 import { registerContextInspectorFeature } from "./features/context-inspector/index.ts";
 import { createOutlineRailSlot, registerOutlineCommands } from "./features/outline-rail/index.ts";
 import {
@@ -57,7 +60,11 @@ import {
 	updatePiUiUserConfig,
 } from "./shared/pi-ui-config.ts";
 import { getSessionWorkflow } from "./shared/session-workflow.ts";
-import { requestRender, resetUiActionBridge } from "./shared/ui-action-bridge.ts";
+import {
+	registerSessionActions,
+	requestRender,
+	resetSessionActionBus,
+} from "./shared/ui-action-bridge.ts";
 import { TranscriptTurnIndex } from "./shared/turn-index.ts";
 
 function registerUnifiedConfigCommands(pi: ExtensionAPI): void {
@@ -233,6 +240,11 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		if (!restored && wf.mode === "plan" && (wf.withheldWriteTools?.length ?? 0) > 0) {
 			wf.persist(pi);
 		}
+		registerSessionActions({
+			syncShortcutsBar,
+			openModePopover: (api, context) => openComposerPopover(api, context, "mode"),
+			openCommandPalette: (api, context) => showCommandPalette(api, context),
+		});
 		mountSessionHeader(pi, ctx);
 		mountComposer(pi, ctx);
 		mountShortcutsBar(pi, ctx);
@@ -285,6 +297,6 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		getActiveComposerEditor()?.dispose();
 		setActiveComposerEditor(undefined);
 		disposeActiveHostRuntime();
-		resetUiActionBridge();
+		resetSessionActionBus();
 	});
 }

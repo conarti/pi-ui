@@ -1,14 +1,8 @@
 import { basename } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import {
-	CURSOR_MARKER,
-	getImageDimensions,
-	truncateToWidth,
-	visibleWidth,
-} from "@earendil-works/pi-tui";
+import { getImageDimensions, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { bgRgb, fgRgb, isLightTheme, type RgbTuple } from "../../shared/ansi.ts";
-import type { ComposerVisualSlice } from "../../shared/composer-port.ts";
 import {
 	extractSkillInvocations,
 	renderStyledSkillChip,
@@ -19,14 +13,9 @@ import { getActivePromptChipRegistry, type PromptChipRegistry } from "./registry
 import {
 	findPromptChipSpans,
 	IMAGE_MARKER_RE,
-	inferChipKindFromToken,
-	PROMPT_CHIP_TOKEN_BODY_SOURCE,
 	type PromptChipKind,
-	type PromptChipSpan,
 	type SerializedPromptChip,
 } from "./tokens.ts";
-
-const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 
 export interface PromptPillDescriptor {
 	readonly id: string;
@@ -53,11 +42,6 @@ export type PromptPillFormatter = (
 	rawText: string,
 	context: PromptPillFormatContext,
 ) => string | PromptPillFormatResult;
-const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
-const CHIP_DECORATION_RE = new RegExp(
-	`(?:(\\x1b_pi:c\\x07)?(\\x1b_pi:fc\\x07))?(${PROMPT_CHIP_TOKEN_BODY_SOURCE})(\\x1b_pi:\\/fc\\x07)?`,
-	"gu",
-);
 
 function resolveInlineChipColors(
 	kind: PromptChipKind,
@@ -86,120 +70,6 @@ export function styleInlinePromptChip(
 		Boolean(options.active),
 	);
 	return bgRgb(bg, fgRgb(fg, token));
-}
-
-export function decorateComposerLineWithChips(line: string, theme: Theme): string {
-	if (!line.includes("[")) return line;
-	return line.replace(
-		CHIP_DECORATION_RE,
-		(
-			_full,
-			cursorMarker: string | undefined,
-			fakeStart: string | undefined,
-			token: string,
-			fakeEnd: string | undefined,
-		) => {
-			const kind = inferChipKindFromToken(token);
-			const isCursorOnChip = Boolean(fakeStart);
-			const styled = styleInlinePromptChip(token, {
-				kind,
-				theme,
-				active: isCursorOnChip,
-			});
-			if (isCursorOnChip) {
-				return `${cursorMarker ?? ""}${FAKE_CURSOR_START}${styled}${fakeEnd ?? FAKE_CURSOR_END}`;
-			}
-			return `${cursorMarker ?? ""}${styled}`;
-		},
-	);
-}
-
-function consumeComposerCursorMarker(rawInner: string, rawIdx: number): string | undefined {
-	if (rawInner.startsWith(CURSOR_MARKER, rawIdx)) return CURSOR_MARKER;
-	if (rawInner.startsWith(FAKE_CURSOR_START, rawIdx)) return FAKE_CURSOR_START;
-	if (rawInner.startsWith(FAKE_CURSOR_END, rawIdx)) return FAKE_CURSOR_END;
-	return undefined;
-}
-
-function resolveOverlappingSliceSpans(
-	slice: ComposerVisualSlice,
-	registry: PromptChipRegistry,
-): PromptChipSpan[] {
-	const { logicalLine } = slice;
-	const vlEnd = slice.startCol + slice.length;
-	if (!logicalLine || slice.length <= 0 || !logicalLine.includes("[")) {
-		return [];
-	}
-	return findPromptChipSpans(logicalLine).filter(
-		(span) => span.end > slice.startCol && span.start < vlEnd && registry.isKnownChipSpan(span),
-	);
-}
-
-export function decorateComposerVisualSliceLine(params: {
-	readonly rawInner: string;
-	readonly slice: ComposerVisualSlice | undefined;
-	readonly registry: PromptChipRegistry;
-	readonly theme: Theme;
-}): string {
-	const { rawInner, slice, registry, theme } = params;
-	if (!slice) {
-		return decorateComposerLineWithChips(rawInner, theme);
-	}
-	const overlapping = resolveOverlappingSliceSpans(slice, registry);
-	if (overlapping.length === 0) {
-		return rawInner;
-	}
-
-	let out = "";
-	let rawIdx = 0;
-	let logicalOffset = 0;
-	let spanPtr = 0;
-	let styledRun = "";
-	let styledSpan: PromptChipSpan | undefined;
-
-	const flushStyledRun = () => {
-		if (!styledRun || !styledSpan) return;
-		const isCursorOnChip =
-			slice.cursorLine === slice.logicalLineIndex && slice.cursorCol === styledSpan.start;
-		out += styleInlinePromptChip(styledRun, {
-			kind: styledSpan.kind,
-			theme,
-			active: isCursorOnChip,
-		});
-		styledRun = "";
-	};
-
-	while (rawIdx < rawInner.length && logicalOffset < slice.length) {
-		const marker = consumeComposerCursorMarker(rawInner, rawIdx);
-		if (marker) {
-			flushStyledRun();
-			out += marker;
-			rawIdx += marker.length;
-			continue;
-		}
-
-		const absCol = slice.startCol + logicalOffset;
-		while (spanPtr < overlapping.length && overlapping[spanPtr]!.end <= absCol) {
-			spanPtr += 1;
-		}
-		const candidate = overlapping[spanPtr];
-		const activeSpan =
-			candidate && absCol >= candidate.start && absCol < candidate.end ? candidate : undefined;
-
-		if (activeSpan !== styledSpan) {
-			flushStyledRun();
-			styledSpan = activeSpan;
-		}
-
-		const ch = rawInner[rawIdx]!;
-		if (styledSpan) styledRun += ch;
-		else out += ch;
-		rawIdx += 1;
-		logicalOffset += 1;
-	}
-
-	flushStyledRun();
-	return rawIdx < rawInner.length ? out + rawInner.slice(rawIdx) : out;
 }
 
 /**

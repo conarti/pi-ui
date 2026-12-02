@@ -1,11 +1,16 @@
 import {
+	CURSOR_MARKER,
 	matchesKey,
 	visibleWidth,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import type { HitBox } from "../../shared/ansi.ts";
-import type { ComposerPointerInfo, ComposerVisualSlice } from "../../shared/composer-port.ts";
+import type {
+	ComposerAtomicTokenHit,
+	ComposerEditorPort,
+	ComposerPointerInfo,
+} from "../../shared/composer-port.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 
 export {
@@ -25,6 +30,39 @@ export interface ComposerVisualLineEntry {
 	readonly logicalLine: number;
 	readonly startCol: number;
 	readonly length: number;
+}
+
+export interface ComposerVisualSlice {
+	readonly logicalLineIndex: number;
+	readonly logicalLine: string;
+	readonly startCol: number;
+	readonly length: number;
+	readonly cursorLine: number;
+	readonly cursorCol: number;
+}
+
+export interface ComposerPointerSnapshot {
+	readonly x: number;
+	readonly y: number;
+	readonly screenX?: number;
+	readonly screenY?: number;
+	readonly width?: number;
+}
+
+/**
+ * Внутренний интерфейс редактора для модулей среза `chrome` (`chrome-projection`, `composer-popovers`),
+ * исключающий циклический импорт `composer.ts` и не расширяющий общий `ComposerEditorPort`.
+ */
+export interface ChromeComposerAccess extends ComposerEditorPort {
+	insertTextWithUndoSnapshot(text: string, preCapturedSnapshot?: unknown): void;
+	clearDraftWithUndo(): void;
+	performUndo(): void;
+	isDraftCompletelyEmpty(): boolean;
+	getRenderedBoxHeight(): number;
+	clearPopoverHoverState(): void;
+	addToHistory?(text: string): void;
+	getTransientHint(): ComposerTransientHint | undefined;
+	triggerMidTurnAction(action: "steer" | "queue" | "send-now"): void;
 }
 
 export interface ComposerBoxGeometry {
@@ -399,18 +437,193 @@ export function computeComposerWheelScroll(
 	return { nextScroll, changed: nextScroll !== prevScroll };
 }
 
-export function buildComposerPointerInfo(
-	event: TuiMouseEvent,
-	hovered: boolean,
-	totalWidth: number,
-): ComposerPointerInfo {
+const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
+const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
+
+function consumeComposerCursorMarker(rawInner: string, rawIdx: number): string | undefined {
+	if (rawInner.startsWith(CURSOR_MARKER, rawIdx)) return CURSOR_MARKER;
+	if (rawInner.startsWith(FAKE_CURSOR_START, rawIdx)) return FAKE_CURSOR_START;
+	if (rawInner.startsWith(FAKE_CURSOR_END, rawIdx)) return FAKE_CURSOR_END;
+	return undefined;
+}
+
+/**
+ * Декорирует видимый перенесённый срез строки Composer атомарными токенами,
+ * сохраняя служебные маркеры курсора вне стилизованных фрагментов.
+ */
+export function decorateComposerVisualSliceWithAtomicTokens(params: {
+	readonly rawInner: string;
+	readonly slice: ComposerVisualSlice | undefined;
+	readonly findSpans: (logicalLine: string) => ReadonlyArray<{ readonly start: number; readonly end: number }>;
+	readonly styleToken: (ctx: {
+		readonly text: string;
+		readonly token: string;
+		readonly active: boolean;
+	}) => string;
+}): string {
+	const { rawInner, slice, findSpans, styleToken } = params;
+	if (!slice || !slice.logicalLine || slice.length <= 0) {
+		return rawInner;
+	}
+	const vlEnd = slice.startCol + slice.length;
+	const overlapping = findSpans(slice.logicalLine).filter(
+		(span) => span.end > slice.startCol && span.start < vlEnd,
+	);
+	if (overlapping.length === 0) {
+		return rawInner;
+	}
+
+	let out = "";
+	let rawIdx = 0;
+	let logicalOffset = 0;
+	let spanPtr = 0;
+	let styledRun = "";
+	let styledSpan: { readonly start: number; readonly end: number } | undefined;
+
+	const flushStyledRun = (): void => {
+		if (!styledRun || !styledSpan) return;
+		out += styleToken({
+			text: styledRun,
+			token: slice.logicalLine.slice(styledSpan.start, styledSpan.end),
+			active: slice.cursorLine === slice.logicalLineIndex && slice.cursorCol === styledSpan.start,
+		});
+		styledRun = "";
+	};
+
+	while (rawIdx < rawInner.length && logicalOffset < slice.length) {
+		const marker = consumeComposerCursorMarker(rawInner, rawIdx);
+		if (marker) {
+			flushStyledRun();
+			out += marker;
+			rawIdx += marker.length;
+			continue;
+		}
+		const absCol = slice.startCol + logicalOffset;
+		while (spanPtr < overlapping.length && overlapping[spanPtr]!.end <= absCol) {
+			spanPtr += 1;
+		}
+		const candidate = overlapping[spanPtr];
+		const activeSpan =
+			candidate && absCol >= candidate.start && absCol < candidate.end ? candidate : undefined;
+		if (activeSpan !== styledSpan) {
+			flushStyledRun();
+			styledSpan = activeSpan;
+		}
+		const ch = rawInner[rawIdx]!;
+		if (styledSpan) styledRun += ch;
+		else out += ch;
+		rawIdx += 1;
+		logicalOffset += 1;
+	}
+
+	flushStyledRun();
+	return rawIdx < rawInner.length ? out + rawInner.slice(rawIdx) : out;
+}
+
+function buildHoverAtomicTokenHit(params: {
+	readonly pointer: ComposerPointerSnapshot;
+	readonly topRow: number;
+	readonly leftOffset: number;
+	readonly visibleRows: number;
+	readonly scrollOffset: number;
+	readonly lines: readonly string[];
+	readonly visualLines: readonly ComposerVisualLineEntry[];
+	readonly findSpans: (logicalLine: string) => ReadonlyArray<{ readonly start: number; readonly end: number }>;
+}): ComposerAtomicTokenHit | undefined {
+	const hit = hitTestComposerSpanAtMouse({
+		mouseX: params.pointer.x,
+		mouseY: params.pointer.y,
+		leftOffset: params.leftOffset,
+		visibleRows: params.visibleRows,
+		scrollOffset: params.scrollOffset,
+		lines: params.lines,
+		visualLines: params.visualLines,
+		findSpans: params.findSpans,
+	});
+	if (!hit) return undefined;
+	const vl = params.visualLines[params.scrollOffset + (hit.rowOffset - 1)];
+	const token = vl ? (params.lines[vl.logicalLine] ?? "").slice(hit.span.start, hit.span.end) : "";
+	if (!token) return undefined;
+	const screenY = params.pointer.screenY ?? params.topRow + hit.rowOffset;
+	return {
+		start: hit.span.start,
+		end: hit.span.end,
+		token,
+		col: hit.col,
+		screenY,
+		triggerBounds: {
+			xStart: hit.col,
+			xEnd: hit.col + visibleWidth(token),
+			y: screenY,
+		},
+	};
+}
+
+function buildCaretAtomicTokenHit(params: {
+	readonly focused: boolean;
+	readonly topRow: number;
+	readonly leftOffset: number;
+	readonly visibleRows: number;
+	readonly scrollOffset: number;
+	readonly lines: readonly string[];
+	readonly cursorLine: number;
+	readonly cursorCol: number;
+	readonly visualLines: readonly ComposerVisualLineEntry[];
+	readonly findSpans: (logicalLine: string) => ReadonlyArray<{ readonly start: number; readonly end: number }>;
+}): ComposerAtomicTokenHit | undefined {
+	const hit = hitTestComposerSpanAtCursor({
+		focused: params.focused,
+		leftOffset: params.leftOffset,
+		visibleRows: params.visibleRows,
+		scrollOffset: params.scrollOffset,
+		lines: params.lines,
+		cursorLine: params.cursorLine,
+		cursorCol: params.cursorCol,
+		visualLines: params.visualLines,
+		findSpans: params.findSpans,
+	});
+	if (!hit) return undefined;
+	const token = (params.lines[params.cursorLine] ?? "").slice(hit.span.start, hit.span.end);
+	if (!token) return undefined;
+	return {
+		start: hit.span.start,
+		end: hit.span.end,
+		token,
+		col: hit.col,
+		screenY: params.topRow + hit.rowOffset,
+	};
+}
+
+/**
+ * Вычисляет согласованный снимок наведения/каретки по атомарным токенам Composer,
+ * сохраняя экранные координаты указателя для коридора удержания `Hover Popup`.
+ */
+export function resolveComposerAtomicTokenHits(params: {
+	readonly hovered: boolean;
+	readonly pointer?: ComposerPointerSnapshot;
+	readonly topRow: number;
+	readonly focused: boolean;
+	readonly leftOffset: number;
+	readonly visibleRows: number;
+	readonly scrollOffset: number;
+	readonly lines: readonly string[];
+	readonly cursorLine: number;
+	readonly cursorCol: number;
+	readonly visualLines: readonly ComposerVisualLineEntry[];
+	readonly findSpans?: (logicalLine: string) => ReadonlyArray<{ readonly start: number; readonly end: number }>;
+}): ComposerPointerInfo {
+	const { hovered, pointer, findSpans } = params;
+	const hoveredToken =
+		hovered && pointer && findSpans
+			? buildHoverAtomicTokenHit({ ...params, pointer, findSpans })
+			: undefined;
+	const caretToken = findSpans ? buildCaretAtomicTokenHit({ ...params, findSpans }) : undefined;
 	return {
 		hovered,
-		mouseX: event.x,
-		mouseY: event.y,
-		screenX: event.screenX,
-		screenY: event.screenY,
-		width: totalWidth,
+		screenX: hovered ? pointer?.screenX : undefined,
+		screenY: hovered ? pointer?.screenY : undefined,
+		hoveredToken,
+		caretToken,
 	};
 }
 

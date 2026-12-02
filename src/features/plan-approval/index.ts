@@ -12,7 +12,7 @@ import {
 	SESSION_MODE_ORDER,
 	type SessionMode,
 } from "../../shared/session-workflow.ts";
-import { openModePopoverBridge, requestRender } from "../../shared/ui-action-bridge.ts";
+import { invokeOpenModePopover, requestRender } from "../../shared/ui-action-bridge.ts";
 import { confirmSafeToolCall, registerPlanApprovalCallbacks, showPlanApproval } from "./approval-overlay.ts";
 
 export { showPlanApproval };
@@ -448,7 +448,7 @@ export function registerPlanApprovalFeature(pi: ExtensionAPI): void {
 				return;
 			}
 			if (ctx.mode === "tui" && ctx.hasUI && args.trim() === "") {
-				openModePopoverBridge(pi, ctx);
+				invokeOpenModePopover(pi, ctx);
 				return;
 			}
 			cycleSessionMode(pi, ctx);

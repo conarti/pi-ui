@@ -1,9 +1,9 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { Component, Container } from "@earendil-works/pi-tui";
-import { getGlobalSlot } from "./global-slot.ts";
-import { getActiveHostRuntime } from "./host-runtime.ts";
-import { t } from "./i18n.ts";
+import { getGlobalSlot } from "../../shared/global-slot.ts";
+import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { t } from "../../shared/i18n.ts";
 
 export type QueuedItemKind = "steer" | "followUp";
 
