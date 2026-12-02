@@ -957,4 +957,208 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 		expect(new Set(wakeupRunIds).size).toBe(wakeups.length);
 		expect(wakeupRunIds.sort()).toEqual(detachedRunIds.sort());
 	});
+
+	it("keeps the Subagent in foreground phase without uncaught timer errors when output-sink creation fails at the soft-deadline", async () => {
+		const dir = allocateTempDir("pi-auto-detach-sink-err-");
+		const agentDir = allocateTempDir("pi-auto-detach-sink-err-agent-");
+		const scriptPath = createAutoDetachChildScript(dir);
+		const finishRun1Gate = join(dir, "finish-run-1.flag");
+		const finishRun2Gate = join(dir, "finish-run-2.flag");
+		const run2SigFile = join(dir, "run-2-sig.txt");
+		const brokenTmpDir = join(dir, "missing-tmpdir-parent", "tmp");
+		let spawnSeq = 0;
+
+		setSubagentProcessLauncher({
+			killEscalationMs: 60,
+			autoDetachMs: 55,
+			spawn(request: SubagentSpawnRequest) {
+				spawnSeq += 1;
+				const idx = spawnSeq;
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						AD_MODE: "gated",
+						AD_SLOT: String(idx),
+						AD_FINISH_GATE: idx === 1 ? finishRun1Gate : finishRun2Gate,
+						...(idx === 2 ? { AD_SIGNAL_FILE: run2SigFile } : {}),
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: dir,
+			agentDir,
+			models: TEST_MODELS,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Foreground fallback when sink fails",
+					}),
+				]),
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						action: "list",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Completed in foreground after sink error.")]),
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Still aborts via parent Turn after sink error",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Post-abort turn settled.")]),
+			],
+		});
+		disposables.push(harness);
+
+		const savedTmpDir = process.env.TMPDIR;
+		try {
+			process.env.TMPDIR = brokenTmpDir;
+
+			const turn1 = harness.prompt("run with broken sink");
+			await waitForCondition(() => spawnSeq === 1, 3_000);
+			await new Promise<void>((resolve) => setTimeout(resolve, 110));
+			expect(harness.session.isStreaming).toBe(true);
+
+			writeFileSync(finishRun1Gate, "done", "utf8");
+			await turn1;
+
+			const toolResultsAfterRun1 = harness.session.messages.filter(
+				(m) => m.role === "toolResult",
+			);
+			expect(toolResultsAfterRun1).toHaveLength(2);
+			const run1Details = toolResultsAfterRun1[0]!.details as {
+				background?: boolean;
+				runId?: string;
+				status?: string;
+			};
+			expect(run1Details.background).toBeUndefined();
+			expect(run1Details.runId).toBeUndefined();
+			expect(run1Details.status).toBe("completed");
+			expect(contentText(toolResultsAfterRun1[0]!.content)).toContain(
+				"Detached completion for slot 1",
+			);
+			expect(contentText(toolResultsAfterRun1[1]!.content)).toContain(
+				"No background Subagent runs",
+			);
+
+			const turn2 = harness.submitInput("abort after broken sink");
+			await waitForCondition(() => spawnSeq === 2, 3_000);
+			await new Promise<void>((resolve) => setTimeout(resolve, 110));
+			await harness.pressKey("\x03");
+			await turn2;
+			await harness.waitForIdle();
+			await waitForCondition(() => existsSync(run2SigFile), 3_000);
+			expect(readFileSync(run2SigFile, "utf8")).toBe("SIGTERM");
+		} finally {
+			if (savedTmpDir === undefined) {
+				delete process.env.TMPDIR;
+			} else {
+				process.env.TMPDIR = savedTmpDir;
+			}
+		}
+
+		const wakeups = harness.session.messages.filter(
+			(m) =>
+				(m as { role: string; customType?: string }).role === "custom" &&
+				(m as { customType?: string }).customType === SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
+		);
+		expect(wakeups).toHaveLength(0);
+	});
+
+	it("preserves full raw >100k task output in outputPath when an earlier batch task finishes before soft-deadline auto-detach", async () => {
+		const dir = allocateTempDir("pi-auto-detach-batch-spill-");
+		const agentDir = allocateTempDir("pi-auto-detach-batch-spill-agent-");
+		const scriptPath = createAutoDetachChildScript(dir);
+		const fastHugeGate = join(dir, "fast-huge-finish.flag");
+		const slowFinishGate = join(dir, "slow-finish.flag");
+		writeFileSync(fastHugeGate, "go", "utf8");
+		let spawnSeq = 0;
+
+		setSubagentProcessLauncher({
+			autoDetachMs: 280,
+			spawn(request: SubagentSpawnRequest) {
+				spawnSeq += 1;
+				const idx = spawnSeq;
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						AD_MODE: idx === 1 ? "gated-huge" : "gated",
+						AD_SLOT: String(idx),
+						AD_FINISH_GATE: idx === 1 ? fastHugeGate : slowFinishGate,
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: dir,
+			agentDir,
+			models: TEST_MODELS,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						tasks: [
+							{ task: "Fast >100k task finishing before soft-deadline", agent: "explorer" },
+							{ task: "Slow task finishing after soft-deadline", agent: "explorer" },
+						],
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Batch promoted to background.")]),
+				fauxAssistantMessage([fauxText("Processed huge batch wakeup.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("run mixed-duration huge batch");
+
+		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
+		expect(toolResults).toHaveLength(1);
+		const batchDetails = toolResults[0]!.details as {
+			runId?: string;
+			status?: string;
+			background?: boolean;
+			outputPath?: string;
+		};
+		expect(batchDetails.background).toBe(true);
+		expect(batchDetails.status).toBe("running");
+		const outputPath = batchDetails.outputPath!;
+		const snapshotAtDetach = readFileSync(outputPath, "utf8");
+		expect(snapshotAtDetach).toContain("(completed)");
+		expect(snapshotAtDetach).toContain("(running)");
+
+		const callsBeforeWakeup = harness.calls.length;
+		writeFileSync(slowFinishGate, "done", "utf8");
+		await waitForCondition(
+			() =>
+				harness.calls.length === callsBeforeWakeup + 1 &&
+				!harness.session.isStreaming &&
+				harness.session.messages.some(
+					(m) =>
+						m.role === "assistant" &&
+						contentText(m.content).includes("Processed huge batch wakeup."),
+				),
+			5_000,
+		);
+
+		const expectedRawTask1 = `DETACH-HEAD-1-${"X".repeat(104_000)}-DETACH-TAIL-1`;
+		const settledDoc = readFileSync(outputPath, "utf8");
+		expect(settledDoc).not.toContain("<persisted-output>");
+		expect(settledDoc).toContain(expectedRawTask1);
+		expect(settledDoc).toContain("Detached completion for slot 2");
+
+		const wakeups = harness.session.messages.filter(
+			(m): m is typeof m & { role: "custom"; customType: string; content: string } =>
+				(m as { role: string; customType?: string }).role === "custom" &&
+				(m as { customType?: string }).customType === SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
+		);
+		expect(wakeups).toHaveLength(1);
+		expect(wakeups[0]!.content).toContain("<persisted-output>");
+		expect(wakeups[0]!.content).toContain(outputPath);
+	});
 });

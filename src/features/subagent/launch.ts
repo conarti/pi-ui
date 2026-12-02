@@ -130,6 +130,55 @@ function tryPrepareSubagentTask(
 	};
 }
 
+function createCompletionDeferred(): {
+	readonly completionPromise: Promise<void>;
+	readonly resolveCompletion: () => void;
+} {
+	let resolveCompletion!: () => void;
+	const completionPromise = new Promise<void>((res) => {
+		resolveCompletion = res;
+	});
+	return { completionPromise, resolveCompletion };
+}
+
+interface DetachedSettlementHooks<
+	TResult extends { readonly text: string; readonly details: SubagentDetails },
+> {
+	readonly executionPromise: Promise<TResult>;
+	readonly getDetachedRunId: () => string | undefined;
+	readonly resolveCompletion: () => void;
+	readonly onForegroundResolve?: (res: TResult) => boolean;
+	readonly onForegroundReject?: (error: unknown) => boolean;
+}
+
+function bindDetachedSettlement<
+	TResult extends { readonly text: string; readonly details: SubagentDetails },
+>(hooks: DetachedSettlementHooks<TResult>): void {
+	void hooks.executionPromise
+		.then(async (res) => {
+			if (hooks.onForegroundResolve?.(res)) {
+				return;
+			}
+			const runId = hooks.getDetachedRunId();
+			if (runId) {
+				await Promise.resolve();
+				settleBackgroundRunNaturally(runId, res.details, res.text);
+			}
+		})
+		.catch((error: unknown) => {
+			if (hooks.onForegroundReject?.(error)) {
+				return;
+			}
+			const runId = hooks.getDetachedRunId();
+			if (runId) {
+				failBackgroundRunUnexpectedly(runId, error);
+			}
+		})
+		.finally(() => {
+			hooks.resolveCompletion();
+		});
+}
+
 function spawnRegisteredBackgroundRun(
 	initialDetails: SubagentDetails,
 	sendWakeup: SubagentWakeupSender,
@@ -138,10 +187,7 @@ function spawnRegisteredBackgroundRun(
 		onUpdate: (live: SubagentDetails) => void,
 	) => Promise<{ readonly text: string; readonly details: SubagentDetails }>,
 ): SubagentToolLaunchReturn {
-	let resolveCompletion!: () => void;
-	const completionPromise = new Promise<void>((res) => {
-		resolveCompletion = res;
-	});
+	const { completionPromise, resolveCompletion } = createCompletionDeferred();
 	const controller = new AbortController();
 	const launched = launchBackgroundRunInRegistry({
 		initialDetails,
@@ -153,19 +199,13 @@ function spawnRegisteredBackgroundRun(
 	if (!launched.ok) {
 		throw new Error(launched.error);
 	}
-	void startExecution(controller.signal, (live) =>
-		updateBackgroundRunProgress(launched.runId, live),
-	)
-		.then(async (res) => {
-			await Promise.resolve();
-			settleBackgroundRunNaturally(launched.runId, res.details, res.text);
-		})
-		.catch((error: unknown) => {
-			failBackgroundRunUnexpectedly(launched.runId, error);
-		})
-		.finally(() => {
-			resolveCompletion();
-		});
+	bindDetachedSettlement({
+		executionPromise: startExecution(controller.signal, (live) =>
+			updateBackgroundRunProgress(launched.runId, live),
+		),
+		getDetachedRunId: () => launched.runId,
+		resolveCompletion,
+	});
 	return {
 		content: [{ type: "text", text: formatBackgroundLaunchText(launched.details) }],
 		details: launched.details,
@@ -289,10 +329,7 @@ async function runForegroundWithSoftDeadline(
 		}
 	}
 
-	let resolveCompletion!: () => void;
-	const completionPromise = new Promise<void>((res) => {
-		resolveCompletion = res;
-	});
+	const { completionPromise, resolveCompletion } = createCompletionDeferred();
 	const deadlineMs = getSubagentAutoDetachMsOverride() ?? configuredAutoDetachSec * 1_000;
 
 	return await new Promise<SubagentToolLaunchReturn>((resolveTool, rejectTool) => {
@@ -300,15 +337,21 @@ async function runForegroundWithSoftDeadline(
 			if (phase !== "foreground" || childController.signal.aborted) {
 				return;
 			}
-			const launched = launchBackgroundRunInRegistry({
-				initialDetails: latestDetails,
-				controller: childController,
-				completionPromise,
-				createSink: createSubagentOutputSink,
-				sendWakeup: input.sendWakeup,
-				allowOverCap: true,
-				startedAt,
-			});
+			let launched: ReturnType<typeof launchBackgroundRunInRegistry>;
+			try {
+				launched = launchBackgroundRunInRegistry({
+					initialDetails: latestDetails,
+					controller: childController,
+					completionPromise,
+					createSink: createSubagentOutputSink,
+					sendWakeup: input.sendWakeup,
+					allowOverCap: true,
+					startedAt,
+				});
+			} catch {
+				/* Keep foreground phase and parent abort relay intact if temp output-sink creation fails */
+				return;
+			}
 			if (!launched.ok) {
 				return;
 			}
@@ -330,36 +373,27 @@ async function runForegroundWithSoftDeadline(
 		}, deadlineMs);
 		timer.unref?.();
 
-		void executionPromise
-			.then(async (res) => {
+		bindDetachedSettlement({
+			executionPromise,
+			getDetachedRunId: () => (phase === "detached" ? promotedRunId : undefined),
+			resolveCompletion,
+			onForegroundResolve: (res) => {
 				clearTimeout(timer);
-				if (phase === "foreground") {
-					phase = "settled";
-					detachParentAbortRelay();
-					resolveTool(toForegroundToolReturn(res));
-					return;
-				}
-				if (phase === "detached" && promotedRunId) {
-					const runId = promotedRunId;
-					await Promise.resolve();
-					settleBackgroundRunNaturally(runId, res.details, res.text);
-				}
-			})
-			.catch((error: unknown) => {
+				if (phase !== "foreground") return false;
+				phase = "settled";
+				detachParentAbortRelay();
+				resolveTool(toForegroundToolReturn(res));
+				return true;
+			},
+			onForegroundReject: (error) => {
 				clearTimeout(timer);
-				if (phase === "foreground") {
-					phase = "settled";
-					detachParentAbortRelay();
-					rejectTool(error);
-					return;
-				}
-				if (phase === "detached" && promotedRunId) {
-					failBackgroundRunUnexpectedly(promotedRunId, error);
-				}
-			})
-			.finally(() => {
-				resolveCompletion();
-			});
+				if (phase !== "foreground") return false;
+				phase = "settled";
+				detachParentAbortRelay();
+				rejectTool(error);
+				return true;
+			},
+		});
 	});
 }
 
