@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
 import type { PersistedPromptChipsPayload } from "../src/features/prompt-chips/registry.ts";
 import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
+import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
 import { getActiveHostRuntime, type HostClipboardProvider } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import {
@@ -1390,4 +1391,72 @@ describe("Prompt Chips end-to-end (real InteractiveMode)", () => {
 			rmSync(tmpCwd, { recursive: true, force: true });
 		}
 	});
+
+	it.each(["dark", "light"] as const)(
+		"paints Prompt Chip Hover Popup with theme-native surface palette colors (zero hardcoded RGB drift) and dismisses sent-pill preview via [×] in %s theme",
+		async (themeMode) => {
+			harness = await createInteractiveHarness({
+				theme: themeMode,
+				width: 96,
+				height: 24,
+				responses: [fauxAssistantMessage("Acknowledged.")],
+			});
+
+			const palette = getThemeSurfacePalette(getActiveHostRuntime()!.theme());
+			const longPaste = Array.from({ length: 16 }, (_, i) => `palette-line-${i + 1}`).join("\n");
+			await harness.paste(longPaste, true);
+
+			const composerChip = harness.screen().findText("[📋 Pasted #1")!;
+			expect(composerChip).toBeDefined();
+			await harness.mouseMove(composerChip.col + 2, composerChip.row);
+
+			const composerPopup = harness.screen();
+			const titleHit = composerPopup.findText("╭─ 📋 Pasted #1")!;
+			expect(titleHit).toBeDefined();
+			const topRowText = composerPopup.rowText(titleHit.row);
+			const borderCol = topRowText.indexOf("╭");
+			expect(borderCol).toBeGreaterThanOrEqual(0);
+			expect(composerPopup.cellAt(titleHit.row, borderCol)?.fg).toEqual({
+				kind: "rgb",
+				r: palette.borderSubtle[0],
+				g: palette.borderSubtle[1],
+				b: palette.borderSubtle[2],
+			});
+			const expectedTitleRgb = palette.isLight ? palette.accent : palette.accentBright;
+			const titleTextCol = topRowText.indexOf("Pasted #1");
+			expect(titleTextCol).toBeGreaterThan(borderCol);
+			expect(composerPopup.cellAt(titleHit.row, titleTextCol)?.fg).toEqual({
+				kind: "rgb",
+				r: expectedTitleRgb[0],
+				g: expectedTitleRgb[1],
+				b: expectedTitleRgb[2],
+			});
+			expect(composerPopup.cellAt(titleHit.row, borderCol)?.bg).toEqual({
+				kind: "rgb",
+				r: palette.popupSurfaceBg[0],
+				g: palette.popupSurfaceBg[1],
+				b: palette.popupSurfaceBg[2],
+			});
+			const removeHit = composerPopup.findText("[Remove]")!;
+			expect(removeHit).toBeDefined();
+			expect(composerPopup.cellAt(removeHit.row, removeHit.col)?.fg).toEqual({
+				kind: "rgb",
+				r: palette.danger[0],
+				g: palette.danger[1],
+				b: palette.danger[2],
+			});
+
+			await harness.submitDraft();
+			await harness.waitForIdle();
+			const sentChip = harness.screen().findText("Pasted #1")!;
+			expect(sentChip).toBeDefined();
+			await harness.mouseClick(sentChip.col + 2, sentChip.row);
+
+			const sentPopup = harness.screen();
+			const closeBtn = sentPopup.findText("[×]");
+			expect(closeBtn).toBeDefined();
+			await harness.mouseClick(closeBtn!.col + 1, closeBtn!.row);
+			expect(harness.screen().text()).not.toContain("palette-line-1");
+		},
+	);
 });

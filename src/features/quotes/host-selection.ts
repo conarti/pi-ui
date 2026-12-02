@@ -12,9 +12,7 @@ import {
 } from "../../shared/fullscreen-layout.ts";
 import {
 	getActiveHostRuntime,
-	installViewportScrollDismissHooks,
 	isSameHostTui,
-	registerTransientHoverDismisser,
 	unwrapHostTui,
 } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
@@ -406,13 +404,6 @@ function handleAltScreenMouseLifecycle(
 export function installSelectionQuoteRuntimeHooks(
 	controller: SelectionQuoteOverlayController,
 ): void {
-	registerTransientHoverDismisser("quotes.selection", () => controller.hide());
-	installViewportScrollDismissHooks(
-		"quotes.selection",
-		() => controller.isShowing,
-		() => controller.hide(),
-	);
-
 	const altProto = TuiAltScreen.prototype;
 	if (!altProto) return;
 

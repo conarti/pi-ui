@@ -265,11 +265,11 @@
 		"maxCyrillicComments": 6
 	},
 	"src/shared/host-runtime.ts": {
-		"maxLines": 1068,
+		"maxLines": 950,
 		"maxLinesPerFunction": 232,
 		"allowLegacyExplicitAny": true,
 		"complexity": 35,
-		"maxDoubleCasts": 6,
+		"maxDoubleCasts": 4,
 		"maxCyrillicComments": 12
 	},
 	"src/shared/host-session-queues.ts": {

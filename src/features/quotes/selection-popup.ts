@@ -3,8 +3,6 @@ import {
 	truncateToWidth,
 	visibleWidth,
 	type Component,
-	type OverlayHandle,
-	type OverlayOptions,
 	type TUI,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
@@ -18,7 +16,7 @@ import {
 	themeFgRgb,
 	type RgbTuple,
 } from "../../shared/ansi.ts";
-import { unwrapHostTui } from "../../shared/host-runtime.ts";
+import { createHoverPopupController } from "../../shared/hover-popup.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import {
@@ -32,19 +30,6 @@ import {
 } from "./selection-core.ts";
 
 export { computeSelectionPopupWidth, type SelectionPopupAnchorContext };
-
-function pruneComponentFromRenderedOverlays(renderer: object | undefined, popupRef: Component): void {
-	if (!renderer) return;
-	const layouts = Reflect.get(renderer, "renderedOverlayLayouts");
-	if (!Array.isArray(layouts)) return;
-	const filtered = layouts.filter((entry: unknown) => {
-		if (!entry || typeof entry !== "object") return true;
-		const inner = Reflect.get(entry, "entry");
-		const comp = inner && typeof inner === "object" ? Reflect.get(inner, "component") : undefined;
-		return comp !== popupRef;
-	});
-	Reflect.set(renderer, "renderedOverlayLayouts", filtered);
-}
 
 export class QuoteSelectionPopup implements Component {
 	selectedTextSnapshot = "";
@@ -256,12 +241,15 @@ export class QuoteSelectionPopup implements Component {
 
 export class SelectionQuoteOverlayController {
 	private popup: QuoteSelectionPopup | undefined;
-	private handle: OverlayHandle | undefined;
-	private options: OverlayOptions | undefined;
-	private activeTui: TUI | undefined;
-	private activeRenderer: object | undefined;
-	private visible = false;
-	private currentBounds: { col: number; row: number; width: number; height: number } | undefined;
+	private readonly overlay = createHoverPopupController({
+		id: "quotes.selection",
+		onBeforeHide: () => {
+			if (this.popup) {
+				this.popup.resetGesture();
+				this.popup.selectedTextSnapshot = "";
+			}
+		},
+	});
 
 	constructor(
 		private readonly getTheme: () => Theme,
@@ -270,12 +258,7 @@ export class SelectionQuoteOverlayController {
 	) {}
 
 	get isShowing(): boolean {
-		return (
-			this.visible &&
-			Boolean(this.handle) &&
-			Boolean(this.activeTui) &&
-			(!hasBlockingModalOverlay(this.activeTui!) || Boolean(this.popup?.copyOnlyMode))
-		);
+		return this.overlay.isShowing;
 	}
 
 	get isCopyOnly(): boolean {
@@ -287,67 +270,27 @@ export class SelectionQuoteOverlayController {
 	}
 
 	containsScreenPoint(screenX: number, screenY: number): boolean {
-		if (!this.isShowing) return false;
-		const bounds = this.handle?.getBounds?.() ?? this.currentBounds;
-		if (!bounds) return false;
-		return (
-			screenX >= bounds.col &&
-			screenX < bounds.col + bounds.width &&
-			screenY >= bounds.row &&
-			screenY < bounds.row + bounds.height
-		);
+		return this.overlay.containsScreenPoint(screenX, screenY);
 	}
 
 	private ensurePopupInstance(): QuoteSelectionPopup {
 		if (this.popup) return this.popup;
-		const created = new QuoteSelectionPopup(this.getTheme, () => this.activeTui?.requestRender());
+		const created = new QuoteSelectionPopup(this.getTheme, () =>
+			this.overlay.activeTui?.requestRender(),
+		);
 		created.onCopy = (text) => {
-			const targetTui = this.activeTui;
+			const targetTui = this.overlay.activeTui;
 			this.hide();
 			if (targetTui && text) this.onCopyConfirmed?.(text, targetTui);
 		};
 		created.onActivate = (text) => {
-			const targetTui = this.activeTui;
+			const targetTui = this.overlay.activeTui;
 			this.hide();
 			if (targetTui && text) this.onQuoteConfirmed(text, targetTui);
 		};
 		created.onDismiss = () => this.hide();
 		this.popup = created;
 		return created;
-	}
-
-	private remountPopupOverlay(
-		tui: TUI,
-		popup: QuoteSelectionPopup,
-		bounds: { col: number; row: number; width: number },
-	): void {
-		if (!this.options) {
-			this.options = {
-				nonCapturing: true,
-				width: bounds.width,
-				col: bounds.col,
-				row: bounds.row,
-				visible: () =>
-					this.visible &&
-					Boolean(this.activeTui) &&
-					(!hasBlockingModalOverlay(this.activeTui!) || Boolean(this.popup?.copyOnlyMode)),
-			};
-		} else {
-			this.options.width = bounds.width;
-			this.options.col = bounds.col;
-			this.options.row = bounds.row;
-		}
-
-		/* Перемонтируем оверлей на вершину стека, чтобы [Copy] рендерился поверх недавно открытых модалок */
-		if (this.handle) {
-			try {
-				this.handle.hide();
-			} catch {
-				/* Уже скрыто хостом */
-			}
-			this.handle = undefined;
-		}
-		this.handle = tui.showOverlay(popup, this.options);
 	}
 
 	private canShowPopup(
@@ -373,13 +316,7 @@ export class SelectionQuoteOverlayController {
 			return;
 		}
 
-		const resolvedRenderer = unwrapHostTui(tui);
-		if (this.activeRenderer && this.activeRenderer !== resolvedRenderer) {
-			this.hide();
-		}
 		const popup = this.ensurePopupInstance();
-		this.activeTui = tui;
-		this.activeRenderer = resolvedRenderer;
 		popup.resetGesture();
 		popup.copyOnSelectMode = copyOnSelectMode;
 		popup.copyOnlyMode = copyOnly;
@@ -402,34 +339,21 @@ export class SelectionQuoteOverlayController {
 			rightReservedCols: anchorCtx.rightReservedCols,
 		});
 
-		this.visible = true;
-		this.currentBounds = { col, row, width, height };
-		this.remountPopupOverlay(tui, popup, { col, row, width });
+		/* Перемонтируем оверлей на вершину стека, чтобы [Copy] рендерился поверх недавно открытых модалок */
+		this.overlay.show(
+			tui,
+			popup,
+			{ col, row, width, height },
+			{
+				allowOverBlockingModal: copyOnly,
+				remountOnShow: true,
+				dismissOnPrimaryScroll: true,
+				dismissOnWheel: true,
+			},
+		);
 	}
 
 	hide(): void {
-		if (!this.visible && !this.handle) return;
-		this.visible = false;
-		this.currentBounds = undefined;
-		const targetRenderer =
-			this.activeRenderer ?? (this.activeTui ? unwrapHostTui(this.activeTui) : undefined);
-		this.activeRenderer = undefined;
-		if (this.popup) {
-			this.popup.resetGesture();
-			this.popup.selectedTextSnapshot = "";
-		}
-		const currentHandle = this.handle;
-		this.handle = undefined;
-		if (currentHandle) {
-			try {
-				currentHandle.hide();
-			} catch {
-				/* Уже скрыто хостом */
-			}
-		}
-		/* Синхронно очищаем renderedOverlayLayouts, чтобы первый же клик или тройной клик не попадал в скрытый попап */
-		if (this.popup) {
-			pruneComponentFromRenderedOverlays(targetRenderer, this.popup);
-		}
+		this.overlay.hide();
 	}
 }

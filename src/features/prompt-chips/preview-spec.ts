@@ -1,7 +1,7 @@
 import { formatSize, type Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { t } from "../../shared/i18n.ts";
-import { hasMarkdownFormatting, renderPopupMarkdownLines } from "../../shared/popup-markdown.ts";
+import { hasMarkdownFormatting, renderPopupMarkdownLines } from "../../shared/hover-popup.ts";
 import type {
 	SerializedImageChip,
 	SerializedPasteChip,

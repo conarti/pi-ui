@@ -44,7 +44,6 @@ const ALLOWED_FS_AND_CHILD_PROCESS_SRC_FILES = [
 /* Frozen allowlist for direct globalThis access; new process-wide slots must use getGlobalSlot() */
 const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 	"src/shared/global-slot.ts",
-	"src/features/outline-rail/index.ts",
 	"src/features/plan-approval/approval-overlay.ts",
 	"src/features/prompt-suggestion/index.ts",
 	"src/features/quotes/supersede-quote-blocks.ts",
@@ -57,7 +56,6 @@ const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 	"src/features/tool-calls/custom.ts",
 	"src/features/tool-calls/nested.ts",
 	"src/features/tool-calls/runtime.ts",
-	"src/features/transcript/link-target-popup.ts",
 	"src/features/transcript/thinking-core.ts",
 	"src/features/transcript/user-prompt.ts",
 	"src/shared/animation-scheduler.ts",

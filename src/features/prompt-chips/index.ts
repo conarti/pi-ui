@@ -10,7 +10,6 @@ import {
 	type ComposerEditorPort,
 } from "../../shared/composer-port.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { installClickedHoverPopupDismissHooks } from "../../shared/host-runtime.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	renderSingleLineSubmittedPrompt,
@@ -173,11 +172,6 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 		overlayController.hide();
 		registerComposerHooks(composerHooks);
 		registerPromptPillFormatter(pillFormatter);
-		state.markSentPopupOpened = installClickedHoverPopupDismissHooks(
-			"promptChips",
-			() => overlayController.sentPopup,
-			() => overlayController.hide(["sent-pill"]),
-		);
 		const registry = getActivePromptChipRegistry();
 		if (event.reason !== "reload") {
 			registry.clearSession();
@@ -247,7 +241,6 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 		state.lastDraftText = "";
 		state.lastHydratedSessionSignature = "";
 		state.sentPreviewFromHover = false;
-		state.markSentPopupOpened = undefined;
 		getActivePromptChipRegistry().clearSession();
 	});
 }
