@@ -2,3 +2,4 @@
 set -eu
 
 npx --no-install commitlint --edit "$1"
+node scripts/check-standards.mjs --commit-msg-file "$1"

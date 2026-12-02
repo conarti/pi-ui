@@ -1,3 +1,9 @@
+export function isBugfixCommitSubject(message: string): boolean;
+export function hasBugfixCommitsInRange(
+	rootDir?: string,
+	baseRef?: string,
+	headRef?: string,
+): boolean;
 export function parseBugfixTestDiffViolations(
 	diffOutput: string,
 	options?: { allowTestEdits?: boolean; allowHarnessEdits?: boolean },
@@ -6,6 +12,8 @@ export function checkBugfixTestLock(
 	rootDir?: string,
 	options?: {
 		baseRef?: string;
+		headRef?: string;
+		cached?: boolean;
 		allowTestEdits?: boolean;
 		allowHarnessEdits?: boolean;
 		freezeUnstagedTests?: boolean;

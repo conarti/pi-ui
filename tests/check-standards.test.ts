@@ -7,6 +7,8 @@ import { describe, expect, it } from "vitest";
 import {
 	checkBugfixTestLock,
 	checkRepositoryStandards,
+	hasBugfixCommitsInRange,
+	isBugfixCommitSubject,
 	parseBugfixTestDiffViolations,
 } from "../scripts/check-standards.mjs";
 
@@ -289,6 +291,85 @@ describe("static analysis and repository guardrails", () => {
 			expect(`${newCloneGate.stdout}\n${newCloneGate.stderr}`).toContain("new clones not in the baseline");
 		} finally {
 			rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	it("enforces staged and PR-range bugfix test lock for fix commits", () => {
+		expect(isBugfixCommitSubject("fix: keep focus")).toBe(true);
+		expect(isBugfixCommitSubject("fix(ui): paint popup")).toBe(true);
+		expect(isBugfixCommitSubject("fix(ui)!: drop broken path")).toBe(true);
+		expect(isBugfixCommitSubject("# comment\nfix(core): after comment\n")).toBe(true);
+		expect(isBugfixCommitSubject("feat(ui): new popup")).toBe(false);
+		expect(isBugfixCommitSubject("refactor(ui): simplify metrics")).toBe(false);
+
+		const tmpRepo = mkdtempSync(join(tmpdir(), "pi-ui-bugfix-hooks-"));
+		try {
+			mkdirSync(join(tmpRepo, "tests", "harness"), { recursive: true });
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(1);\n\t});\n});\n',
+				"utf8",
+			);
+			writeFileSync(join(tmpRepo, "tests", "harness", "helper.ts"), "export const h = 1;\n", "utf8");
+			execFileSync("git", ["init", "-b", "main"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["add", "."], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["commit", "-m", "chore: initial"], { cwd: tmpRepo, stdio: "ignore" });
+
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(1);\n\t});\n\n\tit("added", () => {\n\t\texpect(2).toBe(2);\n\t});\n});\n',
+				"utf8",
+			);
+			execFileSync("git", ["add", "tests/sample.test.ts"], { cwd: tmpRepo, stdio: "ignore" });
+			writeFileSync(join(tmpRepo, "tests", "harness", "untracked.ts"), "export const u = 1;\n", "utf8");
+			expect(checkBugfixTestLock(tmpRepo, { cached: true })).toEqual([]);
+
+			execFileSync("git", ["add", "tests/harness/untracked.ts"], { cwd: tmpRepo, stdio: "ignore" });
+			expect(
+				checkBugfixTestLock(tmpRepo, { cached: true }).some((e) =>
+					e.includes("tests/harness/untracked.ts"),
+				),
+			).toBe(true);
+			execFileSync("git", ["reset", "HEAD", "tests/harness/untracked.ts"], {
+				cwd: tmpRepo,
+				stdio: "ignore",
+			});
+			rmSync(join(tmpRepo, "tests", "harness", "untracked.ts"));
+
+			execFileSync("git", ["checkout", "-b", "fix/sample"], { cwd: tmpRepo, stdio: "ignore" });
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(999);\n\t});\n});\n',
+				"utf8",
+			);
+			execFileSync("git", ["add", "tests/sample.test.ts"], { cwd: tmpRepo, stdio: "ignore" });
+			expect(
+				checkBugfixTestLock(tmpRepo, { cached: true }).some((e) =>
+					e.includes("tests/sample.test.ts:3:"),
+				),
+			).toBe(true);
+			execFileSync("git", ["commit", "-m", "fix(ui): weaken assertion"], {
+				cwd: tmpRepo,
+				stdio: "ignore",
+			});
+
+			expect(hasBugfixCommitsInRange(tmpRepo, "main", "HEAD")).toBe(true);
+			expect(
+				checkBugfixTestLock(tmpRepo, { baseRef: "main", headRef: "HEAD" }).some((e) =>
+					e.includes("tests/sample.test.ts:3:"),
+				),
+			).toBe(true);
+			expect(
+				checkBugfixTestLock(tmpRepo, {
+					baseRef: "main",
+					headRef: "HEAD",
+					allowTestEdits: true,
+				}),
+			).toEqual([]);
+		} finally {
+			rmSync(tmpRepo, { recursive: true, force: true });
 		}
 	});
 

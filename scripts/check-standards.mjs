@@ -120,26 +120,62 @@ export function parseBugfixTestDiffViolations(diffOutput, options = {}) {
 }
 
 /**
- * Проверяет неизменность существующих тестов и `tests/harness/` относительно `baseRef` (по умолчанию `HEAD`)
- * при исправлении бага (ADR-0009).
+ * Определяет по тексту коммита или заголовку PR (Conventional Commits),
+ * относится ли изменение к багфиксу (`fix:`, `fix(scope):`, `fix!:`).
+ */
+export function isBugfixCommitSubject(message) {
+	if (typeof message !== "string") return false;
+	for (const rawLine of message.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || line.startsWith("#")) continue;
+		return /^fix(?:\([^)]+\))?!?:/.test(line);
+	}
+	return false;
+}
+
+/**
+ * Проверяет, содержит ли диапазон коммитов `baseRef..headRef` хотя бы один `fix`-коммит.
+ */
+export function hasBugfixCommitsInRange(rootDir = ROOT_DIR, baseRef = "HEAD~1", headRef = "HEAD") {
+	const subjects = execFileSync("git", ["log", "--format=%s", `${baseRef}..${headRef}`], {
+		cwd: rootDir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	return subjects
+		.split(/\r?\n/)
+		.filter(Boolean)
+		.some((subject) => isBugfixCommitSubject(subject));
+}
+
+/**
+ * Проверяет неизменность существующих тестов и `tests/harness/` относительно `baseRef` (по умолчанию `HEAD`),
+ * в staged-индексе (`cached: true`) или в диапазоне PR (`baseRef...headRef`) при исправлении бага (ADR-0009).
  */
 export function checkBugfixTestLock(rootDir = ROOT_DIR, options = {}) {
 	const baseRef = options.baseRef ?? "HEAD";
+	const headRef = options.headRef;
+	const cached = options.cached ?? false;
 	const allowTestEdits = options.allowTestEdits ?? process.env.ALLOW_TEST_EDITS === "1";
 	const allowHarnessEdits = options.allowHarnessEdits ?? process.env.ALLOW_HARNESS_EDITS === "1";
 	const freezeUnstagedTests = options.freezeUnstagedTests ?? false;
 
 	const errors = [];
-	const diffOutput = execFileSync(
-		"git",
-		["diff", "--histogram", "--unified=0", "--no-color", baseRef, "--", "tests"],
-		{ cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-	);
+	const diffArgs = cached
+		? ["diff", "--cached", "--histogram", "--unified=0", "--no-color", "--", "tests"]
+		: headRef
+			? ["diff", "--histogram", "--unified=0", "--no-color", `${baseRef}...${headRef}`, "--", "tests"]
+			: ["diff", "--histogram", "--unified=0", "--no-color", baseRef, "--", "tests"];
+	const diffOutput = execFileSync("git", diffArgs, {
+		cwd: rootDir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
 	errors.push(
 		...parseBugfixTestDiffViolations(diffOutput, { allowTestEdits, allowHarnessEdits }),
 	);
 
-	if (!allowHarnessEdits) {
+	if (!allowHarnessEdits && !cached && !headRef) {
 		const untrackedHarness = execFileSync(
 			"git",
 			["ls-files", "--others", "--exclude-standard", "--", "tests/harness"],
@@ -225,18 +261,55 @@ const isMain =
 
 if (isMain) {
 	const args = process.argv.slice(2);
+	const readArgValue = (flag) => {
+		const idx = args.indexOf(flag);
+		return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
+	};
+	const allowTestEdits = args.includes("--allow-test-edits") || process.env.ALLOW_TEST_EDITS === "1";
+	const allowHarnessEdits =
+		args.includes("--allow-harness-edits") || process.env.ALLOW_HARNESS_EDITS === "1";
+
 	const errors = checkRepositoryStandards(ROOT_DIR);
 	if (args.includes("--bugfix")) {
-		const baseIdx = args.indexOf("--base");
-		const baseRef = baseIdx !== -1 && args[baseIdx + 1] ? args[baseIdx + 1] : "HEAD";
+		const baseRef = readArgValue("--base") ?? "HEAD";
+		const headRef = readArgValue("--head");
 		errors.push(
 			...checkBugfixTestLock(ROOT_DIR, {
 				baseRef,
-				allowTestEdits: args.includes("--allow-test-edits"),
-				allowHarnessEdits: args.includes("--allow-harness-edits"),
+				headRef,
+				cached: args.includes("--cached"),
+				allowTestEdits,
+				allowHarnessEdits,
 				freezeUnstagedTests: args.includes("--freeze-unstaged-tests"),
 			}),
 		);
+	}
+	const commitMsgFile = readArgValue("--commit-msg-file");
+	if (commitMsgFile) {
+		const commitMsg = readFileSync(commitMsgFile, "utf8");
+		if (isBugfixCommitSubject(commitMsg)) {
+			errors.push(
+				...checkBugfixTestLock(ROOT_DIR, {
+					cached: true,
+					allowTestEdits,
+					allowHarnessEdits,
+				}),
+			);
+		}
+	}
+	const bugfixPrBase = readArgValue("--bugfix-pr");
+	if (bugfixPrBase) {
+		const prTitle = readArgValue("--pr-title") ?? process.env.PR_TITLE ?? "";
+		if (isBugfixCommitSubject(prTitle) || hasBugfixCommitsInRange(ROOT_DIR, bugfixPrBase, "HEAD")) {
+			errors.push(
+				...checkBugfixTestLock(ROOT_DIR, {
+					baseRef: bugfixPrBase,
+					headRef: "HEAD",
+					allowTestEdits,
+					allowHarnessEdits,
+				}),
+			);
+		}
 	}
 	if (errors.length > 0) {
 		for (const err of errors) console.error(`[check-standards] ${err}`);

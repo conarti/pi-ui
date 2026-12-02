@@ -125,7 +125,11 @@ If a correct seam exists:
 2. Watch it fail. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed before you trust it.
 3. Check sibling variants and surfaces (for example, all chip kinds or all viewport surfaces sharing the contract) so the fix addresses the pattern rather than a single symptom, then apply the fix. If 2-3 fix attempts fail or break existing tests, revert `src/` edits (`git checkout -- src/`), keep the failing regression test, and stop to re-evaluate hypotheses with the user.
 4. Watch it pass and run `npm run check:bugfix` (if configured in `package.json`) to verify existing tests stayed intact.
-5. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
+5. **Post-fix simplify & slop pass** (before wrapping up, while tests are green): inspect your own `git diff` and check for:
+   - dead helpers, tokens, imports, or superseded branches that should be removed now that the fix landed;
+   - new monkey-patches (`hookMethod`), `Symbol.for` registries, duck-typed casts into host internals, or extra boolean flags that could be avoided by simplifying an existing seam;
+   - repeat-touch hotspot check: run `git log -n 10 --oneline -- <touched-slice>`; if this is the 2nd+ `fix:` in the same feature slice recently, surface that hotspot to the user in Phase 6 and suggest a separate `/improve-codebase-architecture` + `refactor:` pass rather than stacking more patches.
+6. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
 
 ## Phase 6: Cleanup
 
@@ -133,6 +137,7 @@ Required before declaring done:
 
 - [ ] Original repro no longer reproduces (re-run the Phase 1 loop)
 - [ ] Regression test passes and `npm run check:bugfix` succeeds (or absence of seam is documented)
+- [ ] Post-fix simplify pass completed: dead code removed, any new `hookMethod`/host-internal cast or repeated-hotspot (`2+` recent `fix:` in the same slice) reported explicitly to the user
 - [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
 - [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
 - [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns

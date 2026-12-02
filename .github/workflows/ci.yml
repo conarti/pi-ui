@@ -4,12 +4,15 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -32,3 +35,10 @@ jobs:
           COLORTERM: truecolor
           TERM: xterm-256color
         run: npm run check
+      - name: Enforce bugfix test lock on pull requests (ADR-0009)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          ALLOW_TEST_EDITS: ${{ contains(github.event.pull_request.labels.*.name, 'allow-test-edits') && '1' || '0' }}
+          ALLOW_HARNESS_EDITS: ${{ contains(github.event.pull_request.labels.*.name, 'allow-harness-edits') && '1' || '0' }}
+        run: node scripts/check-standards.mjs --bugfix-pr "origin/${{ github.base_ref }}"
