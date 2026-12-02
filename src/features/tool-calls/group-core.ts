@@ -263,7 +263,8 @@ export interface ToolBucketInput {
  * Определяет корзину свёртки строки вызова для активного стиля и пресета `Tool Density`.
  */
 export function resolveToolBucket(input: ToolBucketInput): GroupBucket | undefined {
-	if (input.hasImage) return undefined;
+	/* Карточка Subagent и строки с инлайн-изображениями никогда не складываются в общие группы. */
+	if (input.hasImage || input.toolName === "subagent") return undefined;
 	if (input.style === "exploration-tail") return input.hasExploreActions ? "explore" : undefined;
 	if (input.style === "classic-rows") return input.lookKind !== undefined ? "explore" : undefined;
 	if (input.density === "compact") return "all";

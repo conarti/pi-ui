@@ -265,5 +265,48 @@ export default {
 				};
 			},
 		},
+
+		"self-rendered-tool-exposure": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				function getObjectPropertyLiteral(objExpr, propName) {
+					for (const prop of objExpr.properties ?? []) {
+						if (prop?.type !== "Property") continue;
+						const keyName =
+							!prop.computed && prop.key?.type === "Identifier"
+								? prop.key.name
+								: prop.key?.type === "Literal" && typeof prop.key.value === "string"
+									? prop.key.value
+									: null;
+						if (keyName !== propName) continue;
+						const val = unwrapExpression(prop.value);
+						return {
+							prop,
+							literal: val?.type === "Literal" && typeof val.value === "string" ? val.value : null,
+						};
+					}
+					return null;
+				}
+
+				return {
+					CallExpression(node) {
+						const callee = unwrapExpression(node.callee);
+						if (getMemberPropertyName(callee) !== "registerTool") return;
+						const configArg = unwrapExpression(node.arguments?.[0]);
+						if (!configArg || configArg.type !== "ObjectExpression") return;
+						const renderShell = getObjectPropertyLiteral(configArg, "renderShell");
+						if (renderShell?.literal !== "self") return;
+						const exposure = getObjectPropertyLiteral(configArg, "exposure");
+						if (exposure?.literal !== "model-only") {
+							context.report({
+								node: renderShell.prop,
+								message:
+									'registerTool with renderShell: "self" must declare exposure: "model-only" so codemode does not swallow custom transcript cards',
+							});
+						}
+					},
+				};
+			},
+		},
 	},
 };

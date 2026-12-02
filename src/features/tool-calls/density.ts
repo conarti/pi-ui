@@ -14,7 +14,13 @@ import {
 	paintGlimmerSweepText,
 	sampleBreathingWaveRgb,
 } from "../../shared/animation-scheduler.ts";
-import { getActiveGlobalTheme, isLightTheme, themeFgRgb, type RgbTuple } from "../../shared/ansi.ts";
+import {
+	formatCompactDuration,
+	getActiveGlobalTheme,
+	isLightTheme,
+	themeFgRgb,
+	type RgbTuple,
+} from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
@@ -140,15 +146,7 @@ export function densityPalette(fallbackTheme: Theme): DensityPalette {
 
 export function formatDensityDuration(durationMs: number | undefined): string | undefined {
 	if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return undefined;
-	const rounded = Math.round(durationMs);
-	if (rounded < 1000) return `${rounded}ms`;
-	if (rounded < 60_000) {
-		const sec = (rounded / 1000).toFixed(1);
-		return `${sec.endsWith(".0") ? sec.slice(0, -2) : sec}s`;
-	}
-	const minutes = Math.floor(rounded / 60_000);
-	const seconds = Math.round((rounded % 60_000) / 1000);
-	return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+	return formatCompactDuration(durationMs);
 }
 
 function durationFromState(state: RowState, running: boolean): string | undefined {

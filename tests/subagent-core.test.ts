@@ -1,0 +1,1472 @@
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { describe, expect, it } from "vitest";
+import {
+	createSubagentCallComponent,
+	createSubagentResultComponent,
+	type SubagentCardState,
+} from "../src/features/subagent/card.ts";
+import {
+	BUILTIN_EXPLORER_PROFILE,
+	buildSubagentCliArgs,
+	createEmptySubagentUsage,
+	createInitialStreamState,
+	DEFAULT_MAX_TURNS,
+	formatAvailableSubagentsCatalog,
+	formatSubagentFinalReport,
+	isSubagentChildProcess,
+	MAX_INLINE_OUTPUT_CHARS,
+	mergeSubagentProfiles,
+	normalizeThinkingLevel,
+	parseSubagentProfileMarkdown,
+	readSubagentDepth,
+	reduceSubagentJsonEvent,
+	resolveBuiltinSubagentProfile,
+	resolveSubagentModelAndThinking,
+	resolveSubagentProfile,
+	selectCapabilityExtensionSpecs,
+	SPILL_PREVIEW_CHARS,
+	SUBAGENT_DEPTH_ENV,
+	aggregateSubagentUsage,
+	formatSubagentBatchReport,
+	MAX_PARALLEL_SUBAGENT_TASKS,
+	MAX_SUBAGENT_CONCURRENCY,
+	normalizeSubagentToolInput,
+	type ExtensionCapabilityDescriptor,
+	type RawSubagentProfileDocument,
+	type SubagentBatchDetails,
+	type SubagentBatchItemDetails,
+	type SubagentModelCandidate,
+	type SubagentProfile,
+	type SubagentRunDetails,
+} from "../src/features/subagent/core.ts";
+import { loadPackageThemes } from "./harness/index.ts";
+
+describe("Subagent pure core — depth and built-in Agent Profiles", () => {
+	it("detects subagent recursion depth from PI_UI_SUBAGENT_DEPTH", () => {
+		expect(readSubagentDepth({})).toBe(0);
+		expect(readSubagentDepth({ [SUBAGENT_DEPTH_ENV]: "" })).toBe(0);
+		expect(readSubagentDepth({ [SUBAGENT_DEPTH_ENV]: "0" })).toBe(0);
+		expect(readSubagentDepth({ [SUBAGENT_DEPTH_ENV]: "abc" })).toBe(0);
+		expect(readSubagentDepth({ [SUBAGENT_DEPTH_ENV]: "1" })).toBe(1);
+		expect(readSubagentDepth({ [SUBAGENT_DEPTH_ENV]: "3" })).toBe(3);
+
+		expect(isSubagentChildProcess({})).toBe(false);
+		expect(isSubagentChildProcess({ [SUBAGENT_DEPTH_ENV]: "0" })).toBe(false);
+		expect(isSubagentChildProcess({ [SUBAGENT_DEPTH_ENV]: "1" })).toBe(true);
+		expect(isSubagentChildProcess({ [SUBAGENT_DEPTH_ENV]: "2" })).toBe(true);
+	});
+
+	it("resolves omitted agent to general-purpose and explorer/explore to built-in read-only explorer profile", () => {
+		const general = resolveBuiltinSubagentProfile(undefined);
+		expect(general.ok).toBe(true);
+		if (general.ok) {
+			expect(general.roleLabel).toBe("general-purpose");
+			expect(general.profile).toBeUndefined();
+		}
+
+		const blank = resolveBuiltinSubagentProfile("   ");
+		expect(blank.ok).toBe(true);
+		if (blank.ok) {
+			expect(blank.roleLabel).toBe("general-purpose");
+			expect(blank.profile).toBeUndefined();
+		}
+
+		for (const alias of ["explorer", "Explorer", "EXPLORE", " explore "]) {
+			const resolved = resolveBuiltinSubagentProfile(alias);
+			expect(resolved.ok).toBe(true);
+			if (resolved.ok) {
+				expect(resolved.roleLabel).toBe("explorer");
+				expect(resolved.profile).toEqual(BUILTIN_EXPLORER_PROFILE);
+				expect(resolved.profile?.tools).toEqual(["read", "grep", "find", "ls"]);
+				expect(resolved.profile?.omitContextFiles).toBe(true);
+				expect(resolved.profile?.model).toBeUndefined();
+				expect(resolved.profile?.maxTurns).toBe(DEFAULT_MAX_TURNS);
+			}
+		}
+
+		const unknown = resolveBuiltinSubagentProfile("nonexistent");
+		expect(unknown.ok).toBe(false);
+		if (!unknown.ok) {
+			expect(unknown.error).toContain("nonexistent");
+			expect(unknown.error).toContain("explorer");
+		}
+	});
+});
+
+describe("Subagent pure core — model and thinking resolution", () => {
+	const catalog: readonly SubagentModelCandidate[] = [
+		{ provider: "antigravity", id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true },
+		{ provider: "antigravity", id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", reasoning: false },
+		{ provider: "antigravity", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true },
+		{ provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true },
+		{ provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus 4.6", reasoning: true },
+		{ provider: "anthropic", id: "claude-haiku-4-5", name: "Claude Haiku 4.5", reasoning: false },
+		{ provider: "xai", id: "grok-carbon-1", name: "Carbon Fast", reasoning: true },
+		{ provider: "xai", id: "grok-astra-2", name: "Astra", reasoning: true },
+		{ provider: "ollama", id: "qwen:32b", name: "Qwen 32B", reasoning: false },
+	];
+
+	const parentModel = catalog[0]!;
+
+	it("normalizes canonical, shorthand, and numeric thinking levels", () => {
+		expect(normalizeThinkingLevel("off")).toBe("off");
+		expect(normalizeThinkingLevel("0")).toBe("off");
+		expect(normalizeThinkingLevel("1")).toBe("minimal");
+		expect(normalizeThinkingLevel("2")).toBe("low");
+		expect(normalizeThinkingLevel("mid")).toBe("medium");
+		expect(normalizeThinkingLevel("3")).toBe("medium");
+		expect(normalizeThinkingLevel("4")).toBe("high");
+		expect(normalizeThinkingLevel("HIGH")).toBe("high");
+		expect(normalizeThinkingLevel("extra")).toBe("xhigh");
+		expect(normalizeThinkingLevel("max")).toBe("max");
+		expect(normalizeThinkingLevel("bogus")).toBeUndefined();
+	});
+
+	it("resolves exact provider/id, exact id with parent-provider affinity, aliases, and inline suffixes", () => {
+		const exactFull = resolveSubagentModelAndThinking({
+			callModel: "anthropic/claude-sonnet-4-5",
+			parentModel,
+			parentThinking: "medium",
+			availableModels: catalog,
+		});
+		expect(exactFull).toMatchObject({
+			ok: true,
+			modelSpec: "anthropic/claude-sonnet-4-5",
+			modelDisplay: "claude-sonnet-4-5",
+			thinking: "medium",
+		});
+
+		const exactId = resolveSubagentModelAndThinking({
+			callModel: "claude-sonnet-4-5",
+			parentModel,
+			parentThinking: "low",
+			availableModels: catalog,
+		});
+		expect(exactId).toMatchObject({
+			ok: true,
+			modelSpec: "antigravity/claude-sonnet-4-5",
+			thinking: "low",
+		});
+
+		const aliasHydrogen = resolveSubagentModelAndThinking({
+			callModel: "hydrogen",
+			parentModel,
+			parentThinking: "high",
+			availableModels: catalog,
+		});
+		expect(aliasHydrogen).toMatchObject({
+			ok: true,
+			modelSpec: "antigravity/gemini-4-hydrogen",
+			thinking: "high",
+		});
+
+		const inlineSuffix = resolveSubagentModelAndThinking({
+			callModel: "neon:high",
+			parentModel,
+			parentThinking: "low",
+			availableModels: catalog,
+		});
+		expect(inlineSuffix).toMatchObject({
+			ok: true,
+			modelSpec: "antigravity/gemini-4-neon",
+			thinking: "high",
+		});
+
+		const callThinkingOverridesInline = resolveSubagentModelAndThinking({
+			callModel: "carbon:low",
+			callThinking: "xhigh",
+			parentModel,
+			parentThinking: "medium",
+			availableModels: catalog,
+		});
+		expect(callThinkingOverridesInline).toMatchObject({
+			ok: true,
+			modelSpec: "xai/grok-carbon-1",
+			thinking: "xhigh",
+		});
+
+		const aliasAstra = resolveSubagentModelAndThinking({
+			callModel: "astra",
+			parentModel,
+			availableModels: catalog,
+		});
+		expect(aliasAstra).toMatchObject({ ok: true, modelSpec: "xai/grok-astra-2" });
+
+		const aliasOpus = resolveSubagentModelAndThinking({
+			callModel: "opus",
+			parentModel,
+			availableModels: catalog,
+		});
+		expect(aliasOpus).toMatchObject({ ok: true, modelSpec: "anthropic/claude-opus-4-6" });
+
+		const aliasHaiku = resolveSubagentModelAndThinking({
+			callModel: "haiku",
+			parentModel,
+			availableModels: catalog,
+		});
+		expect(aliasHaiku).toMatchObject({ ok: true, modelSpec: "anthropic/claude-haiku-4-5" });
+
+		const tagWithColon = resolveSubagentModelAndThinking({
+			callModel: "ollama/qwen:32b",
+			parentModel,
+			parentThinking: "low",
+			availableModels: catalog,
+		});
+		expect(tagWithColon).toMatchObject({
+			ok: true,
+			modelSpec: "ollama/qwen:32b",
+			thinking: "low",
+		});
+	});
+
+	it("supports inherit, parent fallback on unmatched profile model, and fails fast on unknown explicit call model or thinking", () => {
+		const inherited = resolveSubagentModelAndThinking({
+			callModel: "inherit:high",
+			profileModel: "haiku",
+			parentModel,
+			parentThinking: "low",
+			availableModels: catalog,
+		});
+		expect(inherited).toMatchObject({
+			ok: true,
+			modelSpec: "antigravity/gemini-4-neon",
+			thinking: "high",
+		});
+
+		const profileFallback = resolveSubagentModelAndThinking({
+			profileModel: "nonexistent-community-model",
+			profileThinking: "medium",
+			parentModel,
+			parentThinking: "low",
+			availableModels: catalog,
+		});
+		expect(profileFallback).toMatchObject({
+			ok: true,
+			modelSpec: "antigravity/gemini-4-neon",
+			thinking: "medium",
+		});
+
+		const unknownCall = resolveSubagentModelAndThinking({
+			callModel: "does-not-exist",
+			parentModel,
+			availableModels: catalog,
+		});
+		expect(unknownCall.ok).toBe(false);
+		if (!unknownCall.ok) {
+			expect(unknownCall.error).toContain("does-not-exist");
+			expect(unknownCall.error).toContain("antigravity/gemini-4-neon");
+			expect(unknownCall.error).toContain("anthropic/claude-opus-4-6");
+		}
+
+		const badThinking = resolveSubagentModelAndThinking({
+			callThinking: "turbo",
+			parentModel,
+			availableModels: catalog,
+		});
+		expect(badThinking.ok).toBe(false);
+		if (!badThinking.ok) {
+			expect(badThinking.error).toContain("turbo");
+			expect(badThinking.error).toContain("high");
+		}
+	});
+});
+
+describe("Subagent pure core — capability filtering and child CLI arguments", () => {
+	it("selects only capability-bearing extensions and skips UI-only and synthetic inline extensions", () => {
+		const descriptors: readonly ExtensionCapabilityDescriptor[] = [
+			{
+				path: "builtin:codemode",
+				resolvedPath: "builtin:codemode",
+				hasProvider: false,
+				hasMcpServer: false,
+				toolCount: 1,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+			{
+				path: "builtin:tool-search",
+				resolvedPath: "builtin:tool-search",
+				hasProvider: false,
+				hasMcpServer: false,
+				toolCount: 1,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+			{
+				path: "builtin:mcp",
+				resolvedPath: "builtin:mcp",
+				hasProvider: false,
+				hasMcpServer: false,
+				toolCount: 0,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+			{
+				path: "/ext/provider-bridge.ts",
+				resolvedPath: "/real/ext/provider-bridge.ts",
+				hasProvider: true,
+				hasMcpServer: false,
+				toolCount: 0,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+			{
+				path: "/ext/terminal-pane-notifier.ts",
+				resolvedPath: "/real/ext/terminal-pane-notifier.ts",
+				hasProvider: false,
+				hasMcpServer: false,
+				toolCount: 0,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+			{
+				path: "/ext/custom-footer.ts",
+				resolvedPath: "/real/ext/custom-footer.ts",
+				hasProvider: false,
+				hasMcpServer: false,
+				toolCount: 0,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+			{
+				path: "/ext/pi-ui/src/index.ts",
+				resolvedPath: "/real/ext/pi-ui/src/index.ts",
+				hasProvider: false,
+				hasMcpServer: false,
+				toolCount: 2,
+				hasToolCallHandler: true,
+				hasPlanFlag: true,
+			},
+			{
+				path: "/ext/security-guard.ts",
+				resolvedPath: "/real/ext/security-guard.ts",
+				hasProvider: false,
+				hasMcpServer: false,
+				toolCount: 0,
+				hasToolCallHandler: true,
+				hasPlanFlag: false,
+			},
+			{
+				path: "/ext/mcp-register.ts",
+				resolvedPath: "/real/ext/mcp-register.ts",
+				hasProvider: false,
+				hasMcpServer: true,
+				toolCount: 0,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+			{
+				path: "<inline:test-provider>",
+				resolvedPath: "<inline:test-provider>",
+				hasProvider: true,
+				hasMcpServer: false,
+				toolCount: 1,
+				hasToolCallHandler: false,
+				hasPlanFlag: false,
+			},
+		];
+
+		expect(selectCapabilityExtensionSpecs(descriptors)).toEqual([
+			"builtin:codemode",
+			"builtin:tool-search",
+			"builtin:mcp",
+			"/real/ext/provider-bridge.ts",
+			"/real/ext/pi-ui/src/index.ts",
+			"/real/ext/security-guard.ts",
+			"/real/ext/mcp-register.ts",
+		]);
+
+		expect(selectCapabilityExtensionSpecs(descriptors, { disableMcp: true })).not.toContain(
+			"builtin:mcp",
+		);
+	});
+
+	it("builds isolated child CLI flags for explorer, general-purpose, and Plan mode propagation", () => {
+		const explorerArgs = buildSubagentCliArgs({
+			task: "@src/index.ts inspect entrypoints",
+			profile: BUILTIN_EXPLORER_PROFILE,
+			capabilityExtensions: ["builtin:codemode", "builtin:mcp", "/ext/pi-ui/src/index.ts"],
+			modelSpec: "antigravity/gemini-4-hydrogen",
+			thinking: "low",
+			planMode: true,
+			appendSystemPromptPath: "/tmp/explorer-prompt.md",
+		});
+
+		expect(explorerArgs).toEqual([
+			"--mode",
+			"json",
+			"-p",
+			"--no-session",
+			"--no-themes",
+			"--no-prompt-templates",
+			"--no-extensions",
+			"-e",
+			"builtin:codemode",
+			"-e",
+			"builtin:mcp",
+			"-e",
+			"/ext/pi-ui/src/index.ts",
+			"--exclude-tools",
+			"subagent,ask_user_question",
+			"--tools",
+			"read,grep,find,ls",
+			"--no-context-files",
+			"--plan",
+			"--model",
+			"antigravity/gemini-4-hydrogen",
+			"--thinking",
+			"low",
+			"--append-system-prompt",
+			"/tmp/explorer-prompt.md",
+			"--",
+			"Task: @src/index.ts inspect entrypoints",
+		]);
+		expect(explorerArgs).not.toContain("--no-mcp");
+
+		const generalArgs = buildSubagentCliArgs({
+			task: "Run tests and fix failures",
+			capabilityExtensions: ["/ext/provider.ts"],
+			planMode: false,
+		});
+		expect(generalArgs).not.toContain("--tools");
+		expect(generalArgs).not.toContain("--no-context-files");
+		expect(generalArgs).not.toContain("--plan");
+		expect(generalArgs).toContain("--exclude-tools");
+		expect(generalArgs[generalArgs.indexOf("--exclude-tools") + 1]).toBe(
+			"subagent,ask_user_question",
+		);
+	});
+});
+
+describe("Subagent pure core — NDJSON stream reducer, maxTurns, and output spill", () => {
+	it("accumulates live tool steps, turns, usage, final text, and triggers maxTurns stop", () => {
+		let state = createInitialStreamState(2);
+
+		let step = reduceSubagentJsonEvent(state, {
+			type: "tool_execution_start",
+			toolCallId: "tc-1",
+			toolName: "read",
+			args: { path: "src/index.ts" },
+		});
+		state = step.state;
+		expect(step.changed).toBe(true);
+		expect(step.shouldStopForMaxTurns).toBe(false);
+		expect(state.toolCalls).toBe(1);
+		expect(state.activeTool).toEqual({
+			id: "tc-1",
+			toolName: "read",
+			summary: "read src/index.ts",
+			status: "running",
+		});
+
+		step = reduceSubagentJsonEvent(state, {
+			type: "tool_execution_end",
+			toolCallId: "tc-1",
+			toolName: "read",
+			isError: false,
+		});
+		state = step.state;
+		expect(state.activeTool).toBeUndefined();
+		expect(state.steps).toHaveLength(1);
+		expect(state.steps[0]?.status).toBe("done");
+
+		step = reduceSubagentJsonEvent(state, {
+			type: "message_end",
+			message: {
+				role: "assistant",
+				model: "gemini-4-neon",
+				stopReason: "toolUse",
+				content: [{ type: "text", text: "Partial findings from turn 1." }],
+				usage: {
+					input: 400,
+					output: 120,
+					cacheRead: 50,
+					cacheWrite: 10,
+					totalTokens: 580,
+					cost: { input: 0.001, output: 0.002, cacheRead: 0.0001, cacheWrite: 0.0002, total: 0.0033 },
+				},
+			},
+		});
+		state = step.state;
+		expect(state.usage.input).toBe(400);
+		expect(state.usage.output).toBe(120);
+		expect(state.usage.totalTokens).toBe(580);
+		expect(state.usage.cost.total).toBeCloseTo(0.0033, 6);
+		expect(state.finalOutput).toBe("Partial findings from turn 1.");
+
+		step = reduceSubagentJsonEvent(state, { type: "turn_end" });
+		state = step.state;
+		expect(state.turns).toBe(1);
+		expect(step.shouldStopForMaxTurns).toBe(false);
+
+		step = reduceSubagentJsonEvent(state, {
+			type: "message_end",
+			message: {
+				role: "assistant",
+				model: "gemini-4-neon",
+				stopReason: "toolUse",
+				content: [{ type: "text", text: "Turn 2 findings." }],
+				usage: {
+					input: 600,
+					output: 200,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 800,
+					cost: { input: 0.0015, output: 0.003, cacheRead: 0, cacheWrite: 0, total: 0.0045 },
+				},
+			},
+		});
+		state = step.state;
+
+		step = reduceSubagentJsonEvent(state, { type: "turn_end" });
+		state = step.state;
+		expect(state.turns).toBe(2);
+		expect(step.shouldStopForMaxTurns).toBe(true);
+		expect(state.usage.input).toBe(1000);
+		expect(state.usage.output).toBe(320);
+		expect(state.usage.cost.total).toBeCloseTo(0.0078, 6);
+
+		/* Если ассистент штатно завершился (`stopReason: "stop"`) ровно на предельном ходу, лимит не срабатывает */
+		let cleanFinish = createInitialStreamState(1);
+		cleanFinish = reduceSubagentJsonEvent(cleanFinish, {
+			type: "message_end",
+			message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] },
+		}).state;
+		const finalTurn = reduceSubagentJsonEvent(cleanFinish, { type: "turn_end" });
+		expect(finalTurn.shouldStopForMaxTurns).toBe(false);
+	});
+
+	it("returns reports up to 100,000 chars verbatim and spills larger reports to a persisted-output preview", () => {
+		const exactLimit = "a".repeat(MAX_INLINE_OUTPUT_CHARS);
+		let spilledText: string | undefined;
+		const inlineReport = formatSubagentFinalReport({
+			status: "completed",
+			finalOutput: exactLimit,
+			maxTurns: DEFAULT_MAX_TURNS,
+			persistOutput: (full) => {
+				spilledText = full;
+				return "/tmp/never-called.md";
+			},
+		});
+		expect(inlineReport.text).toBe(exactLimit);
+		expect(inlineReport.persistedOutputPath).toBeUndefined();
+		expect(spilledText).toBeUndefined();
+
+		const oversized = `${"B".repeat(SPILL_PREVIEW_CHARS)}${"C".repeat(MAX_INLINE_OUTPUT_CHARS - SPILL_PREVIEW_CHARS + 50)}`;
+		const spilledReport = formatSubagentFinalReport({
+			status: "completed",
+			finalOutput: oversized,
+			maxTurns: DEFAULT_MAX_TURNS,
+			persistOutput: (full) => {
+				spilledText = full;
+				return "/tmp/pi-subagent-spill/output.md";
+			},
+		});
+		expect(spilledText).toBe(oversized);
+		expect(spilledReport.persistedOutputPath).toBe("/tmp/pi-subagent-spill/output.md");
+		expect(spilledReport.totalOutputChars).toBe(oversized.length);
+		expect(spilledReport.text).toContain("<persisted-output>");
+		expect(spilledReport.text).toContain("</persisted-output>");
+		expect(spilledReport.text).toContain("/tmp/pi-subagent-spill/output.md");
+		expect(spilledReport.text).toContain("B".repeat(100));
+		expect(spilledReport.text).not.toContain("C".repeat(50));
+	});
+
+	it("formats explicit max-turns notice and failure diagnostics cleanly", () => {
+		const maxTurnsReport = formatSubagentFinalReport({
+			status: "max-turns",
+			finalOutput: "Gathered partial analysis.",
+			maxTurns: 200,
+			persistOutput: () => "/tmp/unused.md",
+		});
+		expect(maxTurnsReport.text).toContain("Gathered partial analysis.");
+		expect(maxTurnsReport.text).toContain("200");
+		expect(maxTurnsReport.text.toLowerCase()).toContain("max");
+
+		const failedReport = formatSubagentFinalReport({
+			status: "failed",
+			finalOutput: "",
+			exitCode: 1,
+			stderr: "Provider auth expired",
+			maxTurns: 200,
+			persistOutput: () => "/tmp/unused.md",
+		});
+		expect(failedReport.text).toContain("exit code 1");
+		expect(failedReport.text).toContain("Provider auth expired");
+	});
+});
+
+describe("Subagent card renderer — collapsed, running, and expanded views", () => {
+	it("renders localized labels, [model · thinking] badge, live tool progress, usage, and expanded history with stable caching", async () => {
+		const { dark, light } = await loadPackageThemes();
+		const state: SubagentCardState = {};
+
+		const runningDetails: SubagentRunDetails = {
+			agent: "explorer",
+			roleLabel: "explorer",
+			task: "Audit extension loading and document every entry point across the repository",
+			cwd: "/repo",
+			status: "running",
+			resolvedModel: "gemini-4-hydrogen",
+			resolvedModelSpec: "antigravity/gemini-4-hydrogen",
+			resolvedThinking: "low",
+			planMode: true,
+			activeTool: {
+				id: "tc-2",
+				toolName: "grep",
+				summary: "grep registerTool in src/",
+				status: "running",
+			},
+			steps: [
+				{ id: "tc-1", toolName: "read", summary: "read src/index.ts", status: "done" },
+				{ id: "tc-2", toolName: "grep", summary: "grep registerTool in src/", status: "running" },
+			],
+			turns: 1,
+			maxTurns: 200,
+			toolCalls: 2,
+			elapsedMs: 1450,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+
+		const callComp = createSubagentCallComponent(
+			{ task: runningDetails.task, agent: "explorer" },
+			dark,
+			state,
+		);
+		const runningResComp = createSubagentResultComponent(
+			runningDetails,
+			{ expanded: false, isPartial: true },
+			dark,
+			state,
+		);
+		const runningText = [...callComp.render(100), ...runningResComp.render(100)]
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+
+		expect(runningText).toContain("Subagent · explorer");
+		expect(runningText).toContain("[gemini-4-hydrogen · low]");
+		expect(runningText).toContain("[Plan]");
+		expect(runningText).toContain("grep registerTool in src/");
+		expect(runningText).toContain("1 turn");
+		expect(runningText).toContain("2 tools");
+
+		const completedDetails: SubagentRunDetails = {
+			...runningDetails,
+			status: "completed",
+			activeTool: undefined,
+			steps: [
+				{ id: "tc-1", toolName: "read", summary: "read src/index.ts", status: "done" },
+				{ id: "tc-2", toolName: "grep", summary: "grep registerTool in src/", status: "done" },
+			],
+			turns: 2,
+			elapsedMs: 2600,
+			usage: {
+				input: 1250,
+				output: 420,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 1670,
+				cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 },
+			},
+			finalOutput: "Line 1: src/index.ts registers all features.\nLine 2: subagent lives in src/features/subagent/.",
+			totalOutputChars: 92,
+		};
+
+		const collapsedResComp = createSubagentResultComponent(
+			completedDetails,
+			{ expanded: false, isPartial: false },
+			light,
+			state,
+		);
+		const collapsedCallComp = createSubagentCallComponent(
+			{ task: completedDetails.task, agent: "explorer" },
+			light,
+			state,
+		);
+		const collapsedLines1 = collapsedResComp.render(100);
+		const collapsedLines2 = collapsedResComp.render(100);
+		expect(collapsedLines1).toBe(collapsedLines2);
+
+		const collapsedText = [...collapsedCallComp.render(100), ...collapsedLines1]
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+		expect(collapsedText).toContain("Subagent · explorer");
+		expect(collapsedText).toContain("[gemini-4-hydrogen · low]");
+		expect(collapsedText).toContain("Line 1: src/index.ts registers all features.");
+		expect(collapsedText).toContain("2.6s");
+		expect(collapsedText).toContain("↑1.3k");
+		expect(collapsedText).toContain("↓420");
+		expect(collapsedText).toContain("Ctrl+O or click to expand");
+
+		const expandedResComp = createSubagentResultComponent(
+			completedDetails,
+			{ expanded: true, isPartial: false },
+			dark,
+			state,
+		);
+		const expandedText = expandedResComp
+			.render(100)
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+		expect(expandedText).toContain("Task");
+		expect(expandedText).toContain("Steps");
+		expect(expandedText).toContain("read src/index.ts");
+		expect(expandedText).toContain("grep registerTool in src/");
+		expect(expandedText).toContain("Output");
+		expect(expandedText).toContain("Line 2: subagent lives in src/features/subagent/.");
+		expect(expandedText).toContain("Ctrl+O or click to collapse");
+	});
+});
+
+describe("Subagent pure core — agent_settled stream lifecycle", () => {
+	it("marks stream state as settled on agent_settled and resets it if a new run begins", () => {
+		let state = createInitialStreamState(10);
+		expect(state.settled).toBe(false);
+		expect(state.settledAborted).toBe(false);
+
+		state = reduceSubagentJsonEvent(state, {
+			type: "tool_execution_start",
+			toolCallId: "tc-1",
+			toolName: "read",
+			args: { path: "src/index.ts" },
+		}).state;
+		expect(state.activeTool?.id).toBe("tc-1");
+
+		const settledRes = reduceSubagentJsonEvent(state, {
+			type: "agent_settled",
+			aborted: false,
+		});
+		expect(settledRes.state.settled).toBe(true);
+		expect(settledRes.state.settledAborted).toBe(false);
+		expect(settledRes.state.activeTool).toBeUndefined();
+		expect(settledRes.changed).toBe(true);
+
+		const resumed = reduceSubagentJsonEvent(settledRes.state, {
+			type: "agent_start",
+		});
+		expect(resumed.state.settled).toBe(false);
+		expect(resumed.state.settledAborted).toBe(false);
+
+		const abortedSettled = reduceSubagentJsonEvent(resumed.state, {
+			type: "agent_settled",
+			aborted: true,
+		});
+		expect(abortedSettled.state.settled).toBe(true);
+		expect(abortedSettled.state.settledAborted).toBe(true);
+	});
+});
+
+describe("Subagent pure core — Markdown Agent Profile parsing and normalization", () => {
+	it("parses Claude Code, community CLI, and Pi markdown dialects with full field and tool normalization", () => {
+		const claudeProfile = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.claude/agents/security-reviewer.md",
+			source: "user-claude",
+			content: [
+				"---",
+				"name: security-reviewer",
+				"description: Audits diffs for security regressions",
+				'tools: "Read(src/**), Grep, Glob, Bash(git diff *), Write, Edit"',
+				'disallowedTools: "Write, Edit, mcp__*"',
+				"model: sonnet",
+				"effort: high",
+				"maxTurns: 40",
+				"permissionMode: plan",
+				"omitClaudeMd: true",
+				"mcpServers: []",
+				"color: blue",
+				"unknownCommunityFlag: yes",
+				"---",
+				"",
+				"You audit changes for security issues.",
+				"Focus on injection and auth bypasses.",
+			].join("\n"),
+		});
+
+		expect(claudeProfile).toEqual<SubagentProfile>({
+			name: "security-reviewer",
+			description: "Audits diffs for security regressions",
+			tools: ["read", "grep", "find", "ls", "bash"],
+			excludeTools: ["write", "edit", "mcp__*"],
+			model: "sonnet",
+			thinking: "high",
+			maxTurns: 40,
+			permissionMode: "plan",
+			omitContextFiles: true,
+			disableMcp: true,
+			systemPrompt: "You audit changes for security issues.\nFocus on injection and auth bypasses.",
+			source: "user-claude",
+			filePath: "/home/dev/.claude/agents/security-reviewer.md",
+		});
+
+		const cliArgs = buildSubagentCliArgs({
+			task: "Audit auth middleware",
+			profile: claudeProfile,
+			capabilityExtensions: ["builtin:codemode"],
+			modelSpec: "anthropic/claude-sonnet-4-5",
+			thinking: claudeProfile?.thinking,
+			planMode: false,
+			appendSystemPromptPath: "/tmp/security-reviewer.md",
+		});
+
+		expect(cliArgs).toContain("--tools");
+		expect(cliArgs[cliArgs.indexOf("--tools") + 1]).toBe("read,grep,find,ls,bash");
+		expect(cliArgs[cliArgs.indexOf("--exclude-tools") + 1]).toBe(
+			"subagent,ask_user_question,write,edit,mcp__*",
+		);
+		expect(cliArgs).toContain("--plan");
+		expect(cliArgs).toContain("--no-context-files");
+		expect(cliArgs).toContain("--no-mcp");
+		expect(cliArgs[cliArgs.indexOf("--append-system-prompt") + 1]).toBe(
+			"/tmp/security-reviewer.md",
+		);
+	});
+
+	it("maps case-insensitive vendor tool aliases, wildcard tools, numeric effort, and alternate frontmatter keys", () => {
+		const vendorAliases = parseSubagentProfileMarkdown({
+			filePath: "/repo/.pi/agents/polyglot-helper.md",
+			source: "project-pi",
+			content: [
+				"---",
+				"when_to_use: Refactoring with full cross-harness tool spellings",
+				"allowedTools:",
+				"  - read_file",
+				"  - write_file",
+				"  - MultiEdit",
+				"  - FileEdit",
+				"  - run_terminal_cmd",
+				"  - run_terminal_command",
+				"  - LS",
+				"  - list_dir",
+				"  - WebSearch",
+				"  - custom_tool(scope)",
+				"disallowed-tools:",
+				"  - Bash(rm *)",
+				"  - mcp__prod__*",
+				"model: inherit",
+				"reasoning_effort: 3",
+				"max_turns: 25",
+				"permission_mode: plan",
+				"agents_md: false",
+				"mcp: false",
+				"---",
+				"Inspect carefully.",
+			].join("\n"),
+		});
+
+		expect(vendorAliases).toMatchObject({
+			name: "polyglot-helper",
+			description: "Refactoring with full cross-harness tool spellings",
+			tools: ["read", "write", "edit", "ls", "web_search", "custom_tool"],
+			excludeTools: ["bash", "mcp__prod__*"],
+			thinking: "medium",
+			maxTurns: 25,
+			permissionMode: "plan",
+			omitContextFiles: true,
+			disableMcp: true,
+			systemPrompt: "Inspect carefully.",
+			source: "project-pi",
+		});
+		expect(vendorAliases?.model).toBeUndefined();
+
+		const wildcardTools = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.pi/agent/agents/generalist.md",
+			source: "user-pi",
+			content: [
+				"---",
+				"whenToUse: General helper with wildcard tools",
+				'allowed-tools: "*"',
+				"thinking: 0",
+				"mcpServers: false",
+				"---",
+				"Do great work.",
+			].join("\n"),
+		});
+
+		expect(wildcardTools).toMatchObject({
+			name: "generalist",
+			description: "General helper with wildcard tools",
+			thinking: "off",
+			disableMcp: true,
+		});
+		expect(wildcardTools?.tools).toBeUndefined();
+
+		const kebabDesc = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.pi/agent/agents/triager.md",
+			source: "user-pi",
+			content: [
+				"---",
+				"when-to-use: Triage incoming issues",
+				"effort: 4",
+				"mcpServers:",
+				"  - github",
+				"---",
+				"Triage quickly.",
+			].join("\n"),
+		});
+
+		expect(kebabDesc).toMatchObject({
+			name: "triager",
+			description: "Triage incoming issues",
+			thinking: "high",
+		});
+		expect(kebabDesc?.disableMcp).toBeUndefined();
+
+		const readmeWithoutName = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.claude/agents/README.md",
+			source: "user-claude",
+			content: ["---", "description: Directory guide", "---", "Not an agent."].join("\n"),
+		});
+		expect(readmeWithoutName).toBeUndefined();
+
+		const readmeWithExplicitName = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.claude/agents/README.md",
+			source: "user-claude",
+			content: ["---", "name: doc-agent", "description: Explicit name wins", "---", "Body."].join(
+				"\n",
+			),
+		});
+		expect(readmeWithExplicitName?.name).toBe("doc-agent");
+	});
+
+	it("returns undefined without throwing on malformed YAML, unclosed fences, or missing frontmatter", () => {
+		const malformedYaml = parseSubagentProfileMarkdown({
+			filePath: "/agents/broken.md",
+			source: "user-pi",
+			content: ["---", "name: broken", "tools: [Read, Write", "---", "Body"].join("\n"),
+		});
+		expect(malformedYaml).toBeUndefined();
+
+		const unclosedFence = parseSubagentProfileMarkdown({
+			filePath: "/agents/unclosed.md",
+			source: "user-pi",
+			content: ["---", "name: unclosed", "description: missing end fence", "Body text"].join("\n"),
+		});
+		expect(unclosedFence).toBeUndefined();
+
+		const noFrontmatter = parseSubagentProfileMarkdown({
+			filePath: "/agents/plain.md",
+			source: "user-pi",
+			content: "# Plain markdown\n\nNo frontmatter block here.",
+		});
+		expect(noFrontmatter).toBeUndefined();
+
+		const nonObjectFrontmatter = parseSubagentProfileMarkdown({
+			filePath: "/agents/list.md",
+			source: "user-pi",
+			content: ["---", "- item1", "- item2", "---", "Body"].join("\n"),
+		});
+		expect(nonObjectFrontmatter).toBeUndefined();
+	});
+});
+
+describe("Subagent pure core — profile precedence, trust gating, resolution, and catalog", () => {
+	const makeDoc = (
+		source: RawSubagentProfileDocument["source"],
+		name: string,
+		description: string,
+		extraFrontmatter = "",
+	): RawSubagentProfileDocument => ({
+		filePath: `/virtual/${source}/${name}.md`,
+		source,
+		content: [
+			"---",
+			`name: ${name}`,
+			`description: ${description}`,
+			...(extraFrontmatter ? [extraFrontmatter] : []),
+			"---",
+			`Prompt for ${name} from ${source}`,
+		].join("\n"),
+	});
+
+	it("merges profiles with precedence builtin < user-claude < user-pi < project-claude < project-pi and enforces projectTrusted", () => {
+		const docs: readonly RawSubagentProfileDocument[] = [
+			makeDoc("project-pi", "Reviewer", "Project Pi reviewer", "model: opus"),
+			makeDoc("user-claude", "reviewer", "User Claude reviewer", "model: haiku"),
+			makeDoc("project-claude", "REVIEWER", "Project Claude reviewer", "model: sonnet"),
+			makeDoc("user-pi", "reviewer", "User Pi reviewer", "model: neon"),
+			makeDoc("user-claude", "Explorer", "User Claude custom explorer", "tools: Read, Grep"),
+			makeDoc("project-claude", "only-project-claude", "Claude project agent"),
+			makeDoc("project-pi", "only-project-pi", "Pi project agent"),
+			{
+				filePath: "/virtual/user-pi/malformed.md",
+				source: "user-pi",
+				content: "---\nname: [broken\n---\nignored",
+			},
+		];
+
+		const trusted = mergeSubagentProfiles(docs, { projectTrusted: true });
+		expect(resolveSubagentProfile("reviewer", trusted)).toMatchObject({
+			ok: true,
+			roleLabel: "Reviewer",
+			profile: {
+				description: "Project Pi reviewer",
+				source: "project-pi",
+				model: "opus",
+			},
+		});
+		expect(resolveSubagentProfile("only-project-claude", trusted).ok).toBe(true);
+		expect(resolveSubagentProfile("only-project-pi", trusted).ok).toBe(true);
+
+		const overriddenExplorer = resolveSubagentProfile("explore", trusted);
+		expect(overriddenExplorer).toMatchObject({
+			ok: true,
+			roleLabel: "Explorer",
+			profile: {
+				description: "User Claude custom explorer",
+				source: "user-claude",
+				tools: ["read", "grep"],
+			},
+		});
+
+		const untrustedDefault = mergeSubagentProfiles(docs);
+		const untrustedExplicit = mergeSubagentProfiles(docs, { projectTrusted: false });
+		expect(untrustedDefault).toEqual(untrustedExplicit);
+
+		expect(resolveSubagentProfile("reviewer", untrustedExplicit)).toMatchObject({
+			ok: true,
+			roleLabel: "reviewer",
+			profile: {
+				description: "User Pi reviewer",
+				source: "user-pi",
+				model: "neon",
+			},
+		});
+		expect(resolveSubagentProfile("only-project-claude", untrustedExplicit).ok).toBe(false);
+		expect(resolveSubagentProfile("only-project-pi", untrustedExplicit).ok).toBe(false);
+		expect(resolveSubagentProfile("explorer", untrustedExplicit)).toMatchObject({
+			ok: true,
+			profile: { source: "user-claude" },
+		});
+	});
+
+	it("prefers an explicit explore profile over the explorer alias fallback", () => {
+		const profiles = mergeSubagentProfiles(
+			[makeDoc("user-pi", "explore", "Dedicated explore profile", "tools: Read")],
+			{ projectTrusted: false },
+		);
+
+		expect(resolveSubagentProfile("explore", profiles)).toMatchObject({
+			ok: true,
+			roleLabel: "explore",
+			profile: {
+				name: "explore",
+				description: "Dedicated explore profile",
+				source: "user-pi",
+			},
+		});
+		expect(resolveSubagentProfile("explorer", profiles)).toMatchObject({
+			ok: true,
+			roleLabel: "explorer",
+			profile: BUILTIN_EXPLORER_PROFILE,
+		});
+		expect(resolveSubagentProfile(undefined, profiles)).toEqual({
+			ok: true,
+			roleLabel: "general-purpose",
+		});
+
+		const missing = resolveSubagentProfile("unknown-agent", profiles);
+		expect(missing.ok).toBe(false);
+		if (!missing.ok) {
+			expect(missing.error).toContain("unknown-agent");
+			expect(missing.error).toContain("explorer");
+			expect(missing.error).toContain("explore");
+		}
+	});
+
+	it("formats a concise <available_subagents> catalog with posture, plan badge, and override guidance", () => {
+		const profiles = mergeSubagentProfiles(
+			[
+				makeDoc(
+					"user-pi",
+					"architect",
+					"Reviews architecture and writes implementation plans.",
+					[
+						"model: opus",
+						"thinking: high",
+						"permissionMode: plan",
+						"disallowedTools: Write, mcp__*",
+					].join("\n"),
+				),
+				makeDoc(
+					"user-claude",
+					"lint-fixer",
+					"Fixes lint warnings quickly.",
+					["tools: Read, Edit, Bash", "thinking: low"].join("\n"),
+				),
+			],
+			{ projectTrusted: false },
+		);
+
+		const catalog = formatAvailableSubagentsCatalog(profiles);
+		expect(catalog).toContain("<available_subagents>");
+		expect(catalog).toContain("</available_subagents>");
+		expect(catalog).toContain("explorer");
+		expect(catalog).toContain("model: inherit");
+		expect(catalog).toContain("read, grep, find, ls");
+		expect(catalog).toContain("architect");
+		expect(catalog).toContain("plan");
+		expect(catalog).toContain("model: opus");
+		expect(catalog).toContain("thinking: high");
+		expect(catalog).toContain("write, mcp__*");
+		expect(catalog).toContain("Reviews architecture and writes implementation plans.");
+		expect(catalog).toContain("lint-fixer");
+		expect(catalog).toContain("thinking: low");
+		expect(catalog).toContain("general-purpose");
+		expect(catalog).toContain("model");
+		expect(catalog).toContain("thinking");
+	});
+});
+
+describe("Subagent pure core — parallel batch validation, aggregation, and multi-task card (#53)", () => {
+	it("validates single vs batch payloads, rejects mixed payloads, and enforces 1..8 task bounds", () => {
+		expect(MAX_PARALLEL_SUBAGENT_TASKS).toBe(8);
+		expect(MAX_SUBAGENT_CONCURRENCY).toBe(4);
+
+		const validSingle = normalizeSubagentToolInput({
+			task: "  Inspect src/index.ts  ",
+			agent: "explorer",
+			model: "hydrogen",
+		});
+		expect(validSingle).toEqual({
+			ok: true,
+			mode: "single",
+			task: {
+				task: "Inspect src/index.ts",
+				agent: "explorer",
+				model: "hydrogen",
+				thinking: undefined,
+				cwd: undefined,
+			},
+		});
+
+		const emptySingle = normalizeSubagentToolInput({ task: "   " });
+		expect(emptySingle.ok).toBe(false);
+
+		const missingBoth = normalizeSubagentToolInput({});
+		expect(missingBoth.ok).toBe(false);
+
+		for (const mixed of [
+			{ task: "single", tasks: [{ task: "batch" }] },
+			{ agent: "explorer", tasks: [{ task: "batch" }] },
+			{ model: "neon", tasks: [{ task: "batch" }] },
+			{ thinking: "low", tasks: [{ task: "batch" }] },
+			{ cwd: "src", tasks: [{ task: "batch" }] },
+		]) {
+			const res = normalizeSubagentToolInput(mixed);
+			expect(res.ok).toBe(false);
+			if (!res.ok) {
+				expect(res.error.toLowerCase()).toContain("tasks");
+			}
+		}
+
+		const emptyBatch = normalizeSubagentToolInput({ tasks: [] });
+		expect(emptyBatch.ok).toBe(false);
+
+		const nineTasks = Array.from({ length: 9 }, (_, i) => ({ task: `Task ${i + 1}` }));
+		const oversizedBatch = normalizeSubagentToolInput({ tasks: nineTasks });
+		expect(oversizedBatch.ok).toBe(false);
+		if (!oversizedBatch.ok) {
+			expect(oversizedBatch.error).toContain("8");
+		}
+
+		const blankSlot = normalizeSubagentToolInput({
+			tasks: [{ task: "Valid task" }, { task: "   " }],
+		});
+		expect(blankSlot.ok).toBe(false);
+		if (!blankSlot.ok) {
+			expect(blankSlot.error).toContain("tasks[1]");
+		}
+
+		const eightTasks = Array.from({ length: 8 }, (_, i) => ({
+			task: `  Explore module ${i + 1}  `,
+			agent: i % 2 === 0 ? "explorer" : undefined,
+			model: i % 2 === 0 ? "hydrogen" : "neon",
+			thinking: "low",
+			cwd: `pkg-${i + 1}`,
+		}));
+		const validBatch = normalizeSubagentToolInput({ tasks: eightTasks });
+		expect(validBatch.ok).toBe(true);
+		if (validBatch.ok && validBatch.mode === "batch") {
+			expect(validBatch.tasks).toHaveLength(8);
+			expect(validBatch.tasks[0]).toEqual({
+				task: "Explore module 1",
+				agent: "explorer",
+				model: "hydrogen",
+				thinking: "low",
+				cwd: "pkg-1",
+			});
+			expect(validBatch.tasks[1]?.agent).toBeUndefined();
+			expect(validBatch.tasks[1]?.model).toBe("neon");
+		}
+	});
+
+	it("aggregates usage across tasks and formats structured per-task batch reports", () => {
+		const combinedUsage = aggregateSubagentUsage([
+			{
+				input: 300,
+				output: 120,
+				cacheRead: 40,
+				cacheWrite: 10,
+				totalTokens: 470,
+				cost: { input: 0.001, output: 0.002, cacheRead: 0.0001, cacheWrite: 0.0002, total: 0.0033 },
+			},
+			{
+				input: 500,
+				output: 200,
+				cacheRead: 60,
+				cacheWrite: 0,
+				totalTokens: 760,
+				cost: { input: 0.002, output: 0.003, cacheRead: 0.0002, cacheWrite: 0, total: 0.0052 },
+			},
+		]);
+
+		expect(combinedUsage.input).toBe(800);
+		expect(combinedUsage.output).toBe(320);
+		expect(combinedUsage.cacheRead).toBe(100);
+		expect(combinedUsage.cacheWrite).toBe(10);
+		expect(combinedUsage.totalTokens).toBe(1230);
+		expect(combinedUsage.cost.total).toBeCloseTo(0.0085, 6);
+
+		const makeItem = (
+			index: number,
+			overrides: Partial<SubagentBatchItemDetails>,
+		): SubagentBatchItemDetails => ({
+			index,
+			roleLabel: "explorer",
+			task: `Task ${index + 1}`,
+			cwd: "/repo",
+			status: "completed",
+			resolvedModel: "gemini-4-hydrogen",
+			resolvedThinking: "low",
+			planMode: false,
+			steps: [],
+			turns: 1,
+			maxTurns: 200,
+			toolCalls: 1,
+			elapsedMs: 400,
+			usage: createEmptySubagentUsage(),
+			finalOutput: `Output ${index + 1}`,
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 8,
+			...overrides,
+		});
+
+		const report = formatSubagentBatchReport([
+			{ item: makeItem(0, {}), reportText: "Found entrypoints in src/index.ts." },
+			{
+				item: makeItem(1, {
+					roleLabel: "qa",
+					resolvedModel: "gemini-4-neon",
+					status: "failed",
+					errorMessage: "Command failed with exit code 1",
+				}),
+				reportText: "[Subagent failed (exit code 1)]\nError: Command failed with exit code 1",
+			},
+			{
+				item: makeItem(2, {
+					roleLabel: "worker",
+					resolvedModel: "gemini-4-neon",
+					persistedOutputPath: "/tmp/spilled-2.md",
+				}),
+				reportText: "<persisted-output>\nFull output saved to: /tmp/spilled-2.md\n</persisted-output>",
+			},
+		]);
+
+		expect(report).toContain("2/3 succeeded");
+		expect(report).toContain("1 failed");
+		expect(report).toContain("Task 1/3");
+		expect(report).toContain("explorer");
+		expect(report).toContain("[gemini-4-hydrogen · low]");
+		expect(report).toContain("Found entrypoints in src/index.ts.");
+		expect(report).toContain("Task 2/3");
+		expect(report).toContain("Command failed with exit code 1");
+		expect(report).toContain("Task 3/3");
+		expect(report).toContain("/tmp/spilled-2.md");
+	});
+
+	it("renders live running, settled collapsed, and expanded multi-task batch cards with cache identity", async () => {
+		const { dark, light } = await loadPackageThemes();
+		const state: SubagentCardState = {};
+
+		const baseTask = (
+			index: number,
+			overrides: Partial<SubagentBatchItemDetails>,
+		): SubagentBatchItemDetails => ({
+			index,
+			roleLabel: "explorer",
+			task: `Inspect subsystem ${index + 1}`,
+			cwd: "/repo",
+			status: "pending",
+			resolvedModel: "gemini-4-hydrogen",
+			resolvedThinking: "low",
+			planMode: false,
+			steps: [],
+			turns: 0,
+			maxTurns: 200,
+			toolCalls: 0,
+			elapsedMs: 0,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+			...overrides,
+		});
+
+		const runningBatch: SubagentBatchDetails = {
+			mode: "batch",
+			status: "running",
+			planMode: true,
+			elapsedMs: 920,
+			usage: createEmptySubagentUsage(),
+			tasks: [
+				baseTask(0, {
+					status: "completed",
+					turns: 1,
+					toolCalls: 2,
+					elapsedMs: 500,
+					finalOutput: "Subsystem 1 uses clean boundaries.",
+					steps: [{ id: "s1", toolName: "read", summary: "read src/a.ts", status: "done" }],
+				}),
+				baseTask(1, {
+					roleLabel: "worker",
+					resolvedModel: "gemini-4-neon",
+					resolvedThinking: "medium",
+					status: "running",
+					turns: 1,
+					toolCalls: 3,
+					activeTool: {
+						id: "s2",
+						toolName: "grep",
+						summary: "grep registerTool in src/",
+						status: "running",
+					},
+					steps: [
+						{ id: "s2", toolName: "grep", summary: "grep registerTool in src/", status: "running" },
+					],
+				}),
+				baseTask(2, {
+					roleLabel: "qa",
+					resolvedModel: "gemini-4-neon",
+					resolvedThinking: "high",
+					status: "failed",
+					errorMessage: "Vitest exited with code 1",
+				}),
+				baseTask(3, {
+					roleLabel: "reviewer",
+					resolvedModel: "grok-carbon-1",
+					resolvedThinking: "high",
+					status: "pending",
+				}),
+				baseTask(4, {
+					roleLabel: "explorer",
+					status: "aborted",
+				}),
+			],
+		};
+
+		const runningRes = createSubagentResultComponent(
+			runningBatch,
+			{ expanded: false, isPartial: true },
+			dark,
+			state,
+		);
+		const runningCall = createSubagentCallComponent(
+			{ tasks: runningBatch.tasks.map((t) => ({ task: t.task, agent: t.roleLabel })) },
+			dark,
+			state,
+		);
+		const runningPlain = [...runningCall.render(110), ...runningRes.render(110)]
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+
+		expect(runningPlain).toContain("Parallel (5 tasks)");
+		expect(runningPlain).toContain("[Plan]");
+		expect(runningPlain).toContain("[gemini-4-hydrogen · low]");
+		expect(runningPlain).toContain("[gemini-4-neon · medium]");
+		expect(runningPlain).toContain("[grok-carbon-1 · high]");
+		expect(runningPlain).toContain("grep registerTool in src/");
+		expect(runningPlain).toContain("Pending");
+		expect(runningPlain).toContain("Failed");
+		expect(runningPlain).toContain("Aborted");
+
+		const settledBatch: SubagentBatchDetails = {
+			...runningBatch,
+			status: "completed",
+			elapsedMs: 2400,
+			usage: {
+				input: 1600,
+				output: 540,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 2140,
+				cost: { input: 0.002, output: 0.004, cacheRead: 0, cacheWrite: 0, total: 0.006 },
+			},
+			tasks: [
+				runningBatch.tasks[0]!,
+				baseTask(1, {
+					roleLabel: "worker",
+					resolvedModel: "gemini-4-neon",
+					resolvedThinking: "medium",
+					status: "completed",
+					turns: 2,
+					toolCalls: 3,
+					elapsedMs: 1800,
+					steps: [
+						{ id: "s2", toolName: "grep", summary: "grep registerTool in src/", status: "done" },
+					],
+					finalOutput: "Updated registration wiring.",
+					persistedOutputPath: "/tmp/worker-out.md",
+					totalOutputChars: 105_000,
+					usage: {
+						input: 1000,
+						output: 340,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 1340,
+						cost: { input: 0.001, output: 0.003, cacheRead: 0, cacheWrite: 0, total: 0.004 },
+					},
+				}),
+				runningBatch.tasks[2]!,
+			],
+		};
+
+		const collapsedComp = createSubagentResultComponent(
+			settledBatch,
+			{ expanded: false, isPartial: false },
+			light,
+			state,
+		);
+		const linesA = collapsedComp.render(110);
+		const linesB = collapsedComp.render(110);
+		expect(linesA).toBe(linesB);
+
+		const collapsedPlain = linesA.map((line) => stripTerminalSequences(line)).join("\n");
+		expect(collapsedPlain).toContain("Ctrl+O or click to expand");
+		expect(collapsedPlain).toContain("↑1.6k");
+		expect(collapsedPlain).toContain("↓540");
+
+		const expandedComp = createSubagentResultComponent(
+			settledBatch,
+			{ expanded: true, isPartial: false },
+			dark,
+			state,
+		);
+		const expandedPlain = expandedComp
+			.render(110)
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+		expect(expandedPlain).toContain("Inspect subsystem 1");
+		expect(expandedPlain).toContain("Inspect subsystem 2");
+		expect(expandedPlain).toContain("grep registerTool in src/");
+		expect(expandedPlain).toContain("Updated registration wiring.");
+		expect(expandedPlain).toContain("/tmp/worker-out.md");
+		expect(expandedPlain).toContain("Vitest exited with code 1");
+		expect(expandedPlain).toContain("↑1.0k");
+		expect(expandedPlain).toContain("Ctrl+O or click to collapse");
+	});
+});
+
+
