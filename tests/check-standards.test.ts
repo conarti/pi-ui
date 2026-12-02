@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { formatNewCloneDiagnostics } from "../scripts/check-duplication.mjs";
 import {
+	checkBugfixPrTestLock,
 	checkBugfixTestLock,
 	checkRepositoryStandards,
 	hasBugfixCommitsInRange,
@@ -400,5 +401,90 @@ describe("static analysis and repository guardrails", () => {
 		expect(lines).toEqual([
 			"  - [renamed, 12 lines] src/features/subagent/card.ts:117-128 <-> src/features/tool-calls/density.ts:143-154",
 		]);
+	});
+
+	it("scopes PR bugfix test lock to individual fix commits on feature PRs without flagging earlier feat commits", () => {
+		const tmpRepo = mkdtempSync(join(tmpdir(), "pi-ui-bugfix-pr-mixed-"));
+		try {
+			mkdirSync(join(tmpRepo, "tests", "harness"), { recursive: true });
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(1);\n\t});\n});\n',
+				"utf8",
+			);
+			writeFileSync(join(tmpRepo, "tests", "harness", "helper.ts"), "export const h = 1;\n", "utf8");
+			execFileSync("git", ["init", "-b", "main"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["config", "user.email", "test@example.com"], {
+				cwd: tmpRepo,
+				stdio: "ignore",
+			});
+			execFileSync("git", ["config", "user.name", "Test"], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["add", "."], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["commit", "-m", "chore: initial"], { cwd: tmpRepo, stdio: "ignore" });
+
+			execFileSync("git", ["checkout", "-b", "feat/mixed"], { cwd: tmpRepo, stdio: "ignore" });
+			writeFileSync(
+				join(tmpRepo, "tests", "harness", "helper.ts"),
+				"export const h = 2;\n",
+				"utf8",
+			);
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(1);\n\t\texpect(2).toBe(2);\n\t});\n});\n',
+				"utf8",
+			);
+			execFileSync("git", ["add", "."], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["commit", "-m", "feat(ui): extend harness and update test"], {
+				cwd: tmpRepo,
+				stdio: "ignore",
+			});
+
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(1);\n\t\texpect(2).toBe(2);\n\t});\n\n\tit("regression", () => {\n\t\texpect(3).toBe(3);\n\t});\n});\n',
+				"utf8",
+			);
+			execFileSync("git", ["add", "."], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["commit", "-m", "fix(ui): add clean regression test"], {
+				cwd: tmpRepo,
+				stdio: "ignore",
+			});
+
+			expect(
+				checkBugfixPrTestLock(tmpRepo, {
+					baseRef: "main",
+					headRef: "HEAD",
+					prTitle: "feat(ui): new feature",
+				}),
+			).toEqual([]);
+			expect(
+				checkBugfixPrTestLock(tmpRepo, {
+					baseRef: "main",
+					headRef: "HEAD",
+					prTitle: "fix(ui): whole PR is a bugfix",
+				}).some((e) => e.includes("tests/harness/helper.ts")),
+			).toBe(true);
+
+			writeFileSync(
+				join(tmpRepo, "tests", "sample.test.ts"),
+				'describe("suite", () => {\n\tit("existing", () => {\n\t\texpect(1).toBe(999);\n\t\texpect(2).toBe(2);\n\t});\n\n\tit("regression", () => {\n\t\texpect(3).toBe(3);\n\t});\n});\n',
+				"utf8",
+			);
+			execFileSync("git", ["add", "."], { cwd: tmpRepo, stdio: "ignore" });
+			execFileSync("git", ["commit", "-m", "fix(ui): alter existing assertion"], {
+				cwd: tmpRepo,
+				stdio: "ignore",
+			});
+
+			expect(
+				checkBugfixPrTestLock(tmpRepo, {
+					baseRef: "main",
+					headRef: "HEAD",
+					prTitle: "feat(ui): new feature",
+				}).some((e) => e.includes("tests/sample.test.ts:3:")),
+			).toBe(true);
+		} finally {
+			rmSync(tmpRepo, { recursive: true, force: true });
+		}
 	});
 });

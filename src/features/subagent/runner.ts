@@ -34,8 +34,46 @@ export interface SubagentProcessLauncher {
 const DEFAULT_KILL_ESCALATION_MS = 2_000;
 const DEFAULT_SETTLE_EXIT_GRACE_MS = 1_500;
 const DEFAULT_PIPE_CLOSE_GRACE_MS = 250;
+const SUBAGENT_DEBUG_ENV = "PI_UI_DEBUG_SUBAGENT";
 const PROCESS_LAUNCHER_KEY = Symbol.for("conarti.pi-ui.subagent-process-launcher.v1");
 const DETACHED_CHILDREN = new WeakSet<ChildProcess>();
+
+function createSubagentTracer(requestEnv: NodeJS.ProcessEnv): (event: string, detail?: string) => void {
+	const enabled =
+		process.env[SUBAGENT_DEBUG_ENV] === "1" || requestEnv[SUBAGENT_DEBUG_ENV] === "1";
+	if (!enabled) return () => {};
+	const startedAt = Date.now();
+	return (event, detail) => {
+		const suffix = detail ? ` ${detail}` : "";
+		process.stderr.write(`[pi-ui:subagent +${Date.now() - startedAt}ms] ${event}${suffix}\n`);
+	};
+}
+
+function readTracedEventType(parsed: unknown): string | undefined {
+	if (!parsed || typeof parsed !== "object") return undefined;
+	const type = (parsed as Record<string, unknown>).type;
+	return type === "agent_end" || type === "agent_settled" ? type : undefined;
+}
+
+function createNdjsonLineSplitter(onLine: (line: string) => void): {
+	readonly push: (chunk: Buffer | string) => void;
+	readonly flush: () => void;
+} {
+	let buffer = "";
+	return {
+		push(chunk) {
+			const parts = chunk.toString().split("\n");
+			parts[0] = buffer + (parts[0] ?? "");
+			buffer = parts.pop() ?? "";
+			for (const part of parts) onLine(part);
+		},
+		flush() {
+			const tail = buffer.trim();
+			buffer = "";
+			if (tail) onLine(tail);
+		},
+	};
+}
 
 /**
  * Устанавливает граничный порт запуска дочернего процесса `pi` (используется интеграционными тестами ADR-0006).
@@ -323,6 +361,7 @@ function spawnAndStreamSubagent(
 	onProgress: (state: SubagentStreamState) => void,
 ): Promise<ProcessOutcome> {
 	const launcher = getActiveLauncher();
+	const trace = createSubagentTracer(request.env);
 	const timings = {
 		killEscalationMs: launcher.killEscalationMs ?? DEFAULT_KILL_ESCALATION_MS,
 		settleExitGraceMs: launcher.settleExitGraceMs ?? DEFAULT_SETTLE_EXIT_GRACE_MS,
@@ -332,7 +371,6 @@ function spawnAndStreamSubagent(
 	return new Promise<ProcessOutcome>((resolveOutcome) => {
 		let streamState = createInitialStreamState(maxTurns);
 		let stderr = "";
-		let lineBuffer = "";
 		let settled = false;
 		let wasAborted = false;
 		let stoppedAtMaxTurns = false;
@@ -342,6 +380,7 @@ function spawnAndStreamSubagent(
 
 		const onAbort = () => {
 			wasAborted = true;
+			trace("abort");
 			guard?.clearSettleGrace();
 			guard?.terminate();
 		};
@@ -349,6 +388,7 @@ function spawnAndStreamSubagent(
 		const finish = (code: number | null, termSignal: NodeJS.Signals | null, spawnError?: Error) => {
 			if (settled) return;
 			settled = true;
+			trace("finish", `code=${code} signal=${termSignal ?? "none"} settled=${streamState.settled}`);
 			guard?.dispose();
 			signal?.removeEventListener("abort", onAbort);
 			resolveOutcome({
@@ -372,11 +412,14 @@ function spawnAndStreamSubagent(
 			} catch {
 				return;
 			}
+			const tracedType = readTracedEventType(parsed);
+			if (tracedType) trace("event", tracedType);
 			const reduction = reduceSubagentJsonEvent(streamState, parsed);
 			streamState = reduction.state;
 			if (reduction.changed) onProgress(streamState);
 			if (reduction.shouldStopForMaxTurns) {
 				stoppedAtMaxTurns = true;
+				trace("max-turns", `turns=${streamState.turns}`);
 				guard?.clearSettleGrace();
 				guard?.terminate();
 				return;
@@ -385,6 +428,7 @@ function spawnAndStreamSubagent(
 				guard?.armSettleGrace(() => {
 					if (settled || !streamState.settled) return;
 					terminatedAfterSettle = true;
+					trace("settle-grace-expired", "terminating child process group");
 					guard?.terminate();
 				});
 			} else {
@@ -392,12 +436,9 @@ function spawnAndStreamSubagent(
 			}
 		};
 
-		const flushLineBuffer = () => {
-			const tail = lineBuffer.trim();
-			lineBuffer = "";
-			if (tail) handleLine(tail);
-		};
+		const stdoutLines = createNdjsonLineSplitter(handleLine);
 
+		trace("spawn", `cwd=${request.cwd} args=${request.args.join(" ")}`);
 		try {
 			proc = launcher.spawn(request);
 		} catch (error) {
@@ -406,21 +447,18 @@ function spawnAndStreamSubagent(
 		}
 		guard = createChildProcessGuard(proc, timings);
 
-		proc.stdout?.on("data", (chunk: Buffer | string) => {
-			const parts = chunk.toString().split("\n");
-			parts[0] = lineBuffer + (parts[0] ?? "");
-			lineBuffer = parts.pop() ?? "";
-			for (const part of parts) handleLine(part);
-		});
+		proc.stdout?.on("data", stdoutLines.push);
 		proc.stderr?.on("data", (chunk: Buffer | string) => {
 			stderr += chunk.toString();
 		});
 		proc.on("exit", (code, termSignal) => {
+			trace("exit", `code=${code} signal=${termSignal ?? "none"}`);
 			guard?.markExited();
 			if (!settled) {
 				guard?.armPipeCloseGrace(() => {
 					if (settled) return;
-					flushLineBuffer();
+					trace("pipe-close-grace-expired", "destroying stdio pipes");
+					stdoutLines.flush();
 					finish(code, termSignal);
 					proc.stdout?.destroy();
 					proc.stderr?.destroy();
@@ -429,7 +467,8 @@ function spawnAndStreamSubagent(
 		});
 		proc.on("error", (error) => finish(null, null, error));
 		proc.on("close", (code, termSignal) => {
-			flushLineBuffer();
+			trace("close", `code=${code} signal=${termSignal ?? "none"}`);
+			stdoutLines.flush();
 			finish(code, termSignal);
 		});
 

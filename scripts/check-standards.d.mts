@@ -19,4 +19,14 @@ export function checkBugfixTestLock(
 		freezeUnstagedTests?: boolean;
 	},
 ): string[];
+export function checkBugfixPrTestLock(
+	rootDir?: string,
+	options?: {
+		baseRef?: string;
+		headRef?: string;
+		prTitle?: string;
+		allowTestEdits?: boolean;
+		allowHarnessEdits?: boolean;
+	},
+): string[];
 export function checkRepositoryStandards(rootDir?: string): string[];

@@ -134,18 +134,91 @@ export function isBugfixCommitSubject(message) {
 }
 
 /**
+ * Возвращает SHA `fix`-коммитов (без merge-коммитов) в диапазоне `baseRef..headRef`.
+ */
+function listBugfixCommitsInRange(rootDir = ROOT_DIR, baseRef = "HEAD~1", headRef = "HEAD") {
+	const raw = execFileSync(
+		"git",
+		["log", "--no-merges", "--format=%H%x09%s", `${baseRef}..${headRef}`],
+		{
+			cwd: rootDir,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		},
+	);
+	const commits = [];
+	for (const line of raw.split(/\r?\n/)) {
+		if (!line) continue;
+		const tabIdx = line.indexOf("\t");
+		if (tabIdx === -1) continue;
+		const sha = line.slice(0, tabIdx);
+		const subject = line.slice(tabIdx + 1);
+		if (isBugfixCommitSubject(subject)) {
+			commits.push(sha);
+		}
+	}
+	return commits;
+}
+
+/**
  * Проверяет, содержит ли диапазон коммитов `baseRef..headRef` хотя бы один `fix`-коммит.
  */
 export function hasBugfixCommitsInRange(rootDir = ROOT_DIR, baseRef = "HEAD~1", headRef = "HEAD") {
-	const subjects = execFileSync("git", ["log", "--format=%s", `${baseRef}..${headRef}`], {
-		cwd: rootDir,
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
-	});
-	return subjects
-		.split(/\r?\n/)
-		.filter(Boolean)
-		.some((subject) => isBugfixCommitSubject(subject));
+	return listBugfixCommitsInRange(rootDir, baseRef, headRef).length > 0;
+}
+
+/**
+ * Проверяет PR-диапазон `baseRef...headRef` (ADR-0009):
+ * если сам PR озаглавлен как багфикс (`fix:`), блокируются правки тестов и `tests/harness/`
+ * по всему PR-диффу; для feature/refactor PR проверяется отдельно каждый `fix`-коммит в ветке,
+ * чтобы легитимные правки тестов из ранних `feat`-коммитов не давали ложных срабатываний.
+ */
+export function checkBugfixPrTestLock(rootDir = ROOT_DIR, options = {}) {
+	const baseRef = options.baseRef ?? "origin/main";
+	const headRef = options.headRef ?? "HEAD";
+	const prTitle = options.prTitle ?? "";
+	const allowTestEdits = options.allowTestEdits ?? process.env.ALLOW_TEST_EDITS === "1";
+	const allowHarnessEdits = options.allowHarnessEdits ?? process.env.ALLOW_HARNESS_EDITS === "1";
+
+	if (isBugfixCommitSubject(prTitle)) {
+		return checkBugfixTestLock(rootDir, {
+			baseRef,
+			headRef,
+			allowTestEdits,
+			allowHarnessEdits,
+		});
+	}
+
+	const bugfixCommits = listBugfixCommitsInRange(rootDir, baseRef, headRef);
+	if (bugfixCommits.length === 0) return [];
+
+	const errors = [];
+	for (const sha of bugfixCommits) {
+		const diffOutput = execFileSync(
+			"git",
+			[
+				"diff-tree",
+				"--no-commit-id",
+				"-p",
+				"--root",
+				"--histogram",
+				"--unified=0",
+				"--no-color",
+				sha,
+				"--",
+				"tests",
+			],
+			{ cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+		);
+		const violations = parseBugfixTestDiffViolations(diffOutput, {
+			allowTestEdits,
+			allowHarnessEdits,
+		});
+		for (const violation of violations) {
+			errors.push(`[${sha.slice(0, 7)}] ${violation}`);
+		}
+	}
+	return errors;
 }
 
 /**
@@ -300,16 +373,15 @@ if (isMain) {
 	const bugfixPrBase = readArgValue("--bugfix-pr");
 	if (bugfixPrBase) {
 		const prTitle = readArgValue("--pr-title") ?? process.env.PR_TITLE ?? "";
-		if (isBugfixCommitSubject(prTitle) || hasBugfixCommitsInRange(ROOT_DIR, bugfixPrBase, "HEAD")) {
-			errors.push(
-				...checkBugfixTestLock(ROOT_DIR, {
-					baseRef: bugfixPrBase,
-					headRef: "HEAD",
-					allowTestEdits,
-					allowHarnessEdits,
-				}),
-			);
-		}
+		errors.push(
+			...checkBugfixPrTestLock(ROOT_DIR, {
+				baseRef: bugfixPrBase,
+				headRef: "HEAD",
+				prTitle,
+				allowTestEdits,
+				allowHarnessEdits,
+			}),
+		);
 	}
 	if (errors.length > 0) {
 		for (const err of errors) console.error(`[check-standards] ${err}`);
