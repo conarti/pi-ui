@@ -29,6 +29,7 @@ export interface SubagentProfile {
 	readonly thinking?: SubagentThinkingLevel;
 	readonly maxTurns?: number;
 	readonly permissionMode?: "plan";
+	readonly background?: boolean;
 	readonly omitContextFiles?: boolean;
 	readonly disableMcp?: boolean;
 	readonly systemPrompt?: string;
@@ -337,18 +338,12 @@ function parseFrontmatterDocument(
 	}
 }
 
+type MutableSubagentProfile = {
+	-readonly [K in keyof SubagentProfile]: SubagentProfile[K];
+};
+
 function assignOptionalFields(
-	target: {
-		tools?: readonly string[];
-		excludeTools?: readonly string[];
-		model?: string;
-		thinking?: SubagentThinkingLevel;
-		maxTurns?: number;
-		permissionMode?: "plan";
-		omitContextFiles?: boolean;
-		disableMcp?: boolean;
-		systemPrompt?: string;
-	},
+	target: MutableSubagentProfile,
 	frontmatter: Record<string, unknown>,
 	body: string,
 ): void {
@@ -371,6 +366,7 @@ function assignOptionalFields(
 	if (thinking) target.thinking = thinking;
 	if (maxTurns !== undefined) target.maxTurns = maxTurns;
 	if (permissionMode) target.permissionMode = permissionMode;
+	if (frontmatter.background === true) target.background = true;
 	if (omitContextFiles) target.omitContextFiles = omitContextFiles;
 	if (disableMcp) target.disableMcp = disableMcp;
 	if (systemPrompt) target.systemPrompt = systemPrompt;
@@ -402,21 +398,7 @@ export function parseSubagentProfileMarkdown(
 			"when-to-use",
 		]) ?? "";
 
-	const profile: {
-		name: string;
-		description: string;
-		tools?: readonly string[];
-		excludeTools?: readonly string[];
-		model?: string;
-		thinking?: SubagentThinkingLevel;
-		maxTurns?: number;
-		permissionMode?: "plan";
-		omitContextFiles?: boolean;
-		disableMcp?: boolean;
-		systemPrompt?: string;
-		source: DiscoveredProfileSource;
-		filePath: string;
-	} = {
+	const profile: MutableSubagentProfile = {
 		name,
 		description,
 		source: doc.source,
@@ -519,10 +501,11 @@ function formatProfileCatalogLine(profile: SubagentProfile): string {
 	}
 
 	const planBadge = profile.permissionMode === "plan" ? " [plan]" : "";
+	const backgroundBadge = profile.background === true ? " [background]" : "";
 	const description = profile.description.replace(/\s+/gu, " ").trim();
 	const suffix = description ? ` — ${description}` : "";
 
-	return `- \`${profile.name}\`${planBadge} (${meta.join("; ")})${suffix}`;
+	return `- \`${profile.name}\`${planBadge}${backgroundBadge} (${meta.join("; ")})${suffix}`;
 }
 
 /**
@@ -551,10 +534,10 @@ export function formatAvailableSubagentsSectionBody(
 		'Override `model` and `thinking` per call when needed (e.g., `model: "hydrogen"`, `model: "neon:high"`, or `thinking: "low"`).',
 	);
 	lines.push(
-		'Pass `run_in_background: true` (single `task` or `tasks[]` batch, max 4 concurrent background runs) to detach long-running work and return `{ runId, status: "running", outputPath }` immediately.',
+		'Prefer `run_in_background: true` (single `task` or `tasks[]` batch, max 4 concurrent background runs) for deep-reasoning runs (`carbon`/`opus`, `high`..`xhigh` thinking) and multi-agent review batches—it returns `{ runId, status: "running", outputPath }` immediately without holding tool RPC calls open. Profiles marked `[background]` (and `tasks[]` batches containing one) launch detached by default unless `run_in_background: false` is explicitly passed.',
 	);
 	lines.push(
-		'Never poll `action: "status"` or sleep in a loop waiting for a background Subagent—completion automatically wakes the session with the condensed report and `outputPath` (use `action: "status" | "cancel" | "list"` with `runId` only for on-demand inspection or cancellation).',
+		'Even when no parallel foreground work remains, launch with `run_in_background: true` and end the current Turn to await the automatic `followUp` wakeup cleanly. Never poll `action: "status"` or sleep in a loop—completion wakes the session with the condensed report and `outputPath` (use `action: "status" | "cancel" | "list"` with `runId` only for on-demand inspection or cancellation).',
 	);
 
 	return lines.join("\n");

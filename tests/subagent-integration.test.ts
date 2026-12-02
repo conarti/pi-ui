@@ -1255,5 +1255,72 @@ describe("Subagent integration — discovery, trust gating, live catalog, and mo
 		expect(turn2Prompt).toContain("Updated auditor description");
 		expect(turn2Prompt).not.toContain("Initial auditor description");
 	});
+
+	it("surfaces [background] and [plan] [background] catalog badges alongside detached-wait tool guidance in systemPrompt and tool schema", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-bg-guidance-"));
+		tempDirs.push(fixtureDir);
+		const piAgentsDir = join(fixtureDir, ".pi", "agents");
+		mkdirSync(piAgentsDir, { recursive: true });
+		writeFileSync(
+			join(piAgentsDir, "deep-reviewer.md"),
+			[
+				"---",
+				"name: deep-reviewer",
+				"description: Deep diff reviewer",
+				"model: carbon",
+				"thinking: xhigh",
+				"background: true",
+				"---",
+				"Review diffs thoroughly.",
+			].join("\n"),
+			"utf8",
+		);
+		writeFileSync(
+			join(piAgentsDir, "plan-auditor.md"),
+			[
+				"---",
+				"name: plan-auditor",
+				"description: Plan and audit architecture",
+				"permissionMode: plan",
+				"background: true",
+				"---",
+				"Audit architecture in plan mode.",
+			].join("\n"),
+			"utf8",
+		);
+
+		setSubagentDiscoveryRoots({ userClaudeAgentsDir: null, userPiAgentsDir: null });
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			projectTrusted: true,
+			responses: [fauxAssistantMessage([fauxText("Inspected catalog and guidance.")])],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("Check available subagents");
+		const call = harness.calls[0];
+		const systemPrompt = call?.systemPrompt ?? "";
+		expect(systemPrompt).toContain("- `deep-reviewer` [background]");
+		expect(systemPrompt).toContain("- `plan-auditor` [plan] [background]");
+		expect(systemPrompt).toContain("followUp");
+		expect(systemPrompt).toContain("run_in_background: false");
+
+		const subagentTool = call?.tools?.find((tool) => tool.name === "subagent");
+		expect(subagentTool).toBeDefined();
+		expect(subagentTool?.description).toContain("[background]");
+		expect(subagentTool?.description).toContain("run_in_background: false");
+		expect(subagentTool?.description).toContain("followUp");
+
+		const paramsProps = (
+			subagentTool?.parameters as
+				| { properties?: { run_in_background?: { description?: string } } }
+				| undefined
+		)?.properties;
+		const runInBgDesc = paramsProps?.run_in_background?.description ?? "";
+		expect(runInBgDesc).toContain("[background]");
+		expect(runInBgDesc).toContain("followUp");
+		expect(runInBgDesc).toContain("false");
+	});
 });
 

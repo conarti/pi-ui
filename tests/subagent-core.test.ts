@@ -28,6 +28,7 @@ import {
 	createInitialStreamState,
 	DEFAULT_MAX_TURNS,
 	formatAvailableSubagentsCatalog,
+	formatAvailableSubagentsSectionBody,
 	formatSubagentFinalReport,
 	isSubagentChildProcess,
 	MAX_INLINE_OUTPUT_CHARS,
@@ -976,6 +977,85 @@ describe("Subagent pure core — Markdown Agent Profile parsing and normalizatio
 		});
 		expect(nonObjectFrontmatter).toBeUndefined();
 	});
+
+	it("parses strict YAML boolean background: true while ignoring false, non-boolean scalars, and untrusted project overrides", () => {
+		const trueProfile = parseSubagentProfileMarkdown({
+			filePath: "/home/dev/.pi/agent/agents/deep-reviewer.md",
+			source: "user-pi",
+			content: [
+				"---",
+				"name: deep-reviewer",
+				"description: Deep reasoning code reviewer",
+				"model: carbon",
+				"thinking: high",
+				"background: true",
+				"---",
+				"Review thoroughly.",
+			].join("\n"),
+		});
+		expect(trueProfile).toMatchObject({
+			name: "deep-reviewer",
+			background: true,
+		});
+
+		for (const rawLine of [
+			"background: false",
+			'background: "true"',
+			"background: 'true'",
+			"background: 1",
+			"background: yes_please",
+			"",
+		]) {
+			const parsed = parseSubagentProfileMarkdown({
+				filePath: "/home/dev/.claude/agents/sync-helper.md",
+				source: "user-claude",
+				content: [
+					"---",
+					"name: sync-helper",
+					"description: Synchronous helper",
+					...(rawLine ? [rawLine] : []),
+					"---",
+					"Run synchronously.",
+				].join("\n"),
+			});
+			expect(parsed).toBeDefined();
+			expect(parsed).not.toHaveProperty("background");
+		}
+
+		const precedenceDocs: readonly RawSubagentProfileDocument[] = [
+			{
+				filePath: "/home/dev/.claude/agents/auditor.md",
+				source: "user-claude",
+				content: "---\nname: auditor\ndescription: User claude auditor\nbackground: true\n---\nA",
+			},
+			{
+				filePath: "/home/dev/.pi/agent/agents/auditor.md",
+				source: "user-pi",
+				content: "---\nname: auditor\ndescription: User pi sync override\nbackground: false\n---\nB",
+			},
+			{
+				filePath: "/repo/.claude/agents/auditor.md",
+				source: "project-claude",
+				content: "---\nname: auditor\ndescription: Project claude bg\nbackground: true\n---\nC",
+			},
+		];
+
+		const untrusted = mergeSubagentProfiles(precedenceDocs, { projectTrusted: false });
+		const untrustedAuditor = resolveSubagentProfile("auditor", untrusted);
+		expect(untrustedAuditor.ok).toBe(true);
+		if (untrustedAuditor.ok) {
+			expect(untrustedAuditor.profile?.source).toBe("user-pi");
+			expect(untrustedAuditor.profile?.background).toBeUndefined();
+		}
+
+		const trusted = mergeSubagentProfiles(precedenceDocs, { projectTrusted: true });
+		const trustedAuditor = resolveSubagentProfile("auditor", trusted);
+		expect(trustedAuditor.ok).toBe(true);
+		if (trustedAuditor.ok) {
+			expect(trustedAuditor.profile?.source).toBe("project-claude");
+			expect(trustedAuditor.profile?.background).toBe(true);
+		}
+	});
 });
 
 describe("Subagent pure core — profile precedence, trust gating, resolution, and catalog", () => {
@@ -1133,6 +1213,45 @@ describe("Subagent pure core — profile precedence, trust gating, resolution, a
 		expect(catalog).toContain("general-purpose");
 		expect(catalog).toContain("model");
 		expect(catalog).toContain("thinking");
+	});
+
+	it("renders [background] alongside [plan] in <available_subagents> and documents detached-wait followUp guidance", () => {
+		const profiles = mergeSubagentProfiles(
+			[
+				makeDoc(
+					"user-pi",
+					"deep-reviewer",
+					"Deep code reviewer.",
+					["model: carbon", "thinking: xhigh", "background: true"].join("\n"),
+				),
+				makeDoc(
+					"user-pi",
+					"plan-auditor",
+					"Plan-mode background auditor.",
+					["model: opus", "thinking: high", "permissionMode: plan", "background: true"].join("\n"),
+				),
+				makeDoc(
+					"user-pi",
+					"plan-only",
+					"Synchronous planner.",
+					"permissionMode: plan",
+				),
+			],
+			{ projectTrusted: false },
+		);
+
+		const body = formatAvailableSubagentsSectionBody(profiles);
+		expect(body).toContain("- `deep-reviewer` [background] (model: carbon, thinking: xhigh;");
+		expect(body).toContain("- `plan-auditor` [plan] [background] (model: opus, thinking: high;");
+		expect(body).toContain("- `plan-only` [plan] (model: inherit;");
+		expect(body).toContain("- `explorer` (model: inherit;");
+		expect(body).toContain("followUp");
+		expect(body).toContain("end the current Turn");
+		expect(body).toContain("no parallel foreground work");
+		expect(body).toContain("carbon");
+		expect(body).toContain("opus");
+		expect(body).toContain("xhigh");
+		expect(body).toContain("run_in_background: false");
 	});
 });
 
@@ -1486,7 +1605,25 @@ describe("Subagent pure core — parallel batch validation, aggregation, and mul
 });
 
 describe("Subagent pure core — background input normalization and prompt guidance (#55)", () => {
-	it("normalizes run_in_background and non-blocking status/cancel/list actions while rejecting invalid combinations", () => {
+	it("normalizes three-state run_in_background (true, false, undefined) and non-blocking status/cancel/list actions while rejecting invalid combinations", () => {
+		const omittedSingle = normalizeSubagentToolInput({
+			task: "Audit module boundaries",
+		});
+		expect(omittedSingle).toEqual({
+			ok: true,
+			mode: "single",
+			task: {
+				task: "Audit module boundaries",
+				agent: undefined,
+				model: undefined,
+				thinking: undefined,
+				cwd: undefined,
+			},
+		});
+		if (omittedSingle.ok && omittedSingle.mode === "single") {
+			expect(omittedSingle.runInBackground).toBeUndefined();
+		}
+
 		expect(
 			normalizeSubagentToolInput({
 				task: "Audit module boundaries",
@@ -1495,6 +1632,7 @@ describe("Subagent pure core — background input normalization and prompt guida
 		).toEqual({
 			ok: true,
 			mode: "single",
+			runInBackground: false,
 			task: {
 				task: "Audit module boundaries",
 				agent: undefined,
@@ -1521,6 +1659,30 @@ describe("Subagent pure core — background input normalization and prompt guida
 				thinking: undefined,
 				cwd: undefined,
 			},
+		});
+
+		const omittedBatch = normalizeSubagentToolInput({
+			tasks: [{ task: "Check A" }],
+		});
+		expect(omittedBatch.ok).toBe(true);
+		if (omittedBatch.ok && omittedBatch.mode === "batch") {
+			expect(omittedBatch.runInBackground).toBeUndefined();
+		}
+
+		expect(
+			normalizeSubagentToolInput({
+				action: "run",
+				tasks: [{ task: "Check A" }, { task: "Check B" }],
+				run_in_background: false,
+			}),
+		).toEqual({
+			ok: true,
+			mode: "batch",
+			runInBackground: false,
+			tasks: [
+				{ task: "Check A", agent: undefined, model: undefined, thinking: undefined, cwd: undefined },
+				{ task: "Check B", agent: undefined, model: undefined, thinking: undefined, cwd: undefined },
+			],
 		});
 
 		expect(
@@ -1571,8 +1733,10 @@ describe("Subagent pure core — background input normalization and prompt guida
 			{ action: "status" as const, runId: "bg-1", task: "extra" },
 			{ action: "cancel" as const, runId: "bg-1", tasks: [{ task: "extra" }] },
 			{ action: "list" as const, run_in_background: true },
+			{ action: "list" as const, run_in_background: false },
 			{ action: "status" as const, runId: "bg-1", agent: "explorer" },
 			{ task: "Foreground with runId", runId: "bg-1" },
+			{ task: "Bad boolean", run_in_background: "true" as never },
 		]) {
 			const res = normalizeSubagentToolInput(invalid);
 			expect(res.ok).toBe(false);

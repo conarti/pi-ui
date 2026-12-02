@@ -507,4 +507,206 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 			}
 		}
 	});
+
+	it("promotes mixed tasks[] batches containing a background: true profile to a single detached runId by default, and overrides to synchronous when run_in_background: false is explicit", async () => {
+		const rootDir = mkdtempSync(join(tmpdir(), "pi-batch-bg-profile-"));
+		tempDirs.push(rootDir);
+		const agentsDir = join(rootDir, ".pi", "agents");
+		mkdirSync(agentsDir, { recursive: true });
+		writeFileSync(
+			join(agentsDir, "deep-reviewer.md"),
+			[
+				"---",
+				"name: deep-reviewer",
+				"description: Deep diff reviewer defaulting to background execution.",
+				"model: carbon",
+				"thinking: high",
+				"background: true",
+				"---",
+				"Review diffs thoroughly.",
+			].join("\n"),
+			"utf8",
+		);
+
+		const scriptPath = createBatchChildScript(rootDir);
+		const gate1 = join(rootDir, "gate-bg-batch.flag");
+		const startedGated = join(rootDir, "started-gated.json");
+		const gateSync = join(rootDir, "gate-sync-batch.flag");
+		let spawnCount = 0;
+		let reviewerSpawnCount = 0;
+
+		setSubagentProcessLauncher({
+			spawn(request: SubagentSpawnRequest) {
+				spawnCount += 1;
+				const slot = spawnCount;
+				const isReviewer = request.args.includes("faux/grok-carbon-1");
+				if (isReviewer) {
+					reviewerSpawnCount += 1;
+					if (reviewerSpawnCount === 1) {
+						return spawn(process.execPath, [scriptPath, ...request.args], {
+							cwd: request.cwd,
+							env: {
+								...request.env,
+								BATCH_CHILD_MODE: "gated",
+								BATCH_CHILD_SLOT: String(slot),
+								BATCH_GATE_FILE: gate1,
+								BATCH_STARTED_FILE: startedGated,
+							},
+							stdio: ["ignore", "pipe", "pipe"],
+						});
+					}
+					writeFileSync(gateSync, "go", "utf8");
+					return spawn(process.execPath, [scriptPath, ...request.args], {
+						cwd: request.cwd,
+						env: {
+							...request.env,
+							BATCH_CHILD_MODE: "gated",
+							BATCH_CHILD_SLOT: String(slot),
+							BATCH_GATE_FILE: gateSync,
+						},
+						stdio: ["ignore", "pipe", "pipe"],
+					});
+				}
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						BATCH_CHILD_MODE: "quick",
+						BATCH_CHILD_SLOT: String(slot),
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: rootDir,
+			projectTrusted: true,
+			models: TEST_MODELS,
+			responses: [
+				/* Invalid task inside promoted mixed batch fails fast before spawning */
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						tasks: [
+							{ task: "Fast explore", agent: "explorer" },
+							{ task: "Review missing dir", agent: "deep-reviewer", cwd: "missing-subdir" },
+						],
+					}),
+				]),
+				/* Mixed batch with omitted run_in_background -> promoted to detached background */
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						tasks: [
+							{ task: "Explore codebase", agent: "explorer", model: "hydrogen" },
+							{ task: "Audit spec compliance", agent: "deep-reviewer" },
+						],
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Detached mixed batch launched; awaiting wakeup.")]),
+				/* Automatic followUp wakeup Turn when mixed batch finishes */
+				fauxAssistantMessage([fauxText("Synthesized mixed background batch results.")]),
+				/* Explicit run_in_background: false -> runs entire mixed batch synchronously */
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						run_in_background: false,
+						tasks: [
+							{ task: "Explore sync", agent: "explorer", model: "hydrogen" },
+							{ task: "Audit sync", agent: "deep-reviewer" },
+						],
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Completed synchronous mixed batch.")]),
+			],
+		});
+		disposables.push(harness);
+
+		const turn1Promise = harness.prompt("run mixed review batch");
+		await waitForCondition(() => existsSync(startedGated), 4_000);
+		try {
+			await waitForCondition(() => !harness.session.isStreaming, 800);
+		} finally {
+			if (harness.session.isStreaming) {
+				writeFileSync(gate1, "abort-red", "utf8");
+			}
+		}
+		await turn1Promise;
+
+		const initialToolResults = harness.session.messages.filter((m) => m.role === "toolResult");
+		expect(initialToolResults).toHaveLength(2);
+		/* Invalid promoted batch failed synchronously without spawning explorer */
+		expect(initialToolResults[0]?.isError).toBe(true);
+		expect(spawnCount).toBe(2);
+
+		const bgBatchDetails = initialToolResults[1]?.details as
+			| {
+					mode?: string;
+					status?: string;
+					background?: boolean;
+					runId?: string;
+					outputPath?: string;
+			  }
+			| undefined;
+		expect(bgBatchDetails?.mode).toBe("batch");
+		expect(bgBatchDetails?.status).toBe("running");
+		expect(bgBatchDetails?.background).toBe(true);
+		expect(typeof bgBatchDetails?.runId).toBe("string");
+		expect(typeof bgBatchDetails?.outputPath).toBe("string");
+
+		await waitForCondition(() => {
+			harness.flushFrame(true);
+			const txt = harness.screen().text();
+			return (
+				txt.includes("Parallel (2 tasks)") &&
+				txt.includes("[Background]") &&
+				txt.includes("[Stop]")
+			);
+		}, 4_000);
+
+		/* Release gate -> single automatic followUp wakeup summarizes both tasks */
+		const callsBeforeWakeup = harness.calls.length;
+		writeFileSync(gate1, "go", "utf8");
+		await waitForCondition(
+			() =>
+				harness.calls.length === callsBeforeWakeup + 1 &&
+				!harness.session.isStreaming &&
+				harness.session.messages.some(
+					(m) =>
+						m.role === "assistant" &&
+						contentText(m.content).includes("Synthesized mixed background batch results."),
+				),
+			5_000,
+		);
+
+		const wakeupContext = (harness.calls.at(-1)?.messages ?? [])
+			.map((m) => (typeof m.content === "string" ? m.content : contentText(m.content)))
+			.join("\n");
+		expect(wakeupContext).toContain("Quick output 1");
+		expect(wakeupContext).toContain("Batch result from slot 2");
+
+		/* Explicit run_in_background: false runs the entire mixed batch synchronously */
+		const callsBeforeSync = harness.calls.length;
+		await harness.prompt("run mixed batch synchronously");
+		expect(harness.calls.length).toBe(callsBeforeSync + 2);
+
+		const finalToolResult = harness.session.messages
+			.filter((m) => m.role === "toolResult")
+			.at(-1);
+		const syncBatchDetails = finalToolResult?.details as
+			| {
+					mode?: string;
+					status?: string;
+					background?: boolean;
+					runId?: string;
+					outputPath?: string;
+			  }
+			| undefined;
+		expect(syncBatchDetails?.mode).toBe("batch");
+		expect(syncBatchDetails?.status).toBe("completed");
+		expect(syncBatchDetails?.background).toBeUndefined();
+		expect(syncBatchDetails?.runId).toBeUndefined();
+		expect(syncBatchDetails?.outputPath).toBeUndefined();
+		const syncReport = contentText(finalToolResult!.content);
+		expect(syncReport).toContain("Quick output 3");
+		expect(syncReport).toContain("Batch result from slot 4");
+	});
 });

@@ -109,6 +109,6 @@ An isolated child agent run delegated by the main session with a clean context w
 _Avoid_: Worker thread, side chat, swarm member, background daemon
 
 **Agent Profile**:
-A named role definition specifying a `Subagent`'s purpose, behavioral instructions, default model and thinking preferences, and allowed tools.
+A named role definition specifying a `Subagent`'s purpose, behavioral instructions, default launch posture (synchronous foreground or detached background), default model and thinking preferences, and allowed tools.
 _Avoid_: Persona, custom mode, prompt template, agent plugin
 
