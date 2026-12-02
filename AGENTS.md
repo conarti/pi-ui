@@ -8,6 +8,7 @@
 - **Overlays**: mount `nonCapturing: true` hover popups lazily while hovered and remove them via `handle.hide()` on leave (computing `popupSurfaceBg` from elevated theme surfaces rather than recessed code/pending tokens). Check `hasBlockingModalOverlay(tui)` (`src/shared/modal-card.ts`, which inspects both `tui.getTopmostVisibleOverlay()` and registered blocking dialogs) when guarding modal dialogs or questionnaires.
 - **Host TUI runtime contracts**: when modifying viewport compositing, column margins/widgets, wheel routing (`overscroll = "contain"`), mouse selection, inline/thumbnail images, `CustomEditor` frames, prompt/skill text surfaces, `Slot Arbitration`, or keyboard/pointer modifiers, read `docs/host-tui-contracts.md`.
 - **Design posture**: English-first (`en`) UI via `src/shared/i18n.ts`; blue-toned palettes without purple or turquoise accents; zero background token spend without explicit user opt-in; keyboard + mouse friendly without Vim mode.
+- **Worktrees via Worktrunk (`wt`)**: always manage git worktrees through Worktrunk (`wt switch -c <branch> --no-cd`, `wt switch <branch>`, `wt list`, `wt merge`, `wt remove`) instead of raw `git worktree` commands or checking out feature branches in the primary worktree. Project hooks in `.config/wt.toml` (with `.worktreeinclude`) handle copy-on-write `node_modules/` cloning, lockfile sync, and pre-merge checks; do not bypass hooks with `--no-verify` unless explicitly requested.
 
 ## Agent skills
 

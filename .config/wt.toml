@@ -1,0 +1,18 @@
+# Worktrunk project configuration for @conarti/pi-ui
+# https://worktrunk.dev/config/#project-configuration
+
+[post-create]
+copy = "wt step copy-ignored"
+deps = """
+if [ ! -d node_modules ] || ! cmp -s package-lock.json "{{ primary_worktree_path }}/package-lock.json" 2>/dev/null; then
+  npm ci --no-audit --no-fund
+fi
+"""
+
+[pre-merge]
+lint = "npm run lint"
+bugfix-lock = "node scripts/check-standards.mjs --bugfix-pr {{ target }}"
+typecheck = "npm run typecheck"
+deadcode = "npm run deadcode"
+duplication = "npm run duplication"
+test = "COLORTERM=truecolor TERM=xterm-256color npm test"
