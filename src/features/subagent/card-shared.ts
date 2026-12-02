@@ -7,20 +7,21 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	formatCompactDuration,
-	formatCompactTokens,
 	getActiveGlobalTheme,
 	isLightTheme,
 	themeFgRgb,
 	type RgbTuple,
 } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
-import type {
-	SubagentDetails,
-	SubagentRunDetails,
-	SubagentRunStatus,
-	SubagentToolStep,
-	SubagentUsage,
+import {
+	formatUsageSegments,
+	type SubagentDetails,
+	type SubagentRunDetails,
+	type SubagentRunStatus,
+	type SubagentToolStep,
 } from "./core.ts";
+
+export { formatUsageSegments };
 
 export interface SubagentCardState {
 	details?: SubagentDetails;
@@ -142,20 +143,6 @@ export function formatCountLabel(
 	pluralKey: "subagent.counter.turns" | "subagent.counter.tools",
 ): string {
 	return count === 1 ? t(singularKey, { count }) : t(pluralKey, { count });
-}
-
-export function formatUsageSegments(usage: SubagentUsage): string[] {
-	const parts: string[] = [];
-	if (usage.input > 0 || usage.output > 0) {
-		parts.push(`↑${formatCompactTokens(usage.input)} ↓${formatCompactTokens(usage.output)}`);
-	}
-	if (usage.cacheRead > 0) {
-		parts.push(`R${formatCompactTokens(usage.cacheRead)}`);
-	}
-	if (usage.cost.total > 0) {
-		parts.push(`$${usage.cost.total.toFixed(4)}`);
-	}
-	return parts;
 }
 
 export function appendRunTelemetrySegments(

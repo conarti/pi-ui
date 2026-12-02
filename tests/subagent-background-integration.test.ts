@@ -333,6 +333,15 @@ describe("Subagent background execution integration — run_in_background, live 
 		harness.flushFrame(true);
 		expect(harness.screen().text()).toContain("Ctrl+O or click to collapse");
 
+		/* Scrolling to top and clicking the settled launch card also toggles expand/collapse */
+		getActiveHostRuntime()?.scroll?.scrollTo(0, { disableFollow: true });
+		harness.flushFrame(true);
+		const launchCardHit = harness.screen().findText("Inspect background target architecture");
+		expect(launchCardHit).toBeDefined();
+		await harness.mouseClick(launchCardHit!.col + 2, launchCardHit!.row, "left");
+		harness.flushFrame(true);
+		expect(harness.screen().text()).toContain("Steps (2)");
+
 		/* ADR-0008: settled custom components and chatContainer preserve referential string[] identity */
 		const chat = getActiveHostRuntime()?.chatContainer;
 		expect(chat).toBeDefined();
@@ -563,9 +572,11 @@ describe("Subagent background execution integration — run_in_background, live 
 		await harness.prompt("launch run 1");
 		await waitForCondition(() => existsSync(startedFile1), 4_000);
 
-		/* Start foreground turn and interrupt it with Ctrl+C (\x03): background child 1 stays alive */
+		/* Start foreground turn, press Esc (\x1b) and then Ctrl+C (\x03): background child 1 stays alive */
 		const abortedTurn = harness.submitInput("start foreground hang");
 		await waitForCondition(() => hangFgStarted, 4_000);
+		await harness.pressKey("\x1b");
+		expect(childProcs[0]?.exitCode).toBeNull();
 		await harness.pressKey("\x03");
 		await abortedTurn;
 		await harness.waitForIdle();
@@ -796,5 +807,30 @@ describe("Subagent background execution integration — run_in_background, live 
 
 		await new Promise((r) => setTimeout(r, 80));
 		expect(harness.session.messages).toHaveLength(0);
+
+		/* Launch an active background run in the new session, then verify session_shutdown (dispose) terminates its process group */
+		harness.appendResponses([
+			fauxAssistantMessage([
+				fauxToolCall("subagent", { task: "Shutdown cleanup slot", run_in_background: true }),
+			]),
+			fauxAssistantMessage([fauxText("Launched shutdown test slot.")]),
+		]);
+		await harness.prompt("launch before shutdown");
+		await waitForCondition(
+			() => startedFiles.length === 6 && existsSync(startedFiles[5]!),
+			4_000,
+		);
+		expect(spawnedProcs[5]?.exitCode).toBeNull();
+
+		const harnessIdx = disposables.indexOf(harness);
+		if (harnessIdx !== -1) {
+			disposables.splice(harnessIdx, 1);
+		}
+		await harness.dispose();
+		await waitForCondition(
+			() => spawnedProcs[5]?.exitCode !== null || spawnedProcs[5]?.signalCode !== null,
+			4_000,
+		);
+		expect(existsSync(sigFiles[5]!)).toBe(true);
 	});
 });

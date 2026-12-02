@@ -11,6 +11,7 @@ import {
 import {
 	cancelBackgroundRunByModel,
 	createInitialBatchBackgroundDetails,
+	failBackgroundRunUnexpectedly,
 	formatBackgroundLaunchText,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
@@ -252,6 +253,9 @@ function spawnRegisteredBackgroundRun(
 		.then(async (res) => {
 			await Promise.resolve();
 			settleBackgroundRunNaturally(launched.runId, res.details, res.text);
+		})
+		.catch((error) => {
+			failBackgroundRunUnexpectedly(launched.runId, error);
 		})
 		.finally(() => {
 			resolveCompletion();

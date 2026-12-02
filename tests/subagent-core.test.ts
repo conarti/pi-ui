@@ -8,6 +8,8 @@ import {
 } from "../src/features/subagent/card.ts";
 import {
 	cancelBackgroundRunByModel,
+	failBackgroundRunUnexpectedly,
+	getActiveBackgroundRunIds,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
 	getLiveBackgroundCardDetails,
@@ -1744,6 +1746,14 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(wakeups[1]?.message.content).not.toContain("-END");
 		expect(files.get(r1.res.outputPath)).toContain("-END");
 
+		/* Unexpected execution rejection marks run failed, flushes outputPath, and frees concurrency slot */
+		if (r5.res.ok) {
+			failBackgroundRunUnexpectedly(r5.res.runId, new Error("spawn pipe boom"));
+			expect(getActiveBackgroundRunIds()).not.toContain(r5.res.runId);
+			expect(files.get(r5.res.outputPath)).toContain("spawn pipe boom");
+		}
+		const expectedWakeupsBeforeReset = wakeups.length;
+
 		/* Session switch/shutdown aborts remaining active runs and suppresses late completion wakeups */
 		resetBackgroundRunsForSessionBoundary();
 		expect(r4.controller.signal.aborted).toBe(true);
@@ -1752,7 +1762,7 @@ describe("Subagent pure core — background input normalization and prompt guida
 			{ ...makeSingleDetails("Task 4"), status: "completed", finalOutput: "Late!" },
 			"Late!",
 		);
-		expect(wakeups).toHaveLength(2);
+		expect(wakeups).toHaveLength(expectedWakeupsBeforeReset);
 	});
 
 	it("renders live background launch cards with [Stop], omits [Stop] on status snapshots, renders completion cards, and preserves ADR-0008 line caching", async () => {

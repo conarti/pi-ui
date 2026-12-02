@@ -77,6 +77,12 @@ function resolveEffectiveDetails(persisted: SubagentDetails | undefined): Subage
 	return getLiveBackgroundCardDetails(persisted.runId) ?? persisted;
 }
 
+function clearCardSubscription(state: SubagentCardState): void {
+	state.unsubscribe?.();
+	state.unsubscribe = undefined;
+	state.subscribedRunId = undefined;
+}
+
 function syncCardSubscription(
 	state: SubagentCardState,
 	persisted: SubagentDetails | undefined,
@@ -84,22 +90,18 @@ function syncCardSubscription(
 ): void {
 	state.onInvalidate = invalidate;
 	if (!persisted || !isBackgroundLaunchDetails(persisted) || !persisted.runId) {
-		state.unsubscribe?.();
-		state.unsubscribe = undefined;
-		state.subscribedRunId = undefined;
+		clearCardSubscription(state);
 		return;
 	}
 	const live = getLiveBackgroundCardDetails(persisted.runId);
 	if (!live || live.status !== "running") {
-		state.unsubscribe?.();
-		state.unsubscribe = undefined;
-		state.subscribedRunId = undefined;
+		clearCardSubscription(state);
 		return;
 	}
 	if (state.subscribedRunId === persisted.runId && state.unsubscribe) {
 		return;
 	}
-	state.unsubscribe?.();
+	clearCardSubscription(state);
 	state.subscribedRunId = persisted.runId;
 	state.unsubscribe = subscribeBackgroundRun(persisted.runId, () => {
 		state.onInvalidate?.();
@@ -349,10 +351,43 @@ interface CacheKeySnapshot {
 	readonly stoppable: boolean;
 }
 
+function handleCardMouseEvent(
+	event: TuiMouseEvent,
+	stopHit: SubagentStopHit | undefined,
+	onCardClick: (() => void) | undefined,
+	clearCache: () => void,
+): TuiMouseEventResult | undefined {
+	if (stopHit) {
+		const inside =
+			event.y === stopHit.y && event.x >= stopHit.xStart && event.x < stopHit.xEnd;
+		if (!inside) return undefined;
+		if (event.type === "press" && event.button === "left") {
+			return { handled: true, render: false };
+		}
+		if (event.type === "click" && event.button === "left") {
+			stopBackgroundRunByUser(stopHit.runId);
+			clearCache();
+			return { handled: true, render: true };
+		}
+		return undefined;
+	}
+	if (!onCardClick) return undefined;
+	if (event.type === "press" && event.button === "left") {
+		return { handled: true, render: false };
+	}
+	if (event.type === "click" && event.button === "left") {
+		onCardClick();
+		clearCache();
+		return { handled: true, render: true };
+	}
+	return undefined;
+}
+
 function createCachedCardComponent(
 	fallbackTheme: Theme,
 	getKey: () => CacheKeySnapshot,
 	renderBody: (width: number, pal: CardPalette, key: CacheKeySnapshot) => SubagentRenderedBody,
+	onCardClick?: () => void,
 ): Component {
 	let cache: RenderCache | undefined;
 	return {
@@ -385,20 +420,9 @@ function createCachedCardComponent(
 			return rendered.lines as string[];
 		},
 		handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-			const stopHit = cache?.stopHit;
-			if (!stopHit) return undefined;
-			const inside =
-				event.y === stopHit.y && event.x >= stopHit.xStart && event.x < stopHit.xEnd;
-			if (!inside) return undefined;
-			if (event.type === "press" && event.button === "left") {
-				return { handled: true, render: false };
-			}
-			if (event.type === "click" && event.button === "left") {
-				stopBackgroundRunByUser(stopHit.runId);
+			return handleCardMouseEvent(event, cache?.stopHit, onCardClick, () => {
 				cache = undefined;
-				return { handled: true, render: true };
-			}
-			return undefined;
+			});
 		},
 	};
 }
@@ -463,9 +487,7 @@ export function createSubagentResultComponent(
 					isBackgroundRunStoppable(details.runId),
 			);
 			if (!stoppable && state.unsubscribe) {
-				state.unsubscribe();
-				state.unsubscribe = undefined;
-				state.subscribedRunId = undefined;
+				clearCardSubscription(state);
 			}
 			return {
 				details,
@@ -526,78 +548,55 @@ export function createSubagentNotificationComponent(
 	const details = parsePersistedDetails(message.details);
 	const fallbackText = extractMessageText(message.content);
 	let expanded = options.expanded;
-	let cache:
-		| {
-				readonly width: number;
-				readonly themeKey: string;
-				readonly expanded: boolean;
-				readonly lines: readonly string[];
-		  }
-		| undefined;
 
-	return {
-		invalidate() {
-			cache = undefined;
-		},
-		render(width: number): string[] {
-			const pal = resolveCardPalette(fallbackTheme);
-			if (
-				cache &&
-				cache.width === width &&
-				cache.themeKey === pal.key &&
-				cache.expanded === expanded
-			) {
-				return cache.lines as string[];
-			}
+	return createCachedCardComponent(
+		fallbackTheme,
+		() => ({
+			details,
+			expanded,
+			isPartial: false,
+			isError: details?.status === "failed",
+			stoppable: false,
+		}),
+		(width, pal, key) => {
 			const safeWidth = Math.max(1, width);
 			const rail = `${themeFgRgb(pal.theme, pal.railRgb, "│")} `;
 			const avail = Math.max(1, safeWidth - visibleWidth(rail));
-			let lines: string[];
-			if (!details) {
-				lines = [];
+			if (!key.details) {
+				const lines: string[] = [];
 				pushWrappedRailLines(lines, fallbackText || t("subagent.noOutput"), rail, {
 					avail,
 					paint: (line) => themeFgRgb(pal.theme, pal.bodyRgb, line),
 				});
-			} else {
-				const headerState: SubagentCardState = {
-					details,
-					expanded,
-					isPartial: false,
-					isError: details.status === "failed",
-				};
-				const callArgs: SubagentCallArgsLike = isSubagentBatchDetails(details)
-					? {
-							run_in_background: true,
-							tasks: details.tasks.map((item) => ({
-								task: item.task,
-								agent: item.roleLabel,
-							})),
-						}
-					: {
-							task: details.task,
-							agent: details.roleLabel,
-							model: details.resolvedModel,
-							thinking: details.resolvedThinking,
-							run_in_background: true,
-						};
-				const headerLines = buildHeaderLines(callArgs, headerState, safeWidth, pal);
-				const body = renderDetailsBody(details, expanded, false, { rail, avail, pal });
-				lines = [...headerLines, ...body.lines];
+				return { lines };
 			}
-			cache = { width, themeKey: pal.key, expanded, lines };
-			return lines;
+			const headerState: SubagentCardState = {
+				details: key.details,
+				expanded: key.expanded,
+				isPartial: false,
+				isError: key.isError,
+			};
+			const callArgs: SubagentCallArgsLike = isSubagentBatchDetails(key.details)
+				? {
+						run_in_background: true,
+						tasks: key.details.tasks.map((item) => ({
+							task: item.task,
+							agent: item.roleLabel,
+						})),
+					}
+				: {
+						task: key.details.task,
+						agent: key.details.roleLabel,
+						model: key.details.resolvedModel,
+						thinking: key.details.resolvedThinking,
+						run_in_background: true,
+					};
+			const headerLines = buildHeaderLines(callArgs, headerState, safeWidth, pal);
+			const body = renderDetailsBody(key.details, key.expanded, false, { rail, avail, pal });
+			return { lines: [...headerLines, ...body.lines] };
 		},
-		handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-			if (event.type === "press" && event.button === "left") {
-				return { handled: true, render: false };
-			}
-			if (event.type === "click" && event.button === "left") {
-				expanded = !expanded;
-				cache = undefined;
-				return { handled: true, render: true };
-			}
-			return undefined;
+		() => {
+			expanded = !expanded;
 		},
-	};
+	);
 }

@@ -3,6 +3,7 @@ import { formatCompactDuration, themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	isSubagentBatchDetails,
+	summarizeBatchTaskCounts,
 	type SubagentBatchDetails,
 	type SubagentBatchItemDetails,
 	type SubagentBatchTaskStatus,
@@ -122,25 +123,14 @@ function buildCollapsedTaskRow(
 }
 
 function buildBatchFooterParts(details: SubagentBatchDetails, expanded: boolean): string[] {
-	let done = 0;
-	let running = 0;
-	let pending = 0;
-	let failed = 0;
-	let aborted = 0;
-
-	for (const item of details.tasks) {
-		if (item.status === "completed" || item.status === "max-turns") done += 1;
-		else if (item.status === "running") running += 1;
-		else if (item.status === "pending") pending += 1;
-		else if (item.status === "failed") failed += 1;
-		else if (item.status === "aborted") aborted += 1;
-	}
-
-	const parts: string[] = [t("subagent.batchProgress", { done, total: details.tasks.length })];
-	if (running > 0) parts.push(t("subagent.batchRunningCount", { count: running }));
-	if (pending > 0) parts.push(t("subagent.batchPendingCount", { count: pending }));
-	if (failed > 0) parts.push(t("subagent.batchFailedCount", { count: failed }));
-	if (aborted > 0) parts.push(t("subagent.batchAbortedCount", { count: aborted }));
+	const counts = summarizeBatchTaskCounts(details.tasks);
+	const parts: string[] = [
+		t("subagent.batchProgress", { done: counts.done, total: details.tasks.length }),
+	];
+	if (counts.running > 0) parts.push(t("subagent.batchRunningCount", { count: counts.running }));
+	if (counts.pending > 0) parts.push(t("subagent.batchPendingCount", { count: counts.pending }));
+	if (counts.failed > 0) parts.push(t("subagent.batchFailedCount", { count: counts.failed }));
+	if (counts.aborted > 0) parts.push(t("subagent.batchAbortedCount", { count: counts.aborted }));
 	parts.push(formatCompactDuration(details.elapsedMs));
 	parts.push(...formatUsageSegments(details.usage));
 	if (details.status !== "running") {

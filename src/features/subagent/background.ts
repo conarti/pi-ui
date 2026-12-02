@@ -1,6 +1,12 @@
-import { formatCompactDuration } from "../../shared/ansi.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { formatUsageSegments } from "./card-shared.ts";
+import {
+	formatBackgroundLaunchText,
+	formatBackgroundListReport,
+	formatBackgroundOutputDocument,
+	formatBackgroundStatusReport,
+	formatBackgroundWakeupContent,
+	formatUserCancelledContextText,
+} from "./background-format.ts";
 import {
 	applyOutputSpill,
 	createEmptySubagentUsage,
@@ -10,9 +16,9 @@ import {
 	type SubagentBatchItemDetails,
 	type SubagentControlAction,
 	type SubagentDetails,
-	type SubagentRunDetails,
-	type SubagentToolStep,
 } from "./core.ts";
+
+export { formatBackgroundLaunchText };
 
 export const SUBAGENT_NOTIFICATION_CUSTOM_TYPE = "conarti-subagent-notification";
 
@@ -105,186 +111,6 @@ function markControlDetails<T extends SubagentDetails>(
 	};
 }
 
-function formatBatchHeadline(details: SubagentBatchDetails, elapsed: string, usageText: string): string {
-	let done = 0;
-	let running = 0;
-	let pending = 0;
-	let failed = 0;
-	for (const item of details.tasks) {
-		if (item.status === "completed" || item.status === "max-turns") done += 1;
-		else if (item.status === "running") running += 1;
-		else if (item.status === "pending") pending += 1;
-		else if (item.status === "failed") failed += 1;
-	}
-	const segs = [`Parallel (${details.tasks.length} tasks)`, `${done}/${details.tasks.length} done`];
-	if (running > 0) segs.push(`${running} running`);
-	if (pending > 0) segs.push(`${pending} pending`);
-	if (failed > 0) segs.push(`${failed} failed`);
-	segs.push(elapsed);
-	if (usageText) segs.push(usageText);
-	return segs.join(" · ");
-}
-
-function formatSingleHeadline(details: SubagentRunDetails, elapsed: string, usageText: string): string {
-	const segs = [details.roleLabel];
-	if (details.resolvedModel) {
-		segs.push(
-			details.resolvedThinking
-				? `${details.resolvedModel}:${details.resolvedThinking}`
-				: details.resolvedModel,
-		);
-	}
-	if (details.turns > 0) segs.push(`${details.turns} turn${details.turns === 1 ? "" : "s"}`);
-	if (details.toolCalls > 0) {
-		segs.push(`${details.toolCalls} tool${details.toolCalls === 1 ? "" : "s"}`);
-	}
-	segs.push(elapsed);
-	if (usageText) segs.push(usageText);
-	return segs.join(" · ");
-}
-
-function formatDetailsHeadline(details: SubagentDetails, elapsedOverride?: number): string {
-	const elapsed = formatCompactDuration(elapsedOverride ?? details.elapsedMs);
-	const usageText = formatUsageSegments(details.usage).join(" · ");
-	return isSubagentBatchDetails(details)
-		? formatBatchHeadline(details, elapsed, usageText)
-		: formatSingleHeadline(details, elapsed, usageText);
-}
-
-function appendStepsMarkdown(lines: string[], steps: readonly SubagentToolStep[]): void {
-	if (steps.length === 0) return;
-	lines.push("## Steps");
-	for (const step of steps) {
-		lines.push(`- [${step.status}] ${step.summary}`);
-	}
-	lines.push("");
-}
-
-/**
- * Формирует полный Markdown-документ фонового запуска `Subagent` для записи в `outputPath`.
- */
-export function formatBackgroundOutputDocument(
-	details: SubagentDetails,
-	settledFullReport?: string,
-): string {
-	const lines: string[] = [
-		`# Subagent Background Run (${details.runId ?? "pending"})`,
-		"",
-		`- Status: ${details.status}`,
-		`- Summary: ${formatDetailsHeadline(details)}`,
-	];
-	if (details.outputPath) {
-		lines.push(`- Output path: ${details.outputPath}`);
-	}
-	lines.push("");
-
-	if (isSubagentBatchDetails(details)) {
-		if (settledFullReport !== undefined) {
-			lines.push("## Output", "", settledFullReport);
-			return lines.join("\n");
-		}
-		for (const item of details.tasks) {
-			lines.push(`## Task #${item.index + 1} — ${item.roleLabel} (${item.status})`, "");
-			lines.push(item.task, "");
-			appendStepsMarkdown(lines, item.steps);
-			if (item.errorMessage) {
-				lines.push(`Error: ${item.errorMessage}`, "");
-			}
-			if (item.finalOutput.trim()) {
-				lines.push(item.finalOutput.trim(), "");
-			}
-		}
-		return lines.join("\n");
-	}
-
-	lines.push("## Task", "", details.task, "");
-	appendStepsMarkdown(lines, details.steps);
-	if (settledFullReport !== undefined) {
-		lines.push("## Output", "", settledFullReport);
-		return lines.join("\n");
-	}
-	if (details.errorMessage) {
-		lines.push("## Error", "", details.errorMessage, "");
-	}
-	if (details.finalOutput.trim()) {
-		lines.push("## Partial Output", "", details.finalOutput.trim());
-	}
-	return lines.join("\n");
-}
-
-/**
- * Формирует лаконичный ответ `tool_result` при запуске `subagent` с `run_in_background: true`.
- */
-export function formatBackgroundLaunchText(details: SubagentDetails): string {
-	const target = isSubagentBatchDetails(details)
-		? `parallel batch (${details.tasks.length} task${details.tasks.length === 1 ? "" : "s"})`
-		: `${details.roleLabel} Subagent`;
-	return [
-		`Launched ${target} in the background.`,
-		`- runId: ${details.runId}`,
-		`- status: running`,
-		`- outputPath: ${details.outputPath}`,
-		"",
-		'Completion will automatically wake the session with the condensed report—never poll `action: "status"` or sleep in a loop.',
-	].join("\n");
-}
-
-/**
- * Формирует сообщение пробуждения сессии при естественном завершении фонового `Subagent`.
- */
-export function formatBackgroundWakeupContent(
-	details: SubagentDetails,
-	condensedReport: string,
-): string {
-	return [
-		`Background Subagent run \`${details.runId}\` settled with status \`${details.status}\` (${formatDetailsHeadline(details)}; outputPath: ${details.outputPath}).`,
-		"",
-		condensedReport,
-	].join("\n");
-}
-
-function formatUserCancelledContextText(details: SubagentDetails): string {
-	return `Background Subagent run \`${details.runId}\` was stopped by the user (${formatDetailsHeadline(details)}; status: aborted; outputPath: ${details.outputPath}).`;
-}
-
-function formatRunningProgressPreview(details: SubagentDetails): string {
-	if (isSubagentBatchDetails(details)) {
-		return details.tasks
-			.map((item) => {
-				const active = item.activeTool ? ` (${item.activeTool.summary})` : "";
-				return `- #${item.index + 1} ${item.roleLabel}: ${item.status}${active}`;
-			})
-			.join("\n");
-	}
-	const lines: string[] = [];
-	if (details.activeTool) {
-		lines.push(`Active step: ${details.activeTool.summary}`);
-	}
-	for (const recent of details.steps.slice(-3)) {
-		lines.push(`- [${recent.status}] ${recent.summary}`);
-	}
-	if (details.finalOutput.trim()) {
-		lines.push("", details.finalOutput.trim().slice(0, 2_000));
-	}
-	return lines.join("\n");
-}
-
-function formatBackgroundStatusReport(entry: BackgroundRunEntry, liveElapsed: number): string {
-	const header = [
-		`Background Subagent \`${entry.runId}\` — status: \`${entry.details.status}\``,
-		`Summary: ${formatDetailsHeadline(entry.details, liveElapsed)}`,
-		`outputPath: ${entry.outputPath}`,
-	];
-	if (entry.details.status === "running") {
-		const preview = formatRunningProgressPreview(entry.details);
-		return preview ? [...header, "", preview].join("\n") : header.join("\n");
-	}
-	const body =
-		entry.settledInlineReport ??
-		(isSubagentBatchDetails(entry.details) ? "" : entry.details.finalOutput.trim());
-	return body ? [...header, "", body].join("\n") : header.join("\n");
-}
-
 function notifyEntrySubscribers(entry: BackgroundRunEntry): void {
 	for (const listener of [...entry.subscribers]) {
 		listener();
@@ -314,6 +140,55 @@ function buildAbortedBackgroundDetails(
 		activeTool: undefined,
 		elapsedMs,
 	};
+}
+
+function buildUnexpectedFailureDetails(
+	current: SubagentDetails,
+	elapsedMs: number,
+	errorMessage: string,
+): SubagentDetails {
+	if (isSubagentBatchDetails(current)) {
+		const tasks: SubagentBatchItemDetails[] = current.tasks.map((item) =>
+			item.status === "running" || item.status === "pending"
+				? { ...item, activeTool: undefined, status: "failed", errorMessage }
+				: item,
+		);
+		return {
+			...current,
+			status: "failed",
+			elapsedMs,
+			tasks,
+		};
+	}
+	return {
+		...current,
+		status: "failed",
+		activeTool: undefined,
+		elapsedMs,
+		errorMessage,
+	};
+}
+
+function abortBackgroundEntry(
+	entry: BackgroundRunEntry,
+	origin: CancelOrigin,
+	inlineReport?: string,
+): SubagentDetails {
+	entry.settled = true;
+	entry.cancelOrigin = origin;
+	const abortedDetails = buildAbortedBackgroundDetails(
+		entry.details,
+		Date.now() - entry.startedAt,
+	);
+	entry.details = abortedDetails;
+	if (inlineReport !== undefined) {
+		entry.settledInlineReport = inlineReport;
+		entry.sink.write(formatBackgroundOutputDocument(abortedDetails, inlineReport));
+	}
+	notifyEntrySubscribers(entry);
+	entry.subscribers.clear();
+	entry.controller.abort();
+	return abortedDetails;
 }
 
 /**
@@ -477,6 +352,24 @@ export function settleBackgroundRunNaturally(
 	);
 }
 
+/**
+ * Гарантирует освобождение слота и запись ошибки в `outputPath`, если промис фонового запуска отклонился неожиданно.
+ */
+export function failBackgroundRunUnexpectedly(runId: string, rawError: unknown): void {
+	const state = getRegistryState();
+	const entry = state.runs.get(runId);
+	if (!entry || entry.launchEpoch !== state.sessionEpoch || entry.settled) {
+		return;
+	}
+	const message = rawError instanceof Error ? rawError.message : String(rawError);
+	const failedDetails = buildUnexpectedFailureDetails(
+		entry.details,
+		Date.now() - entry.startedAt,
+		message,
+	);
+	settleBackgroundRunNaturally(runId, failedDetails, `Subagent failed (${message}).`);
+}
+
 export type BackgroundControlResult =
 	| { readonly ok: true; readonly details: SubagentDetails; readonly text: string }
 	| { readonly ok: false; readonly error: string };
@@ -511,58 +404,24 @@ export function getBackgroundStatusResult(
  */
 export function getBackgroundListResult(now = Date.now()): { readonly text: string } {
 	const entries = [...getRegistryState().runs.values()];
-	if (entries.length === 0) {
-		return { text: "No background Subagent runs in the current session." };
-	}
-	const lines = [`Background Subagent runs (${entries.length}):`];
-	for (const entry of entries) {
-		const mode = isSubagentBatchDetails(entry.details) ? "batch" : "single";
-		const target = isSubagentBatchDetails(entry.details)
-			? `${entry.details.tasks.length} tasks`
-			: entry.details.roleLabel;
-		const elapsed =
-			entry.details.status === "running"
-				? Math.max(entry.details.elapsedMs, now - entry.startedAt)
-				: entry.details.elapsedMs;
-		lines.push(
-			`- \`${entry.runId}\` [${mode} · ${target}] — status: \`${entry.details.status}\` · ${formatCompactDuration(elapsed)} · outputPath: ${entry.outputPath}`,
-		);
-	}
-	return { text: lines.join("\n") };
+	return { text: formatBackgroundListReport(entries, now) };
 }
 
 /**
  * Отмена фонового запуска моделью (`action: "cancel"`): завершает группу процессов без дублирующего `sendMessage`.
  */
 export async function cancelBackgroundRunByModel(runId: string): Promise<BackgroundControlResult> {
-	const state = getRegistryState();
-	const entry = state.runs.get(runId);
+	const entry = getRegistryState().runs.get(runId);
 	if (!entry) {
 		return {
 			ok: false,
 			error: `Unknown background Subagent runId "${runId}". Use \`action: "list"\` to inspect runs in this session.`,
 		};
 	}
-	if (entry.settled) {
-		return {
-			ok: true,
-			details: markControlDetails(entry.details, "cancel"),
-			text: formatBackgroundStatusReport(entry, entry.details.elapsedMs),
-		};
+	if (!entry.settled) {
+		abortBackgroundEntry(entry, "model", "[Subagent was cancelled before completing.]");
+		await entry.completionPromise;
 	}
-
-	entry.settled = true;
-	entry.cancelOrigin = "model";
-	const abortedDetails = buildAbortedBackgroundDetails(entry.details, Date.now() - entry.startedAt);
-	entry.details = abortedDetails;
-	entry.settledInlineReport = "[Subagent was cancelled before completing.]";
-	entry.sink.write(formatBackgroundOutputDocument(abortedDetails, entry.settledInlineReport));
-	notifyEntrySubscribers(entry);
-	entry.subscribers.clear();
-
-	entry.controller.abort();
-	await entry.completionPromise;
-
 	return {
 		ok: true,
 		details: markControlDetails(entry.details, "cancel"),
@@ -581,16 +440,11 @@ export function stopBackgroundRunByUser(runId: string): boolean {
 		return false;
 	}
 
-	entry.settled = true;
-	entry.cancelOrigin = "user";
-	const abortedDetails = buildAbortedBackgroundDetails(entry.details, Date.now() - entry.startedAt);
-	entry.details = abortedDetails;
-	entry.settledInlineReport = "[Subagent was stopped by the user before completing.]";
-	entry.sink.write(formatBackgroundOutputDocument(abortedDetails, entry.settledInlineReport));
-	notifyEntrySubscribers(entry);
-	entry.subscribers.clear();
-
-	entry.controller.abort();
+	const abortedDetails = abortBackgroundEntry(
+		entry,
+		"user",
+		"[Subagent was stopped by the user before completing.]",
+	);
 	entry.sendWakeup(
 		{
 			customType: SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
@@ -667,14 +521,7 @@ export function resetBackgroundRunsForSessionBoundary(): void {
 
 	for (const entry of entries) {
 		if (!entry.settled) {
-			entry.settled = true;
-			entry.cancelOrigin = "model";
-			entry.details = buildAbortedBackgroundDetails(
-				entry.details,
-				Date.now() - entry.startedAt,
-			);
-			entry.controller.abort();
-			notifyEntrySubscribers(entry);
+			abortBackgroundEntry(entry, "model");
 		}
 		entry.subscribers.clear();
 	}

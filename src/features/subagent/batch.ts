@@ -1,3 +1,4 @@
+import { formatCompactTokens } from "../../shared/ansi.ts";
 import type { SubagentRunDetails } from "./core.ts";
 import {
 	createEmptySubagentUsage,
@@ -252,6 +253,52 @@ export function isSubagentSingleDetails(value: unknown): value is SubagentRunDet
 	);
 }
 
+interface BatchTaskCounts {
+	readonly done: number;
+	readonly running: number;
+	readonly pending: number;
+	readonly failed: number;
+	readonly aborted: number;
+}
+
+/**
+ * Подсчитывает количество задач батча по состояниям (`done`, `running`, `pending`, `failed`, `aborted`).
+ */
+export function summarizeBatchTaskCounts(
+	tasks: readonly SubagentBatchItemDetails[],
+): BatchTaskCounts {
+	let done = 0;
+	let running = 0;
+	let pending = 0;
+	let failed = 0;
+	let aborted = 0;
+	for (const item of tasks) {
+		if (item.status === "completed" || item.status === "max-turns") done += 1;
+		else if (item.status === "running") running += 1;
+		else if (item.status === "pending") pending += 1;
+		else if (item.status === "failed") failed += 1;
+		else if (item.status === "aborted") aborted += 1;
+	}
+	return { done, running, pending, failed, aborted };
+}
+
+/**
+ * Форматирует компактные сегменты расхода токенов и стоимости (`↑in ↓out`, `Rcache`, `$cost`).
+ */
+export function formatUsageSegments(usage: SubagentUsage): string[] {
+	const parts: string[] = [];
+	if (usage.input > 0 || usage.output > 0) {
+		parts.push(`↑${formatCompactTokens(usage.input)} ↓${formatCompactTokens(usage.output)}`);
+	}
+	if (usage.cacheRead > 0) {
+		parts.push(`R${formatCompactTokens(usage.cacheRead)}`);
+	}
+	if (usage.cost.total > 0) {
+		parts.push(`$${usage.cost.total.toFixed(4)}`);
+	}
+	return parts;
+}
+
 /**
  * Вычисляет агрегированный статус батча на основе статусов всех задач и флага отмены.
  */
@@ -259,18 +306,14 @@ export function deriveSubagentBatchStatus(
 	tasks: readonly SubagentBatchItemDetails[],
 	wasAborted: boolean,
 ): SubagentRunStatus {
-	if (tasks.some((item) => item.status === "pending" || item.status === "running")) {
+	const counts = summarizeBatchTaskCounts(tasks);
+	if (counts.pending > 0 || counts.running > 0) {
 		return "running";
 	}
-	const abortedCount = tasks.filter((item) => item.status === "aborted").length;
-	if (wasAborted || (tasks.length > 0 && abortedCount === tasks.length)) {
+	if (wasAborted || (tasks.length > 0 && counts.aborted === tasks.length)) {
 		return "aborted";
 	}
-	const failedCount = tasks.filter((item) => item.status === "failed").length;
-	const succeededCount = tasks.filter(
-		(item) => item.status === "completed" || item.status === "max-turns",
-	).length;
-	if (failedCount > 0 && succeededCount === 0) {
+	if (counts.failed > 0 && counts.done === 0) {
 		return "failed";
 	}
 	return "completed";
