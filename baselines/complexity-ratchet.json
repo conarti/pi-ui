@@ -17,9 +17,6 @@
 		"complexity": 21,
 		"maxDoubleCasts": 2
 	},
-	"src/features/outline-rail/index.ts": {
-		"complexity": 17
-	},
 	"src/features/outline-rail/rail-view.ts": {
 		"maxParams": 7,
 		"complexity": 36,
@@ -63,11 +60,11 @@
 		"maxDoubleCasts": 1
 	},
 	"src/shared/host-runtime.ts": {
-		"maxLines": 1068,
+		"maxLines": 950,
 		"maxLinesPerFunction": 232,
 		"allowLegacyExplicitAny": true,
 		"complexity": 35,
-		"maxDoubleCasts": 6
+		"maxDoubleCasts": 4
 	},
 	"src/shared/keyboard-layout.ts": {
 		"complexity": 74,
@@ -86,9 +83,6 @@
 	"src/shared/pi-ui-config.ts": {
 		"maxParams": 6,
 		"complexity": 23
-	},
-	"src/shared/popup-markdown.ts": {
-		"complexity": 17
 	},
 	"src/shared/runtime-hooks.ts": {
 		"allowLegacyExplicitAny": true

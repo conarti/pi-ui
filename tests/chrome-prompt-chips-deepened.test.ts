@@ -1,4 +1,4 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	renderPureComposerBottomBorder,
@@ -10,10 +10,7 @@ import {
 	sanitizePromptDraftOrHistoryText,
 } from "../src/features/prompt-chips/index.ts";
 import { PromptChipRegistry } from "../src/features/prompt-chips/registry.ts";
-import {
-	clampAnchoredPopupRect,
-	isPointInAnchoredHoverBridge,
-} from "../src/shared/anchored-popup.ts";
+import { getThemeSurfacePalette } from "../src/shared/ansi.ts";
 import {
 	type ComposerEditorPort,
 	listAllComposerHooks,
@@ -21,6 +18,13 @@ import {
 	registerFeatureComposerHooks,
 	resolveComposerEmptyPlaceholder,
 } from "../src/shared/composer-port.ts";
+import {
+	clampAnchoredPopupRect,
+	createFramedHoverPopupComponent,
+	hasMarkdownFormatting,
+	isPointInAnchoredHoverBridge,
+	renderPopupMarkdownLines,
+} from "../src/shared/hover-popup.ts";
 import { loadPackageThemes } from "./harness/index.ts";
 
 describe("prompt-chips draft sanitization and restoration", () => {
@@ -133,6 +137,144 @@ describe("anchored-popup geometry and hover bridge", () => {
 				triggerBounds,
 			}),
 		).toBe(false);
+	});
+
+	it("supports preferBelow placement and trigger-row corridor inclusion", () => {
+		const rect = clampAnchoredPopupRect({
+			anchorCol: 10,
+			rowAbove: 8,
+			rowBelow: 10,
+			width: 24,
+			height: 6,
+			termCols: 80,
+			termRows: 30,
+			preferBelow: true,
+			minCol: 2,
+			rightMargin: 2,
+			minRow: 1,
+		});
+		expect(rect).toEqual({ col: 10, row: 10, width: 24, height: 6 });
+
+		const flippedAbove = clampAnchoredPopupRect({
+			anchorCol: 10,
+			rowAbove: 26,
+			rowBelow: 28,
+			width: 24,
+			height: 6,
+			termCols: 80,
+			termRows: 30,
+			preferBelow: true,
+			minCol: 2,
+			rightMargin: 2,
+			minRow: 1,
+		});
+		expect(flippedAbove).toEqual({ col: 10, row: 20, width: 24, height: 6 });
+
+		expect(
+			isPointInAnchoredHoverBridge({
+				screenX: 14,
+				screenY: 11,
+				popupRect: { col: 10, row: 13, width: 20, height: 5 },
+				enteredPopup: false,
+				triggerBounds: { xStart: 12, xEnd: 18, y: 11 },
+				includeTriggerRow: true,
+			}),
+		).toBe(true);
+	});
+});
+
+describe("unified hover-popup markdown and framed card renderer", () => {
+	it("detects markdown formatting and renders frontmatter-stripped and quote-rail lines", async () => {
+		const { dark } = await loadPackageThemes();
+		expect(hasMarkdownFormatting("plain log line\nsecond line")).toBe(false);
+		expect(hasMarkdownFormatting("# Heading\n- item")).toBe(true);
+		expect(hasMarkdownFormatting("| a | b |\n| - | - |\n| 1 | 2 |")).toBe(true);
+
+		const stripped = renderPopupMarkdownLines(
+			"---\nname: demo\n---\n# Title\n\nBody text",
+			40,
+			dark,
+			{ stripYamlFrontmatter: true },
+		).map((line) => stripTerminalSequences(line).trim());
+		expect(stripped.join("\n")).toContain("Title");
+		expect(stripped.join("\n")).toContain("Body text");
+		expect(stripped.join("\n")).not.toContain("name: demo");
+
+		const quoted = renderPopupMarkdownLines("**Bold** line", 40, dark, { quoteRail: true });
+		expect(quoted.every((line) => stripTerminalSequences(line).startsWith("│"))).toBe(true);
+	});
+
+	it("renders theme-native palette colors, [×] close hit-testing, and contained wheel scrolling in dark and light themes", async () => {
+		const { dark, light } = await loadPackageThemes();
+		for (const theme of [dark, light]) {
+			const palette = getThemeSurfacePalette(theme);
+			const onDismiss = vi.fn();
+			const onRemove = vi.fn();
+			const rows = Array.from({ length: 8 }, (_, idx) => ({
+				text: `row-${idx + 1}`,
+			}));
+			const card = createFramedHoverPopupComponent({
+				getTheme: () => theme,
+				onDismiss,
+				buildSpec: () => ({
+					title: "Paste #1",
+					showCloseButton: true,
+					rows,
+					maxVisibleContentRows: 3,
+					formatScrollStatus: (offset, remaining) => `off:${offset} rem:${remaining}`,
+					actions: [{ id: "remove", label: "[Remove]", tone: "danger", onClick: onRemove }],
+				}),
+			});
+
+			const rendered = card.render(42);
+			expect(rendered.length).toBe(7);
+			expect(rendered.every((line) => visibleWidth(line) === 42)).toBe(true);
+
+			const topAnsi = rendered[0]!;
+			const expectedBorder = `\x1b[38;2;${palette.borderSubtle.join(";")}m`;
+			const expectedTitleRgb = palette.isLight ? palette.accent : palette.accentBright;
+			const expectedTitle = `\x1b[38;2;${expectedTitleRgb.join(";")}m`;
+			const expectedBg = `\x1b[48;2;${palette.popupSurfaceBg.join(";")}m`;
+			const expectedDanger = `\x1b[38;2;${palette.danger.join(";")}m`;
+			expect(topAnsi).toContain(expectedBorder);
+			expect(topAnsi).toContain(expectedTitle);
+			expect(topAnsi).toContain(expectedBg);
+			expect(rendered[5]).toContain(expectedDanger);
+
+			const wheelDown = card.handleMouse?.({
+				type: "wheel",
+				wheelDelta: 2,
+				x: 5,
+				y: 2,
+				screenX: 5,
+				screenY: 2,
+				width: 42,
+				height: rendered.length,
+				button: "none",
+				shift: false,
+				ctrl: false,
+				alt: false,
+			});
+			expect(wheelDown).toEqual({ handled: true, render: true });
+			expect(stripTerminalSequences(card.render(42)[1]!)).toContain("row-3");
+
+			const closeCol = stripTerminalSequences(rendered[0]!).indexOf("[×]");
+			expect(closeCol).toBeGreaterThan(0);
+			card.handleMouse?.({
+				type: "click",
+				x: closeCol + 1,
+				y: 0,
+				screenX: closeCol + 1,
+				screenY: 0,
+				width: 42,
+				height: rendered.length,
+				button: "left",
+				shift: false,
+				ctrl: false,
+				alt: false,
+			});
+			expect(onDismiss).toHaveBeenCalledOnce();
+		}
 	});
 });
 

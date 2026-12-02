@@ -50,7 +50,6 @@ export interface PromptChipsFeatureSessionState {
 	lastEditor?: ComposerEditorPort;
 	lastPointer?: ComposerPointerInfo;
 	unsubscribeInputGuard?: () => void;
-	markSentPopupOpened?: (trigger?: { readonly x: number; readonly y: number }) => void;
 	sentPreviewFromHover: boolean;
 	lastHydratedSessionSignature: string;
 }
@@ -458,7 +457,7 @@ function createSentPillPreviewHandler(deps: {
 				requestRender();
 			} else {
 				if (!hover) deps.state.sentPreviewFromHover = false;
-				deps.state.markSentPopupOpened?.({ x: screenX, y: screenY });
+				deps.overlayController.markSentTrigger(screenX, screenY, visibleWidth(chip.token));
 			}
 			return;
 		}
@@ -480,7 +479,6 @@ function createSentPillPreviewHandler(deps: {
 			},
 			deps.buildPreviewActions(true),
 		);
-		deps.state.markSentPopupOpened?.({ x: screenX, y: screenY });
 		requestRender();
 	};
 }

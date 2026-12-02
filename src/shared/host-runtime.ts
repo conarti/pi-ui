@@ -21,6 +21,7 @@ import {
 	type FullscreenShellContext,
 	type MountedViewportSlots,
 } from "./fullscreen-layout.ts";
+import { dismissTransientHoverPopups } from "./hover-popup.ts";
 import { buildEditorOpenCommand } from "./link-targets.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
 import { loadPiUiUserConfig, withPiUiConfigRenderPass } from "./pi-ui-config.ts";
@@ -98,7 +99,6 @@ const ALL_MOTION_SEQ = "\x1b[?1003h";
 const MOTION_APPLIED = Symbol.for("conarti.pi-ui.mouse-motion");
 const ACTIVE_RUNTIME_KEY = Symbol.for("conarti.pi-ui.host-runtime.v1");
 const COMPOSITOR_MAP_KEY = Symbol.for("conarti.pi-ui.viewport-compositors.v1");
-const TRANSIENT_HOVER_DISMISSERS_KEY = Symbol.for("conarti.pi-ui.transient-hover-dismissers.v1");
 
 interface InternalHostRuntimeHandle extends HostRuntimeHandle {
 	syncRendererState(): void;
@@ -108,38 +108,6 @@ interface RuntimeSlot {
 	active?: InternalHostRuntimeHandle;
 	clipboard?: HostClipboardProvider;
 	externalOpener?: HostExternalOpener;
-}
-
-function getTransientHoverDismissers(): Map<string, () => void> {
-	const g = globalThis as Record<symbol, Map<string, () => void> | undefined>;
-	if (!g[TRANSIENT_HOVER_DISMISSERS_KEY]) {
-		g[TRANSIENT_HOVER_DISMISSERS_KEY] = new Map();
-	}
-	return g[TRANSIENT_HOVER_DISMISSERS_KEY]!;
-}
-
-/**
- * Регистрирует колбэк закрытия транзиентного неблокирующего Hover Popup,
- * чтобы переключение режима TUI (`fullscreen` <-> `regular`) не блокировалось висящими попапами.
- */
-export function registerTransientHoverDismisser(id: string, dismiss: () => void): () => void {
-	const map = getTransientHoverDismissers();
-	map.set(id, dismiss);
-	return () => {
-		if (map.get(id) === dismiss) {
-			map.delete(id);
-		}
-	};
-}
-
-export function dismissTransientHoverPopups(): void {
-	for (const dismiss of [...getTransientHoverDismissers().values()]) {
-		try {
-			dismiss();
-		} catch {
-			/* Ошибки закрытия одиночного попапа не должны прерывать очистку остальных */
-		}
-	}
 }
 
 function getRuntimeSlot(): RuntimeSlot {
@@ -764,109 +732,6 @@ export function resolveActiveExternalOpener(): HostExternalOpener {
 		getHostExternalOpener() ??
 		defaultHostExternalOpener
 	);
-}
-
-export function installViewportScrollDismissHooks(
-	namespace: string,
-	isActive: () => boolean,
-	onDismiss: () => void,
-): void {
-	const altProto = (TuiAltScreen as unknown as { prototype?: object } | undefined)?.prototype;
-	if (altProto) {
-		hookMethod(altProto, "parseWheelEvent", `${namespace}.wheelDismiss`, (self, args, original) => {
-			const parsed = original.apply(self, args);
-			if (parsed && isActive()) {
-				onDismiss();
-				self.requestRender?.();
-			}
-			return parsed;
-		});
-	}
-
-	installPrimaryScrollDismissHooks(namespace, isActive, onDismiss);
-}
-
-/** Подключает общий жизненный цикл Hover Popup, открытого кликом или наведением по строке транскрипта. */
-export function installClickedHoverPopupDismissHooks(
-	namespace: string,
-	getPopup: () => Component | undefined,
-	onDismiss: () => void,
-): (trigger?: { readonly x: number; readonly y: number }) => void {
-	installPrimaryScrollDismissHooks(namespace, () => Boolean(getPopup()), onDismiss);
-	let opened = 0;
-	let triggerPoint: { x: number; y: number } | undefined;
-	let enteredPopup = false;
-	hookMethod(TuiAltScreen.prototype, "handleMouseEvent", `${namespace}.pointerDismiss`, (self, args, original) => {
-		const popup = getPopup();
-		const raw = args[0] as { button: number; x: number; y: number; release: boolean };
-		const move = !raw.release && (raw.button & 35) === 35;
-		const release = raw.release && (raw.button & 32) === 0;
-		if (!popup || (!move && !release) || !isSameHostTui(self, getActiveHostRuntime()?.tui)) {
-			return original.apply(self, args);
-		}
-		const layouts = (self as {
-			renderedOverlayLayouts?: readonly { entry: { component?: Component }; row: number; col: number; width: number; height: number }[];
-		}).renderedOverlayLayouts;
-		const rect = layouts?.find((layout) => layout.entry.component === popup);
-		const inside = Boolean(
-			rect &&
-				raw.x >= rect.col &&
-				raw.x < rect.col + rect.width &&
-				raw.y >= rect.row &&
-				raw.y < rect.row + rect.height,
-		);
-		if (inside) {
-			enteredPopup = true;
-		}
-		const before = opened;
-		const result = original.apply(self, args);
-		if (!inside && opened === before && getPopup() === popup) {
-			const inCorridorToPopup = Boolean(
-				move &&
-					!enteredPopup &&
-					rect &&
-					triggerPoint &&
-					raw.x >= Math.min(triggerPoint.x - 4, rect.col) - 1 &&
-					raw.x <= Math.max(triggerPoint.x + 12, rect.col + rect.width) &&
-					raw.y >= Math.min(triggerPoint.y, rect.row) &&
-					raw.y <= Math.max(triggerPoint.y, rect.row + rect.height - 1),
-			);
-			if (!inCorridorToPopup) {
-				onDismiss();
-				self.requestRender?.();
-			}
-		}
-		return result;
-	});
-	return (trigger) => {
-		opened += 1;
-		if (trigger) {
-			triggerPoint = { x: trigger.x, y: trigger.y };
-		}
-		enteredPopup = false;
-	};
-}
-
-export function installPrimaryScrollDismissHooks(namespace: string, isActive: () => boolean, onDismiss: () => void): void {
-	const scrollProto = (ScrollView as unknown as { prototype?: object } | undefined)?.prototype;
-	if (scrollProto) {
-		for (const methodName of ["scrollTo", "scrollBy", "scrollToStart", "scrollToEnd"] as const) {
-			hookMethod(
-				scrollProto,
-				methodName,
-				`${namespace}.scrollDismiss.${methodName}`,
-				(self, args, original) => {
-					const prevTop = self.scrollTop;
-					const result = original.apply(self, args);
-					if (isActive() && self.scrollTop !== prevTop && self === getActiveHostRuntime()?.scroll) {
-						onDismiss();
-						getActiveHostRuntime()?.requestRender();
-					}
-					return result;
-				},
-			);
-		}
-	}
 }
 
 const PREFERRED_CLIPBOARD_IMAGE_MIMES = [

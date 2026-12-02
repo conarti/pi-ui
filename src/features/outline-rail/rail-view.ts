@@ -11,9 +11,12 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	getThemeSurfacePalette,
-	paintThemeSurfaceRow,
 	themeFgRgb,
 } from "../../shared/ansi.ts";
+import {
+	createFramedHoverPopupComponent,
+	type FramedHoverPopupComponent,
+} from "../../shared/hover-popup.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import { sanitizeTurnText, type IndexedTurn, type TranscriptTurnIndex } from "../../shared/turn-index.ts";
@@ -170,47 +173,30 @@ export function wrapPreviewLines(text: string, width: number, maxLines = 4): str
 export class OutlinePreviewPopup implements Component {
 	preview = "";
 	time = "";
+	private readonly card: FramedHoverPopupComponent;
 
-	constructor(private readonly getTheme: () => Theme) {}
+	constructor(getTheme: () => Theme) {
+		this.card = createFramedHoverPopupComponent({
+			getTheme,
+			buildSpec: (textWidth) => {
+				const body = wrapPreviewLines(this.preview, textWidth);
+				const lines = body.length > 0 ? body : [" "];
+				return {
+					topRightMeta: this.time.trim() || undefined,
+					borderTone: "accent",
+					rows: lines.map((text) => ({ text, ellipsis: "" })),
+					interactive: false,
+				};
+			},
+		});
+	}
 
-	invalidate(): void {}
+	invalidate(): void {
+		this.card.invalidate();
+	}
 
 	render(width: number): string[] {
-		const th = this.getTheme();
-		const palette = getThemeSurfacePalette(th);
-		const safeWidth = Math.max(6, width);
-		const inner = Math.max(4, safeWidth - 2);
-		const textW = Math.max(1, inner - 2);
-		const body = wrapPreviewLines(this.preview, textW);
-		const lines = body.length ? body : [" "];
-
-		const edge = (s: string) => themeFgRgb(th, palette.border, s);
-		const fit = (s: string) => {
-			const clipped = truncateToWidth(s, textW, "");
-			return clipped + " ".repeat(Math.max(0, textW - visibleWidth(clipped)));
-		};
-		const paintCardRow = (s: string) =>
-			paintThemeSurfaceRow(th, s, safeWidth, palette.popupSurfaceBg);
-
-		const trimmedTime = this.time.trim();
-		let topBorder = edge(`╭${"─".repeat(inner)}╮`);
-		if (trimmedTime && inner >= 6) {
-			const maxTimeW = Math.max(1, inner - 3);
-			const clippedTime = truncateToWidth(trimmedTime, maxTimeW, "…");
-			const timeW = visibleWidth(clippedTime);
-			if (timeW > 0 && timeW + 3 <= inner) {
-				const leftDashes = Math.max(1, inner - timeW - 3);
-				const styledTime = themeFgRgb(th, palette.codeMetaFg, clippedTime);
-				topBorder = `${edge(`╭${"─".repeat(leftDashes)}`)} ${styledTime} ${edge("─╮")}`;
-			}
-		}
-
-		const out: string[] = [paintCardRow(topBorder)];
-		for (const line of lines) {
-			out.push(paintCardRow(`${edge("│")} ${th.fg("text", fit(line))} ${edge("│")}`));
-		}
-		out.push(paintCardRow(edge(`╰${"─".repeat(inner)}╯`)));
-		return out;
+		return this.card.render(width);
 	}
 }
 
