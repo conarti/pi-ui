@@ -35,7 +35,6 @@ import {
 	updatePiUiUserConfig,
 } from "../../shared/pi-ui-config.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
-import { COMMAND_PALETTE_CHORD, dispatchLocalShortcut } from "../../shared/slot-arbitration.ts";
 import { getSessionWorkflow, MODE_META } from "../../shared/session-workflow.ts";
 import {
 	invokeSyncShortcutsBar as syncShortcutsBar,
@@ -46,7 +45,11 @@ import { notifyLiveToolDensityChange } from "../tool-calls/index.ts";
 import { showContextInspector } from "../context-inspector/index.ts";
 import { getOutlineSettings } from "../outline-rail/index.ts";
 import { setSessionMode, showPlanApproval } from "../plan-approval/index.ts";
-import { showSlotArbitrationModal } from "../slot-arbitration/index.ts";
+import {
+	COMMAND_PALETTE_CHORD,
+	dispatchLocalShortcut,
+	showSlotArbitrationModal,
+} from "../slot-arbitration/index.ts";
 import { isPromptSuggestionsEnabled, setPromptSuggestionsEnabled } from "../prompt-suggestion/index.ts";
 import { getStickyConfig } from "../sticky-prompt/index.ts";
 

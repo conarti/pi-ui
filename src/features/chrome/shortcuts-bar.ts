@@ -16,7 +16,7 @@ import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
-import { isSlotOwnedByPiUi } from "../../shared/slot-arbitration.ts";
+import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";
 import { resolveShortcutsBarHints, type ShortcutHintItem } from "./chrome-projection.ts";
 
 export interface ParkedAskUserController {

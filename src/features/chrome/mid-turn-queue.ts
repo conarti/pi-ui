@@ -25,6 +25,7 @@ import {
 	forwardInsetMouseEvent,
 	insetRenderedLines,
 	installHostComponentMargins,
+	type HostMarginOptions,
 	markSelfMarginedComponent,
 } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
@@ -47,7 +48,7 @@ import {
 } from "./session-queues.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
-import { isSlotOwnedByPiUi } from "../../shared/slot-arbitration.ts";
+import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";
 import {
 	getActivePromptChipRegistry,
 	renderSingleLineSubmittedPrompt,
@@ -488,8 +489,8 @@ function handleRenderWidgetContainer(
 	return undefined;
 }
 
-export function installExtensionWidgetMargins(): void {
-	installHostComponentMargins();
+export function installExtensionWidgetMargins(options?: HostMarginOptions): void {
+	installHostComponentMargins(options);
 	const modeProto = InteractiveMode?.prototype;
 	if (!modeProto) return;
 

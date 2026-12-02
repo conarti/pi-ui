@@ -13,10 +13,6 @@
 		"complexity": 24,
 		"maxLinesPerFunction": 612
 	},
-	"src/features/context-inspector/supersede-legacy.ts": {
-		"complexity": 21,
-		"maxDoubleCasts": 2
-	},
 	"src/features/outline-rail/rail-view.ts": {
 		"maxParams": 7,
 		"complexity": 36,
@@ -32,23 +28,11 @@
 	"src/features/prompt-suggestion/index.ts": {
 		"maxLinesPerFunction": 194
 	},
-	"src/features/prompt-suggestion/supersede-external.ts": {
-		"complexity": 24,
-		"maxDoubleCasts": 1
-	},
-	"src/features/slot-arbitration/index.ts": {
-		"maxLinesPerFunction": 292,
-		"complexity": 21
-	},
 	"src/features/sticky-prompt/index.ts": {
 		"complexity": 19
 	},
 	"src/shared/ansi.ts": {
 		"complexity": 18
-	},
-	"src/shared/extension-superseder.ts": {
-		"complexity": 17,
-		"maxDoubleCasts": 1
 	},
 	"src/shared/fullscreen-layout.ts": {
 		"maxLines": 1022,
@@ -92,11 +76,5 @@
 		"maxDepth": 6,
 		"maxParams": 6,
 		"maxLineComments": 23
-	},
-	"src/shared/slot-arbitration.ts": {
-		"maxLines": 1321,
-		"complexity": 31,
-		"allowLegacyExplicitAny": true,
-		"maxDoubleCasts": 10
 	}
 }

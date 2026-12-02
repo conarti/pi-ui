@@ -6,7 +6,6 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
-import { withConartiInternalRegistration } from "../../shared/extension-superseder.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import {
@@ -24,22 +23,22 @@ import {
 } from "../../shared/composer-port.ts";
 import { getActivePromptChipRegistry } from "../prompt-chips/index.ts";
 import {
+	installExternalSuggestionSuperseder,
+	isSupersededExternalSuggestionExtension,
+	withConartiInternalRegistration,
+	type ExternalSuggestionSupersederHandle,
+} from "../slot-arbitration/index.ts";
+import {
 	extractAssistantTextContent,
 	PROMPT_SUGGESTION_INSTRUCTION,
 	sanitizePromptSuggestion,
 } from "./model.ts";
-import {
-	installExternalSuggestionSuperseder,
-	type ExternalSuggestionSupersederHandle,
-} from "./supersede-external.ts";
 
 export {
 	MAX_PROMPT_SUGGESTION_LENGTH,
 	sanitizePromptSuggestion,
 } from "./model.ts";
-export {
-	isSupersededExternalSuggestionExtension,
-} from "./supersede-external.ts";
+export { isSupersededExternalSuggestionExtension };
 
 const SUGGESTIONS_MODES = ["on", "off"] as const;
 const SUGGESTION_BRIDGE_KEY = Symbol.for("conarti.pi-ui.prompt-suggestion-bridge.v1");

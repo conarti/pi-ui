@@ -26,7 +26,7 @@ import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-con
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
-import { markOwnedEntryRenderer } from "./supersede-legacy.ts";
+import { markOwnedEntryRenderer } from "../slot-arbitration/index.ts";
 import {
 	computeStepMetrics,
 	formatCompletionTimestamp,

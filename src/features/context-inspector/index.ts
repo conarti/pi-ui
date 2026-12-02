@@ -1,14 +1,13 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { withConartiInternalRegistration } from "../../shared/extension-superseder.ts";
 import { t } from "../../shared/i18n.ts";
 import { loadPiUiUserConfig, updatePiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
+import { withConartiInternalRegistration } from "../slot-arbitration/index.ts";
 import { showContextInspector } from "./inspector-modal.ts";
 import {
 	classifyIntermediateMetricsNode,
 	registerResponseMetricsRenderers,
 } from "./metrics-row.ts";
-import { installLegacyMetricsAndWorkingSuperseder } from "./supersede-legacy.ts";
 import { createResponseMetricsRecorder } from "./step-recorder.ts";
 import {
 	METRICS_ENTRY_TYPE,
@@ -62,8 +61,6 @@ async function handleMetricsCommand(
 }
 
 export function registerContextInspectorFeature(pi: ExtensionAPI): void {
-	installLegacyMetricsAndWorkingSuperseder();
-
 	let activeCtx: ExtensionContext | undefined;
 	let tuiActive = false;
 	const recorder = createResponseMetricsRecorder();
