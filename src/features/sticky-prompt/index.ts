@@ -17,7 +17,7 @@ import {
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import { dispatchLocalShortcut } from "../../shared/slot-arbitration.ts";
+import { dispatchLocalShortcut } from "../slot-arbitration/index.ts";
 import { t } from "../../shared/i18n.ts";
 import type {
 	IndexedTurn,

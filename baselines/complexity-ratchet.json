@@ -241,10 +241,6 @@
 	"src/shared/context-window.ts": {
 		"maxCyrillicComments": 2
 	},
-	"src/shared/extension-superseder.ts": {
-		"complexity": 17,
-		"maxDoubleCasts": 1
-	},
 	"src/shared/fullscreen-layout.ts": {
 		"maxLines": 1022,
 		"complexity": 101,

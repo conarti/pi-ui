@@ -19,10 +19,32 @@ import { computeOuterCanvasMargin } from "./fullscreen-layout.ts";
 import { getGlobalSlot } from "./global-slot.ts";
 import { getContainerChildLines } from "./host-tui-tree.ts";
 import { hookMethod } from "./runtime-hooks.ts";
-import { isSlotOwnedByPiUi } from "./slot-arbitration.ts";
 
 const SELF_MARGINED_COMPONENTS_KEY = Symbol.for("conarti.pi-ui.selfMarginedComponents");
 const INSET_WRAPPERS_KEY = Symbol.for("conarti.pi-ui.hostInsetWrappers");
+const COMPOSER_SLOT_OWNED_KEY = Symbol.for("conarti.pi-ui.hostMargins.composerSlotOwned.v1");
+
+export interface HostMarginOptions {
+	readonly isComposerSlotOwned?: () => boolean;
+}
+
+interface ComposerSlotOwnershipState {
+	isOwned: () => boolean;
+}
+
+function getComposerSlotOwnershipState(): ComposerSlotOwnershipState {
+	return getGlobalSlot<ComposerSlotOwnershipState>(COMPOSER_SLOT_OWNED_KEY, () => ({
+		isOwned: () => true,
+	}));
+}
+
+/**
+ * Возвращает актуальный результат предиката владения слотом редактора (`editor`),
+ * внедрённого из точки входа расширения без зависимости `shared` от `Slot Arbitration`.
+ */
+export function isHostComposerSlotOwned(): boolean {
+	return getComposerSlotOwnershipState().isOwned();
+}
 
 type ContainerKind = "chat" | "document" | "editor" | "status" | "pending";
 
@@ -298,7 +320,7 @@ function bindHostContainerMargins(
 	if (!container) return;
 
 	hookMethod(container, "render", `hostMargins.${kind}.render`, (self, args, original) => {
-		if (kind === "editor" && !isSlotOwnedByPiUi("editor")) {
+		if (kind === "editor" && !isHostComposerSlotOwned()) {
 			return original.apply(self, args);
 		}
 		const hostContainer = self as Container;
@@ -322,7 +344,7 @@ function bindHostContainerMargins(
 		if (
 			typeof event?.width === "number" &&
 			cachedLines?.width !== event.width &&
-			(kind !== "editor" || isSlotOwnedByPiUi("editor"))
+			(kind !== "editor" || isHostComposerSlotOwned())
 		) {
 			hostContainer.render(event.width);
 		}
@@ -355,7 +377,10 @@ export function bindChatContainerMargins(chatContainer: Container | undefined): 
  * Устанавливает единые симметричные внешние поля `x = 2 .. width - 3` для дефолтных
  * компонентов Pi во всех основных контейнерах `InteractiveMode`.
  */
-export function installHostComponentMargins(): void {
+export function installHostComponentMargins(options?: HostMarginOptions): void {
+	if (options?.isComposerSlotOwned) {
+		getComposerSlotOwnershipState().isOwned = options.isComposerSlotOwned;
+	}
 	const modeProto = (InteractiveMode as { prototype?: object } | undefined)?.prototype;
 	if (!modeProto) return;
 

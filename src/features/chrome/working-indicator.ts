@@ -23,7 +23,7 @@ import {
 	isSlotOwnedByPiUi,
 	PI_UI_OWNER_ID,
 	registerSlotOwnershipChangeListener,
-} from "../../shared/slot-arbitration.ts";
+} from "../slot-arbitration/index.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	extractThinkingHeading,

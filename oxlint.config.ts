@@ -23,7 +23,7 @@ const BANNED_FAKE_HOST_PATTERNS = [
 /* Only listed edge modules may import node:fs and node:child_process (ADR-0008) */
 const ALLOWED_FS_ONLY_SRC_FILES = [
 	"src/features/prompt-chips/clipboard.ts",
-	"src/features/prompt-suggestion/supersede-external.ts",
+	"src/features/slot-arbitration/superseded-extensions.ts",
 	"src/features/tool-calls/config.ts",
 	"src/features/tool-calls/runtime.ts",
 	"src/features/transcript/skill-popup.ts",
@@ -45,7 +45,6 @@ const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 	"src/shared/global-slot.ts",
 	"src/features/plan-approval/approval-overlay.ts",
 	"src/features/prompt-suggestion/index.ts",
-	"src/features/quotes/supersede-quote-blocks.ts",
 	"src/features/silent-mode/activity.ts",
 	"src/features/silent-mode/silent-controller.ts",
 	"src/features/sticky-prompt/index.ts",
@@ -59,10 +58,8 @@ const ALLOWED_GLOBAL_THIS_SRC_FILES = [
 	"src/features/transcript/user-prompt.ts",
 	"src/shared/animation-scheduler.ts",
 	"src/shared/ansi.ts",
-	"src/shared/extension-superseder.ts",
 	"src/shared/i18n.ts",
 	"src/shared/keyboard-layout.ts",
-	"src/shared/slot-arbitration.ts",
 ];
 
 const PURE_UNIT_TEST_FILES = [

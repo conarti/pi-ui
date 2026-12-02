@@ -17,6 +17,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it } from "vitest";
 import piUiExtension from "../src/index.ts";
+import { getCapturedCapabilityExtensionSpecs } from "../src/features/subagent/capability-capture.ts";
 import { stopAllAnimations } from "../src/shared/animation-scheduler.ts";
 import { getPiUiConfigPath, loadPiUiUserConfig, updatePiUiUserConfig } from "../src/shared/pi-ui-config.ts";
 import {
@@ -891,5 +892,114 @@ describe("Dynamic capability-based Slot Arbitration (ADR-0007)", () => {
 		expect(harness.screen().findText("TP_CUSTOM_NOTICE")).toBeUndefined();
 		expect(harness.screen().findText("PI_UI_CUSTOM_NOTICE")).toBeDefined();
 		expect(harness.screen().findText("TP_ADDITIVE_NOTICE")).toBeDefined();
+	});
+
+	it("supports cooperative editor delegation without prompting while adapting editor margins when another extension owns the editor slot", async () => {
+		const agentDir = allocateTempDir("pi-ui-slot-editor-delegate-");
+		let delegatedCalls = 0;
+
+		const cooperativeDecorator: ExtensionFactory = (pi: ExtensionAPI) => {
+			pi.on("session_start", (_event, ctx) => {
+				if (ctx.mode !== "tui" || !ctx.hasUI) return;
+				const previous = ctx.ui.getEditorComponent();
+				if (!previous) return;
+				ctx.ui.setEditorComponent((tui, theme, kb) => {
+					delegatedCalls += 1;
+					return previous(tui, theme, kb);
+				});
+			});
+		};
+
+		harness = await createInteractiveHarness({
+			agentDir,
+			width: 100,
+			height: 30,
+			extensionFactories: [cooperativeDecorator],
+		});
+
+		await flushDeferredUi(harness);
+		expect(delegatedCalls).toBeGreaterThan(0);
+		expect(harness.screen().text()).not.toContain("Slot Arbitration");
+
+		await harness.dispose();
+		harness = undefined;
+
+		const fullBleedEditorPlugin: ExtensionFactory = (pi: ExtensionAPI) => {
+			pi.on("session_start", (_event, ctx) => {
+				if (ctx.mode !== "tui" || !ctx.hasUI) return;
+				ctx.ui.setEditorComponent((tui, editorTheme, kb) => {
+					class FullBleedThirdPartyEditor extends CustomEditor {
+						override render(width: number): string[] {
+							return [
+								"FULL_BLEED_EDITOR_EDGE".padEnd(width, " ").slice(0, width),
+								...super.render(width),
+							];
+						}
+					}
+					return new FullBleedThirdPartyEditor(tui, editorTheme, kb);
+				});
+			});
+		};
+
+		harness = await createInteractiveHarness({
+			agentDir: allocateTempDir("pi-ui-slot-editor-margins-"),
+			width: 100,
+			height: 30,
+			extensionFactories: [fullBleedEditorPlugin],
+		});
+
+		await waitForCondition(() => harness!.screen().text().includes("Slot Arbitration"));
+		await harness.pressKey("\x1b[C");
+		await harness.pressKey("\r");
+		await flushDeferredUi(harness);
+
+		/* Когда editor принадлежит стороннему расширению, host-margins не оборачивает editorContainer в 2-колоночный отступ */
+		const edgeHit = harness.screen().findText("FULL_BLEED_EDITOR_EDGE");
+		expect(edgeHit).toBeDefined();
+		expect(edgeHit!.col).toBe(0);
+
+		/* Возвращаем editor обратно @conarti/pi-ui и убеждаемся, что кастомный редактор исчез */
+		await harness.submitInput("/slots editor @conarti/pi-ui");
+		await flushDeferredUi(harness);
+		expect(harness.screen().findText("FULL_BLEED_EDITOR_EDGE")).toBeUndefined();
+	});
+
+	it("preserves provider-bearing extensions across DefaultResourceLoader.getExtensions and ExtensionRunner.bindCore during slot arbitration", async () => {
+		const extDir = allocateTempDir("pi-ui-provider-preserve-");
+		const providerExtPath = join(extDir, "custom-provider-plugin.ts");
+		writeFileSync(
+			providerExtPath,
+			`export default function(pi) {
+	pi.registerProvider("acme-custom-provider", {
+		baseUrl: "https://example.invalid/v1",
+		apiKey: "test-key",
+		api: "openai-completions",
+		models: [{ id: "acme-m1", name: "Acme M1", reasoning: false, input: ["text"], contextWindow: 8192, maxTokens: 1024 }],
+	});
+	pi.on("session_start", (_event, ctx) => {
+		if (ctx.mode === "tui" && ctx.hasUI) {
+			ctx.ui.setFooter(() => ({ invalidate() {}, render: () => ["PROVIDER_PLUGIN_FOOTER"] }));
+		}
+	});
+}\n`,
+			"utf8",
+		);
+
+		harness = await createInteractiveHarness({
+			agentDir: allocateTempDir("pi-ui-provider-agent-"),
+			width: 108,
+			height: 30,
+			additionalExtensionPaths: [providerExtPath],
+		});
+
+		await waitForCondition(() => harness!.screen().text().includes("Slot Arbitration"));
+		/* Оставляем footer за @conarti/pi-ui */
+		await harness.pressKey("\r");
+		await flushDeferredUi(harness);
+
+		/* Провайдерская модель и захват расширения для Subagent должны остаться нетронутыми */
+		const providerModels = harness.modelRegistry.getAll().filter((m) => m.provider === "acme-custom-provider");
+		expect(providerModels.map((m) => m.id)).toContain("acme-m1");
+		expect(getCapturedCapabilityExtensionSpecs()).toContain(providerExtPath);
 	});
 });

@@ -26,7 +26,7 @@ import {
 	installQuoteBlocksSuperseder,
 	scrubExternalQuoteBlocksUi,
 	withConartiInternalRegistration,
-} from "./supersede-quote-blocks.ts";
+} from "../slot-arbitration/index.ts";
 
 function isSelectionCopyChord(data: string): boolean {
 	return (

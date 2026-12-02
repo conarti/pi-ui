@@ -10,3 +10,11 @@ export function getGlobalSlot<T>(key: symbol, create: () => T): T {
 	}
 	return existing;
 }
+
+/**
+ * Возвращает существующее значение процессного слота в `globalThis` без его создания.
+ */
+export function peekGlobalSlot<T>(key: symbol): T | undefined {
+	const store = globalThis as Record<symbol, T | undefined>;
+	return store[key];
+}

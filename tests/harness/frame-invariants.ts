@@ -17,7 +17,7 @@ import {
 	isSameHostTui,
 	type RenderedOverlayLayout,
 } from "../../src/shared/host-tui-tree.ts";
-import { isSlotOwnedByPiUi } from "../../src/shared/slot-arbitration.ts";
+import { isSlotOwnedByPiUi } from "../../src/features/slot-arbitration/index.ts";
 import { getActiveComposerEditor } from "../../src/features/chrome/composer.ts";
 import { StickyPromptBar } from "../../src/features/sticky-prompt/index.ts";
 import { parseTerminalFrame } from "./terminal-screen.ts";

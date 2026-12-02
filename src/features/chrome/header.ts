@@ -26,7 +26,7 @@ import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
-import { isSlotOwnedByPiUi } from "../../shared/slot-arbitration.ts";
+import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import { showContextInspector } from "../context-inspector/index.ts";
 

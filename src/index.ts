@@ -45,7 +45,11 @@ import {
 } from "./features/prompt-chips/index.ts";
 import { registerPromptSuggestionFeature } from "./features/prompt-suggestion/index.ts";
 import { registerQuotesFeature } from "./features/quotes/index.ts";
-import { registerSlotArbitrationFeature } from "./features/slot-arbitration/index.ts";
+import {
+	dispatchLocalShortcut,
+	isSlotOwnedByPiUi,
+	registerSlotArbitrationFeature,
+} from "./features/slot-arbitration/index.ts";
 import { registerTranscriptFeature } from "./features/transcript/index.ts";
 import { bindChatContainerMargins } from "./shared/host-margins.ts";
 import { acquireHostRuntime, disposeActiveHostRuntime, getActiveHostRuntime } from "./shared/host-runtime.ts";
@@ -53,7 +57,6 @@ import { getFocusedHostComponent } from "./shared/host-tui-tree.ts";
 import { t } from "./shared/i18n.ts";
 import { installKeyboardLayoutSupport, matchesLayoutChord } from "./shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "./shared/modal-card.ts";
-import { dispatchLocalShortcut } from "./shared/slot-arbitration.ts";
 import {
 	loadPiUiUserConfig,
 	syncThinkingCycleKeybinding,
@@ -153,6 +156,20 @@ function registerCoreFlagsAndShortcuts(
 	});
 }
 
+const ORDERED_FEATURE_REGISTRARS: ReadonlyArray<(api: ExtensionAPI) => void> = [
+	registerTranscriptFeature,
+	registerComposerWorkingAnimation,
+	registerPromptChipsFeature,
+	registerQuotesFeature,
+	registerToolCallsFeature,
+	registerAskUserFeature,
+	registerPlanApprovalFeature,
+	registerCommandPaletteFeature,
+	registerContextInspectorFeature,
+	registerUnifiedConfigCommands,
+	registerPromptSuggestionFeature,
+];
+
 export default function conartiPiUi(pi: ExtensionAPI): void {
 	/* Устанавливаем динамический арбитраж слотов и захват headless-расширений Subagent до остальных подсистем */
 	registerSlotArbitrationFeature(pi);
@@ -179,27 +196,11 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		if (synced) runtime?.keybindings?.reload?.();
 	});
 
-	/* 1. Карточки транскрипта, поля виджетов, волновая анимация, Prompt Chips и цитаты */
-	installExtensionWidgetMargins();
-	registerTranscriptFeature(pi);
-	registerComposerWorkingAnimation(pi);
-	registerPromptChipsFeature(pi);
-	registerQuotesFeature(pi);
-
-	/* 2. Рендереры вызовов тулов, сводки codemode и тихий режим */
-	registerToolCallsFeature(pi);
-
-	/* 3. Интерактивный опросник ask_user_question */
-	registerAskUserFeature(pi);
-
-	/* 4. Режим планирования с построчными комментариями и защита вызовов тулов */
-	registerPlanApprovalFeature(pi);
-
-	/* 5. Command Palette (Ctrl+K / /palette), телеметрия + Context Inspector, конфиг-команды и Prompt Suggestion */
-	registerCommandPaletteFeature(pi);
-	registerContextInspectorFeature(pi);
-	registerUnifiedConfigCommands(pi);
-	registerPromptSuggestionFeature(pi);
+	/* 1–5. Регистрация UI-подсистем в фиксированном порядке */
+	installExtensionWidgetMargins({ isComposerSlotOwned: () => isSlotOwnedByPiUi("editor") });
+	for (const registerFeature of ORDERED_FEATURE_REGISTRARS) {
+		registerFeature(pi);
+	}
 
 	/* 6. Оболочка fullscreen viewport: StickyPromptBar (сверху) и OutlineRail (справа) */
 	let activeStickyBar: StickyPromptBar | undefined;
