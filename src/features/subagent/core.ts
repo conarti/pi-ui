@@ -6,6 +6,20 @@ import {
 import type { SubagentRunStatus, SubagentToolStep, SubagentUsage } from "./stream-reducer.ts";
 
 export {
+	aggregateSubagentUsage,
+	formatSubagentBatchReport,
+	isSubagentBatchDetails,
+	isSubagentSingleDetails,
+	MAX_PARALLEL_SUBAGENT_TASKS,
+	MAX_SUBAGENT_CONCURRENCY,
+	normalizeSubagentToolInput,
+	type SubagentBatchDetails,
+	type SubagentBatchItemDetails,
+	type SubagentBatchTaskStatus,
+	type SubagentDetails,
+} from "./batch.ts";
+
+export {
 	BUILTIN_EXPLORER_PROFILE,
 	formatAvailableSubagentsCatalog,
 	formatAvailableSubagentsSectionBody,

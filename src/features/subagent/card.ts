@@ -3,67 +3,40 @@ import {
 	stripTerminalSequences,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 	type Component,
 } from "@earendil-works/pi-tui";
-import {
-	formatCompactDuration,
-	formatCompactTokens,
-	getActiveGlobalTheme,
-	isLightTheme,
-	themeFgRgb,
-	type RgbTuple,
-} from "../../shared/ansi.ts";
+import { formatCompactDuration } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
-import type {
-	SubagentRunDetails,
-	SubagentRunStatus,
-	SubagentToolStep,
-	SubagentUsage,
+import { buildBatchBodyLines, buildBatchHeaderLines } from "./batch-card.ts";
+import {
+	formatCountLabel,
+	formatModelBadge,
+	formatStatusGlyph,
+	formatStatusLabel,
+	formatStepLine,
+	formatUsageSegments,
+	paintRgb,
+	pushPersistedOutputNotice,
+	pushWrappedRailLines,
+	resolveCardPalette,
+	type CardPalette,
+	type SubagentCallArgsLike,
+	type SubagentCardState,
+} from "./card-shared.ts";
+import {
+	isSubagentBatchDetails,
+	isSubagentSingleDetails,
+	type SubagentDetails,
+	type SubagentRunDetails,
+	type SubagentRunStatus,
 } from "./core.ts";
 
-export interface SubagentCardState {
-	details?: SubagentRunDetails;
-	expanded?: boolean;
-	isPartial?: boolean;
-	isError?: boolean;
-}
-
-function isSubagentRunDetails(value: unknown): value is SubagentRunDetails {
-	if (typeof value !== "object" || value === null) return false;
-	const rec = value as Record<string, unknown>;
-	return (
-		typeof rec.status === "string" &&
-		typeof rec.roleLabel === "string" &&
-		typeof rec.finalOutput === "string" &&
-		Array.isArray(rec.steps) &&
-		typeof rec.usage === "object" &&
-		rec.usage !== null
-	);
-}
-
-export interface SubagentCallArgsLike {
-	readonly task?: string;
-	readonly agent?: string;
-	readonly model?: string;
-	readonly thinking?: string;
-}
-
-interface CardPalette {
-	readonly theme: Theme;
-	readonly key: string;
-	readonly titleRgb: RgbTuple;
-	readonly badgeRgb: RgbTuple;
-	readonly railRgb: RgbTuple;
-	readonly dimRgb: RgbTuple;
-	readonly bodyRgb: RgbTuple;
-	readonly runningRgb: RgbTuple;
-}
+export { type SubagentCallArgsLike, type SubagentCardState };
 
 interface RenderCache {
 	readonly width: number;
 	readonly themeKey: string;
-	readonly details: SubagentRunDetails | undefined;
+	readonly details: SubagentDetails | undefined;
 	readonly expanded: boolean;
 	readonly isPartial: boolean;
 	readonly isError: boolean;
@@ -72,115 +45,6 @@ interface RenderCache {
 
 const COLLAPSED_PREVIEW_LINES = 3;
 const RUNNING_RECENT_STEPS = 2;
-
-function resolveCardPalette(fallbackTheme: Theme): CardPalette {
-	const theme = getActiveGlobalTheme(fallbackTheme);
-	const light = isLightTheme(theme);
-	const colorMode = theme.getColorMode?.() ?? "truecolor";
-	const key = `${light ? "light" : "dark"}:${colorMode}:${theme.getFgAnsi?.("text") ?? ""}`;
-	return {
-		theme,
-		key,
-		titleRgb: light ? [24, 52, 92] : [178, 206, 238],
-		badgeRgb: light ? [37, 99, 235] : [118, 178, 242],
-		railRgb: light ? [154, 172, 196] : [76, 94, 120],
-		dimRgb: light ? [108, 124, 148] : [108, 124, 148],
-		bodyRgb: light ? [54, 72, 98] : [164, 180, 202],
-		runningRgb: light ? [29, 78, 216] : [97, 175, 239],
-	};
-}
-
-function paintRgb(theme: Theme, rgb: RgbTuple, text: string): string {
-	return themeFgRgb(theme, rgb, text);
-}
-
-function formatStatusGlyph(status: SubagentRunStatus, pal: CardPalette): string {
-	if (status === "running") return paintRgb(pal.theme, pal.runningRgb, "◆");
-	if (status === "completed") return pal.theme.fg("success", "✓");
-	if (status === "failed") return pal.theme.fg("error", "✗");
-	if (status === "aborted") return pal.theme.fg("warning", "⊘");
-	return pal.theme.fg("warning", "⚠");
-}
-
-function formatStatusLabel(status: SubagentRunStatus): string {
-	if (status === "running") return t("subagent.status.running");
-	if (status === "completed") return t("subagent.status.completed");
-	if (status === "failed") return t("subagent.status.failed");
-	if (status === "aborted") return t("subagent.status.aborted");
-	return t("subagent.status.maxTurns");
-}
-
-function formatCountLabel(count: number, singularKey: "subagent.counter.turn" | "subagent.counter.tool", pluralKey: "subagent.counter.turns" | "subagent.counter.tools"): string {
-	return count === 1 ? t(singularKey, { count }) : t(pluralKey, { count });
-}
-
-function formatUsageSegments(usage: SubagentUsage): string[] {
-	const parts: string[] = [];
-	if (usage.input > 0 || usage.output > 0) {
-		parts.push(`↑${formatCompactTokens(usage.input)} ↓${formatCompactTokens(usage.output)}`);
-	}
-	if (usage.cacheRead > 0) {
-		parts.push(`R${formatCompactTokens(usage.cacheRead)}`);
-	}
-	if (usage.cost.total > 0) {
-		parts.push(`$${usage.cost.total.toFixed(4)}`);
-	}
-	return parts;
-}
-
-function formatModelBadge(
-	model: string | undefined,
-	thinking: string | undefined,
-	pal: CardPalette,
-): string {
-	if (!model) return "";
-	const inner = thinking ? `${model} · ${thinking}` : model;
-	return ` ${paintRgb(pal.theme, pal.badgeRgb, `[${inner}]`)}`;
-}
-
-function formatStepLine(step: SubagentToolStep, pal: CardPalette, avail: number): string {
-	const glyph =
-		step.status === "running"
-			? paintRgb(pal.theme, pal.runningRgb, "▸")
-			: step.status === "error"
-				? pal.theme.fg("error", "✗")
-				: pal.theme.fg("success", "✓");
-	const summary = truncateToWidth(stripTerminalSequences(step.summary), Math.max(1, avail - 2), "…");
-	const body =
-		step.status === "error"
-			? pal.theme.fg("error", summary)
-			: step.status === "running"
-				? paintRgb(pal.theme, pal.titleRgb, summary)
-				: paintRgb(pal.theme, pal.dimRgb, summary);
-	return `${glyph} ${body}`;
-}
-
-function pushWrappedRailLines(
-	out: string[],
-	text: string,
-	rail: string,
-	opts: { readonly avail: number; readonly paint: (line: string) => string; readonly maxLines?: number },
-): void {
-	const cleaned = stripTerminalSequences(text).replace(/\r\n?/gu, "\n").trimEnd();
-	if (!cleaned) return;
-	const wrapped: string[] = [];
-	for (const rawLine of cleaned.split("\n")) {
-		if (!rawLine) {
-			wrapped.push("");
-			continue;
-		}
-		for (const seg of wrapTextWithAnsi(rawLine, Math.max(1, opts.avail))) {
-			wrapped.push(seg);
-		}
-	}
-	const limit = opts.maxLines !== undefined ? Math.min(opts.maxLines, wrapped.length) : wrapped.length;
-	for (let i = 0; i < limit; i += 1) {
-		out.push(`${rail}${opts.paint(wrapped[i] ?? "")}`);
-	}
-	if (opts.maxLines !== undefined && wrapped.length > opts.maxLines) {
-		out.push(`${rail}${opts.paint("…")}`);
-	}
-}
 
 function resolveHeaderMeta(
 	args: SubagentCallArgsLike,
@@ -194,7 +58,7 @@ function resolveHeaderMeta(
 	readonly taskText: string;
 } {
 	const details = state.details;
-	if (details) {
+	if (details && !isSubagentBatchDetails(details)) {
 		return {
 			status: details.status,
 			role: details.roleLabel || t("subagent.role.general"),
@@ -220,6 +84,9 @@ function buildHeaderLines(
 	width: number,
 	pal: CardPalette,
 ): readonly string[] {
+	if (isSubagentBatchDetails(state.details) || Array.isArray(args.tasks)) {
+		return buildBatchHeaderLines(args, state, width, pal);
+	}
 	const safeWidth = Math.max(1, width);
 	const meta = resolveHeaderMeta(args, state);
 	const glyph = formatStatusGlyph(meta.status, pal);
@@ -283,19 +150,21 @@ function buildRunningBodyLines(
 	return out;
 }
 
-function pushPersistedOutputNotice(
+function pushOutputLinesOrPlaceholder(
 	out: string[],
-	details: SubagentRunDetails,
+	finalOutput: string,
 	rail: string,
-	avail: number,
-	pal: CardPalette,
+	opts: { readonly avail: number; readonly pal: CardPalette; readonly maxLines?: number },
 ): void {
-	if (!details.persistedOutputPath) return;
-	const notice = t("subagent.persistedHint", {
-		path: details.persistedOutputPath,
-		chars: details.totalOutputChars.toLocaleString("en-US"),
-	});
-	out.push(`${rail}${pal.theme.fg("warning", truncateToWidth(notice, Math.max(1, avail), "…"))}`);
+	if (finalOutput.trim()) {
+		pushWrappedRailLines(out, finalOutput, rail, {
+			avail: opts.avail,
+			paint: (line) => paintRgb(opts.pal.theme, opts.pal.bodyRgb, line),
+			maxLines: opts.maxLines,
+		});
+	} else {
+		out.push(`${rail}${paintRgb(opts.pal.theme, opts.pal.dimRgb, t("subagent.noOutput"))}`);
+	}
 }
 
 function buildCollapsedSettledLines(
@@ -312,14 +181,12 @@ function buildCollapsedSettledLines(
 			paint: (line) => pal.theme.fg("error", line),
 			maxLines: 2,
 		});
-	} else if (details.finalOutput.trim()) {
-		pushWrappedRailLines(out, details.finalOutput, rail, {
+	} else {
+		pushOutputLinesOrPlaceholder(out, details.finalOutput, rail, {
 			avail,
-			paint: (line) => paintRgb(pal.theme, pal.bodyRgb, line),
+			pal,
 			maxLines: COLLAPSED_PREVIEW_LINES,
 		});
-	} else {
-		out.push(`${rail}${paintRgb(pal.theme, pal.dimRgb, t("subagent.noOutput"))}`);
 	}
 
 	pushPersistedOutputNotice(out, details, rail, avail, pal);
@@ -359,22 +226,14 @@ function buildExpandedBodyLines(
 	}
 
 	out.push(`${rail}${sectionTitle(t("subagent.section.output"))}`);
-	if (details.finalOutput.trim()) {
-		pushWrappedRailLines(out, details.finalOutput, rail, {
-			avail,
-			paint: (line) => paintRgb(pal.theme, pal.bodyRgb, line),
-		});
-	} else {
-		out.push(`${rail}${paintRgb(pal.theme, pal.dimRgb, t("subagent.noOutput"))}`);
-	}
-
+	pushOutputLinesOrPlaceholder(out, details.finalOutput, rail, { avail, pal });
 	pushPersistedOutputNotice(out, details, rail, avail, pal);
 	out.push(`${rail}${buildFooterMeta(details, true, pal, avail)}`);
 	return out;
 }
 
 interface CacheKeySnapshot {
-	readonly details: SubagentRunDetails | undefined;
+	readonly details: SubagentDetails | undefined;
 	readonly expanded: boolean;
 	readonly isPartial: boolean;
 	readonly isError: boolean;
@@ -447,7 +306,11 @@ export function createSubagentResultComponent(
 	state: SubagentCardState,
 	meta?: SubagentResultRenderMeta,
 ): Component {
-	const details = isSubagentRunDetails(rawDetails) ? rawDetails : undefined;
+	const details: SubagentDetails | undefined = isSubagentBatchDetails(rawDetails)
+		? rawDetails
+		: isSubagentSingleDetails(rawDetails)
+			? rawDetails
+			: undefined;
 	const isError = meta?.isError === true;
 	const fallbackText = meta?.fallbackText;
 	const errFlag = isError || details?.status === "failed";
@@ -476,6 +339,9 @@ export function createSubagentResultComponent(
 						errFlag ? pal.theme.fg("error", line) : paintRgb(pal.theme, pal.bodyRgb, line),
 				});
 				return lines;
+			}
+			if (isSubagentBatchDetails(details)) {
+				return buildBatchBodyLines(details, options.expanded, rail, avail, pal);
 			}
 			if (options.expanded) return buildExpandedBodyLines(details, rail, avail, pal);
 			if (details.status === "running" || options.isPartial) {

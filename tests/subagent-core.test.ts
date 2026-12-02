@@ -26,8 +26,15 @@ import {
 	selectCapabilityExtensionSpecs,
 	SPILL_PREVIEW_CHARS,
 	SUBAGENT_DEPTH_ENV,
+	aggregateSubagentUsage,
+	formatSubagentBatchReport,
+	MAX_PARALLEL_SUBAGENT_TASKS,
+	MAX_SUBAGENT_CONCURRENCY,
+	normalizeSubagentToolInput,
 	type ExtensionCapabilityDescriptor,
 	type RawSubagentProfileDocument,
+	type SubagentBatchDetails,
+	type SubagentBatchItemDetails,
 	type SubagentModelCandidate,
 	type SubagentProfile,
 	type SubagentRunDetails,
@@ -1112,4 +1119,354 @@ describe("Subagent pure core — profile precedence, trust gating, resolution, a
 		expect(catalog).toContain("thinking");
 	});
 });
+
+describe("Subagent pure core — parallel batch validation, aggregation, and multi-task card (#53)", () => {
+	it("validates single vs batch payloads, rejects mixed payloads, and enforces 1..8 task bounds", () => {
+		expect(MAX_PARALLEL_SUBAGENT_TASKS).toBe(8);
+		expect(MAX_SUBAGENT_CONCURRENCY).toBe(4);
+
+		const validSingle = normalizeSubagentToolInput({
+			task: "  Inspect src/index.ts  ",
+			agent: "explorer",
+			model: "hydrogen",
+		});
+		expect(validSingle).toEqual({
+			ok: true,
+			mode: "single",
+			task: {
+				task: "Inspect src/index.ts",
+				agent: "explorer",
+				model: "hydrogen",
+				thinking: undefined,
+				cwd: undefined,
+			},
+		});
+
+		const emptySingle = normalizeSubagentToolInput({ task: "   " });
+		expect(emptySingle.ok).toBe(false);
+
+		const missingBoth = normalizeSubagentToolInput({});
+		expect(missingBoth.ok).toBe(false);
+
+		for (const mixed of [
+			{ task: "single", tasks: [{ task: "batch" }] },
+			{ agent: "explorer", tasks: [{ task: "batch" }] },
+			{ model: "neon", tasks: [{ task: "batch" }] },
+			{ thinking: "low", tasks: [{ task: "batch" }] },
+			{ cwd: "src", tasks: [{ task: "batch" }] },
+		]) {
+			const res = normalizeSubagentToolInput(mixed);
+			expect(res.ok).toBe(false);
+			if (!res.ok) {
+				expect(res.error.toLowerCase()).toContain("tasks");
+			}
+		}
+
+		const emptyBatch = normalizeSubagentToolInput({ tasks: [] });
+		expect(emptyBatch.ok).toBe(false);
+
+		const nineTasks = Array.from({ length: 9 }, (_, i) => ({ task: `Task ${i + 1}` }));
+		const oversizedBatch = normalizeSubagentToolInput({ tasks: nineTasks });
+		expect(oversizedBatch.ok).toBe(false);
+		if (!oversizedBatch.ok) {
+			expect(oversizedBatch.error).toContain("8");
+		}
+
+		const blankSlot = normalizeSubagentToolInput({
+			tasks: [{ task: "Valid task" }, { task: "   " }],
+		});
+		expect(blankSlot.ok).toBe(false);
+		if (!blankSlot.ok) {
+			expect(blankSlot.error).toContain("tasks[1]");
+		}
+
+		const eightTasks = Array.from({ length: 8 }, (_, i) => ({
+			task: `  Explore module ${i + 1}  `,
+			agent: i % 2 === 0 ? "explorer" : undefined,
+			model: i % 2 === 0 ? "hydrogen" : "neon",
+			thinking: "low",
+			cwd: `pkg-${i + 1}`,
+		}));
+		const validBatch = normalizeSubagentToolInput({ tasks: eightTasks });
+		expect(validBatch.ok).toBe(true);
+		if (validBatch.ok && validBatch.mode === "batch") {
+			expect(validBatch.tasks).toHaveLength(8);
+			expect(validBatch.tasks[0]).toEqual({
+				task: "Explore module 1",
+				agent: "explorer",
+				model: "hydrogen",
+				thinking: "low",
+				cwd: "pkg-1",
+			});
+			expect(validBatch.tasks[1]?.agent).toBeUndefined();
+			expect(validBatch.tasks[1]?.model).toBe("neon");
+		}
+	});
+
+	it("aggregates usage across tasks and formats structured per-task batch reports", () => {
+		const combinedUsage = aggregateSubagentUsage([
+			{
+				input: 300,
+				output: 120,
+				cacheRead: 40,
+				cacheWrite: 10,
+				totalTokens: 470,
+				cost: { input: 0.001, output: 0.002, cacheRead: 0.0001, cacheWrite: 0.0002, total: 0.0033 },
+			},
+			{
+				input: 500,
+				output: 200,
+				cacheRead: 60,
+				cacheWrite: 0,
+				totalTokens: 760,
+				cost: { input: 0.002, output: 0.003, cacheRead: 0.0002, cacheWrite: 0, total: 0.0052 },
+			},
+		]);
+
+		expect(combinedUsage.input).toBe(800);
+		expect(combinedUsage.output).toBe(320);
+		expect(combinedUsage.cacheRead).toBe(100);
+		expect(combinedUsage.cacheWrite).toBe(10);
+		expect(combinedUsage.totalTokens).toBe(1230);
+		expect(combinedUsage.cost.total).toBeCloseTo(0.0085, 6);
+
+		const makeItem = (
+			index: number,
+			overrides: Partial<SubagentBatchItemDetails>,
+		): SubagentBatchItemDetails => ({
+			index,
+			roleLabel: "explorer",
+			task: `Task ${index + 1}`,
+			cwd: "/repo",
+			status: "completed",
+			resolvedModel: "gemini-4-hydrogen",
+			resolvedThinking: "low",
+			planMode: false,
+			steps: [],
+			turns: 1,
+			maxTurns: 200,
+			toolCalls: 1,
+			elapsedMs: 400,
+			usage: createEmptySubagentUsage(),
+			finalOutput: `Output ${index + 1}`,
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 8,
+			...overrides,
+		});
+
+		const report = formatSubagentBatchReport([
+			{ item: makeItem(0, {}), reportText: "Found entrypoints in src/index.ts." },
+			{
+				item: makeItem(1, {
+					roleLabel: "qa",
+					resolvedModel: "gemini-4-neon",
+					status: "failed",
+					errorMessage: "Command failed with exit code 1",
+				}),
+				reportText: "[Subagent failed (exit code 1)]\nError: Command failed with exit code 1",
+			},
+			{
+				item: makeItem(2, {
+					roleLabel: "worker",
+					resolvedModel: "gemini-4-neon",
+					persistedOutputPath: "/tmp/spilled-2.md",
+				}),
+				reportText: "<persisted-output>\nFull output saved to: /tmp/spilled-2.md\n</persisted-output>",
+			},
+		]);
+
+		expect(report).toContain("2/3 succeeded");
+		expect(report).toContain("1 failed");
+		expect(report).toContain("Task 1/3");
+		expect(report).toContain("explorer");
+		expect(report).toContain("[gemini-4-hydrogen · low]");
+		expect(report).toContain("Found entrypoints in src/index.ts.");
+		expect(report).toContain("Task 2/3");
+		expect(report).toContain("Command failed with exit code 1");
+		expect(report).toContain("Task 3/3");
+		expect(report).toContain("/tmp/spilled-2.md");
+	});
+
+	it("renders live running, settled collapsed, and expanded multi-task batch cards with cache identity", async () => {
+		const { dark, light } = await loadPackageThemes();
+		const state: SubagentCardState = {};
+
+		const baseTask = (
+			index: number,
+			overrides: Partial<SubagentBatchItemDetails>,
+		): SubagentBatchItemDetails => ({
+			index,
+			roleLabel: "explorer",
+			task: `Inspect subsystem ${index + 1}`,
+			cwd: "/repo",
+			status: "pending",
+			resolvedModel: "gemini-4-hydrogen",
+			resolvedThinking: "low",
+			planMode: false,
+			steps: [],
+			turns: 0,
+			maxTurns: 200,
+			toolCalls: 0,
+			elapsedMs: 0,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+			...overrides,
+		});
+
+		const runningBatch: SubagentBatchDetails = {
+			mode: "batch",
+			status: "running",
+			planMode: true,
+			elapsedMs: 920,
+			usage: createEmptySubagentUsage(),
+			tasks: [
+				baseTask(0, {
+					status: "completed",
+					turns: 1,
+					toolCalls: 2,
+					elapsedMs: 500,
+					finalOutput: "Subsystem 1 uses clean boundaries.",
+					steps: [{ id: "s1", toolName: "read", summary: "read src/a.ts", status: "done" }],
+				}),
+				baseTask(1, {
+					roleLabel: "worker",
+					resolvedModel: "gemini-4-neon",
+					resolvedThinking: "medium",
+					status: "running",
+					turns: 1,
+					toolCalls: 3,
+					activeTool: {
+						id: "s2",
+						toolName: "grep",
+						summary: "grep registerTool in src/",
+						status: "running",
+					},
+					steps: [
+						{ id: "s2", toolName: "grep", summary: "grep registerTool in src/", status: "running" },
+					],
+				}),
+				baseTask(2, {
+					roleLabel: "qa",
+					resolvedModel: "gemini-4-neon",
+					resolvedThinking: "high",
+					status: "failed",
+					errorMessage: "Vitest exited with code 1",
+				}),
+				baseTask(3, {
+					roleLabel: "reviewer",
+					resolvedModel: "grok-carbon-1",
+					resolvedThinking: "high",
+					status: "pending",
+				}),
+				baseTask(4, {
+					roleLabel: "explorer",
+					status: "aborted",
+				}),
+			],
+		};
+
+		const runningRes = createSubagentResultComponent(
+			runningBatch,
+			{ expanded: false, isPartial: true },
+			dark,
+			state,
+		);
+		const runningCall = createSubagentCallComponent(
+			{ tasks: runningBatch.tasks.map((t) => ({ task: t.task, agent: t.roleLabel })) },
+			dark,
+			state,
+		);
+		const runningPlain = [...runningCall.render(110), ...runningRes.render(110)]
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+
+		expect(runningPlain).toContain("Parallel (5 tasks)");
+		expect(runningPlain).toContain("[Plan]");
+		expect(runningPlain).toContain("[gemini-4-hydrogen · low]");
+		expect(runningPlain).toContain("[gemini-4-neon · medium]");
+		expect(runningPlain).toContain("[grok-carbon-1 · high]");
+		expect(runningPlain).toContain("grep registerTool in src/");
+		expect(runningPlain).toContain("Pending");
+		expect(runningPlain).toContain("Failed");
+		expect(runningPlain).toContain("Aborted");
+
+		const settledBatch: SubagentBatchDetails = {
+			...runningBatch,
+			status: "completed",
+			elapsedMs: 2400,
+			usage: {
+				input: 1600,
+				output: 540,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 2140,
+				cost: { input: 0.002, output: 0.004, cacheRead: 0, cacheWrite: 0, total: 0.006 },
+			},
+			tasks: [
+				runningBatch.tasks[0]!,
+				baseTask(1, {
+					roleLabel: "worker",
+					resolvedModel: "gemini-4-neon",
+					resolvedThinking: "medium",
+					status: "completed",
+					turns: 2,
+					toolCalls: 3,
+					elapsedMs: 1800,
+					steps: [
+						{ id: "s2", toolName: "grep", summary: "grep registerTool in src/", status: "done" },
+					],
+					finalOutput: "Updated registration wiring.",
+					persistedOutputPath: "/tmp/worker-out.md",
+					totalOutputChars: 105_000,
+					usage: {
+						input: 1000,
+						output: 340,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 1340,
+						cost: { input: 0.001, output: 0.003, cacheRead: 0, cacheWrite: 0, total: 0.004 },
+					},
+				}),
+				runningBatch.tasks[2]!,
+			],
+		};
+
+		const collapsedComp = createSubagentResultComponent(
+			settledBatch,
+			{ expanded: false, isPartial: false },
+			light,
+			state,
+		);
+		const linesA = collapsedComp.render(110);
+		const linesB = collapsedComp.render(110);
+		expect(linesA).toBe(linesB);
+
+		const collapsedPlain = linesA.map((line) => stripTerminalSequences(line)).join("\n");
+		expect(collapsedPlain).toContain("Ctrl+O or click to expand");
+		expect(collapsedPlain).toContain("↑1.6k");
+		expect(collapsedPlain).toContain("↓540");
+
+		const expandedComp = createSubagentResultComponent(
+			settledBatch,
+			{ expanded: true, isPartial: false },
+			dark,
+			state,
+		);
+		const expandedPlain = expandedComp
+			.render(110)
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+		expect(expandedPlain).toContain("Inspect subsystem 1");
+		expect(expandedPlain).toContain("Inspect subsystem 2");
+		expect(expandedPlain).toContain("grep registerTool in src/");
+		expect(expandedPlain).toContain("Updated registration wiring.");
+		expect(expandedPlain).toContain("/tmp/worker-out.md");
+		expect(expandedPlain).toContain("Vitest exited with code 1");
+		expect(expandedPlain).toContain("↑1.0k");
+		expect(expandedPlain).toContain("Ctrl+O or click to collapse");
+	});
+});
+
 

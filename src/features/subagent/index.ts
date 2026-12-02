@@ -3,6 +3,12 @@ import { Type } from "typebox";
 import { t } from "../../shared/i18n.ts";
 import { getSessionWorkflow } from "../../shared/session-workflow.ts";
 import {
+	normalizeSubagentToolInput,
+	type SubagentDetails,
+	type SubagentTaskInput,
+} from "./batch.ts";
+import { runSubagentBatch, type PreparedSubagentTask } from "./batch-runner.ts";
+import {
 	getCapturedCapabilityExtensionSpecs,
 	installSubagentCapabilityCapture,
 } from "./capability-capture.ts";
@@ -17,7 +23,7 @@ import {
 	resolveSubagentModelAndThinking,
 	resolveSubagentProfile,
 	type SubagentModelCandidate,
-	type SubagentRunDetails,
+	type SubagentProfile,
 } from "./core.ts";
 import {
 	discoverSubagentProfiles,
@@ -34,10 +40,9 @@ export {
 	type SubagentSpawnRequest,
 };
 
-const subagentParameters = Type.Object({
-	task: Type.String({
-		description: "Self-contained task prompt for the delegated Subagent.",
-	}),
+const TASK_PROMPT_DESCRIPTION = "Self-contained task prompt for the delegated Subagent.";
+
+const subagentOptionalTaskFields = {
 	agent: Type.Optional(
 		Type.String({
 			description:
@@ -61,7 +66,78 @@ const subagentParameters = Type.Object({
 			description: "Optional working directory resolved relative to the current session cwd.",
 		}),
 	),
+};
+
+const subagentTaskItemSchema = Type.Object({
+	task: Type.String({ description: TASK_PROMPT_DESCRIPTION }),
+	...subagentOptionalTaskFields,
 });
+
+const subagentParameters = Type.Object({
+	task: Type.Optional(Type.String({ description: TASK_PROMPT_DESCRIPTION })),
+	...subagentOptionalTaskFields,
+	tasks: Type.Optional(
+		Type.Array(subagentTaskItemSchema, {
+			description:
+				"Optional parallel batch of 1..8 independent Subagent tasks (max concurrency 4).",
+		}),
+	),
+});
+
+interface SubagentPrepareEnv {
+	readonly sessionCwd: string;
+	readonly profiles: readonly SubagentProfile[];
+	readonly availableModels: readonly SubagentModelCandidate[];
+	readonly parentModel: SubagentModelCandidate | undefined;
+	readonly parentThinking: string | undefined;
+	readonly sessionPlanMode: boolean;
+}
+
+function prepareSingleSubagentTask(
+	spec: SubagentTaskInput,
+	env: SubagentPrepareEnv,
+): PreparedSubagentTask {
+	const profileRes = resolveSubagentProfile(spec.agent, env.profiles);
+	if (!profileRes.ok) {
+		throw new Error(profileRes.error);
+	}
+
+	const cwdRes = resolveSubagentWorkingDir(env.sessionCwd, spec.cwd);
+	if (!cwdRes.ok) {
+		throw new Error(cwdRes.error);
+	}
+
+	const modelRes = resolveSubagentModelAndThinking({
+		callModel: spec.model,
+		callThinking: spec.thinking,
+		profileModel: profileRes.profile?.model,
+		profileThinking: profileRes.profile?.thinking,
+		parentModel: env.parentModel,
+		parentThinking: env.parentThinking,
+		availableModels: env.availableModels,
+	});
+	if (!modelRes.ok) {
+		throw new Error(modelRes.error);
+	}
+
+	const planMode = env.sessionPlanMode || profileRes.profile?.permissionMode === "plan";
+	const capabilityExtensions = getCapturedCapabilityExtensionSpecs({
+		disableMcp: profileRes.profile?.disableMcp,
+	});
+
+	return {
+		task: spec.task,
+		agent: profileRes.profile?.name,
+		roleLabel: profileRes.roleLabel,
+		profile: profileRes.profile,
+		cwd: cwdRes.cwd,
+		capabilityExtensions,
+		modelSpec: modelRes.modelSpec,
+		modelDisplay: modelRes.modelDisplay,
+		thinking: modelRes.thinking,
+		planMode,
+	};
+}
 
 function toModelCandidate(model: {
 	readonly provider: string;
@@ -78,59 +154,35 @@ function toModelCandidate(model: {
 }
 
 function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>): void {
-	pi.registerTool<typeof subagentParameters, SubagentRunDetails | undefined>({
+	pi.registerTool<typeof subagentParameters, SubagentDetails | undefined>({
 		name: "subagent",
 		label: t("subagent.label"),
 		description:
-			"Delegate a self-contained task to an isolated Subagent with a clean context window, optional Agent Profile (e.g. read-only explorer), and optional per-call model/thinking overrides.",
+			"Delegate a self-contained task (or a parallel batch of 1..8 independent tasks, max concurrency 4) to isolated Subagents with clean context windows, optional Agent Profiles (e.g. read-only explorer), and optional per-call model/thinking overrides.",
 		promptSnippet:
-			"Delegate a self-contained task to an isolated Subagent (optional agent profile, model, thinking, cwd)",
+			"Delegate a self-contained task or parallel tasks[] batch (1..8, max concurrency 4) to isolated Subagents (optional agent profile, model, thinking, cwd)",
 		promptGuidelines: [
 			'Use agent: "explorer" for fast read-only codebase reconnaissance; omit agent for general-purpose execution.',
 			'Override model and thinking per call (for example model: "hydrogen", model: "neon:high", or model: "provider/id") when a subtask benefits from a different model.',
+			"Use tasks[] (1..8 independent tasks, max concurrency 4) to run parallel research or isolated checks in a single call.",
 		],
 		parameters: subagentParameters,
 		exposure: "model-only",
 		renderShell: "self",
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
-			const task = params.task.trim();
-			if (!task) {
-				throw new Error("Subagent task must be a non-empty string.");
+			const normalized = normalizeSubagentToolInput(params);
+			if (!normalized.ok) {
+				throw new Error(normalized.error);
 			}
 
-			const profiles = discoverSubagentProfiles(ctx.cwd, ctx.isProjectTrusted());
-			const profileRes = resolveSubagentProfile(params.agent, profiles);
-			if (!profileRes.ok) {
-				throw new Error(profileRes.error);
-			}
-
-			const cwdRes = resolveSubagentWorkingDir(ctx.cwd, params.cwd);
-			if (!cwdRes.ok) {
-				throw new Error(cwdRes.error);
-			}
-
-			const availableModels = ctx.modelRegistry.getAvailable().map(toModelCandidate);
-			const parentModel = ctx.model ? toModelCandidate(ctx.model) : undefined;
-			const parentThinking = ctx.thinkingLevel ?? pi.getThinkingLevel?.();
-
-			const modelRes = resolveSubagentModelAndThinking({
-				callModel: params.model,
-				callThinking: params.thinking,
-				profileModel: profileRes.profile?.model,
-				profileThinking: profileRes.profile?.thinking,
-				parentModel,
-				parentThinking,
-				availableModels,
-			});
-			if (!modelRes.ok) {
-				throw new Error(modelRes.error);
-			}
-
-			const planMode =
-				getSessionWorkflow().mode === "plan" || profileRes.profile?.permissionMode === "plan";
-			const capabilityExtensions = getCapturedCapabilityExtensionSpecs({
-				disableMcp: profileRes.profile?.disableMcp,
-			});
+			const prepareEnv: SubagentPrepareEnv = {
+				sessionCwd: ctx.cwd,
+				profiles: discoverSubagentProfiles(ctx.cwd, ctx.isProjectTrusted()),
+				availableModels: ctx.modelRegistry.getAvailable().map(toModelCandidate),
+				parentModel: ctx.model ? toModelCandidate(ctx.model) : undefined,
+				parentThinking: ctx.thinkingLevel ?? pi.getThinkingLevel?.(),
+				sessionPlanMode: getSessionWorkflow().mode === "plan",
+			};
 
 			const controller = new AbortController();
 			activeRuns.add(controller);
@@ -138,26 +190,26 @@ function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>
 				? AbortSignal.any([signal, controller.signal])
 				: controller.signal;
 
-			try {
-				const result = await runSingleSubagent({
-					task,
-					agent: profileRes.profile?.name,
-					roleLabel: profileRes.roleLabel,
-					profile: profileRes.profile,
-					cwd: cwdRes.cwd,
-					capabilityExtensions,
-					modelSpec: modelRes.modelSpec,
-					modelDisplay: modelRes.modelDisplay,
-					thinking: modelRes.thinking,
-					planMode,
-					signal: effectiveSignal,
-					onUpdate: (details) => {
-						onUpdate?.({
-							content: [{ type: "text", text: details.finalOutput || t("subagent.running") }],
-							details,
-						});
-					},
+			const emitProgress = (details: SubagentDetails, previewText?: string) => {
+				onUpdate?.({
+					content: [{ type: "text", text: previewText || t("subagent.running") }],
+					details,
 				});
+			};
+
+			try {
+				const result =
+					normalized.mode === "single"
+						? await runSingleSubagent({
+								...prepareSingleSubagentTask(normalized.task, prepareEnv),
+								signal: effectiveSignal,
+								onUpdate: (details) => emitProgress(details, details.finalOutput),
+							})
+						: await runSubagentBatch({
+								tasks: normalized.tasks.map((spec) => prepareSingleSubagentTask(spec, prepareEnv)),
+								signal: effectiveSignal,
+								onUpdate: (details) => emitProgress(details),
+							});
 
 				return {
 					content: [{ type: "text", text: result.text }],
