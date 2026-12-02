@@ -29,7 +29,6 @@
 		"src/features/tool-calls/nested.ts",
 		"src/features/tool-calls/runtime.ts",
 		"src/features/transcript/thinking-core.ts",
-		"src/features/transcript/user-prompt.ts",
 		"src/shared/animation-scheduler.ts",
 		"src/shared/ansi.ts",
 		"src/shared/i18n.ts",

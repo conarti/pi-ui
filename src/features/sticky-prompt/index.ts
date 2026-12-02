@@ -22,8 +22,8 @@ import { t } from "../../shared/i18n.ts";
 import type {
 	IndexedTurn,
 	StickyDisplayMode,
-	TranscriptTurnIndex,
-} from "../../shared/turn-index.ts";
+	TurnViewport,
+} from "../../shared/turn-viewport.ts";
 import {
 	renderUserPromptCardLines,
 	type PromptPillHitTarget,
@@ -93,7 +93,7 @@ export class StickyPromptBar implements Component {
 
 	constructor(
 		private readonly shell: FullscreenShellContext,
-		private readonly turnIndex: TranscriptTurnIndex,
+		private readonly turnIndex: TurnViewport,
 		readonly config: StickyPromptConfig,
 	) {}
 
@@ -288,7 +288,7 @@ export class StickyPromptBar implements Component {
 				messageId: selection.activeTurn.id,
 				timestamp: selection.activeTurn.timestamp,
 				skills: selection.activeTurn.skills,
-				reconstructedPrompt: selection.activeTurn.reconstructedPrompt,
+				userBodyText: selection.activeTurn.userBodyText,
 			},
 		);
 

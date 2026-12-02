@@ -7,7 +7,7 @@ import {
 	extractSkillInvocations,
 	renderStyledSkillChip,
 	type ParsedSkillInvocation,
-} from "../../shared/turn-index.ts";
+} from "../../shared/turn-skill-format.ts";
 import { extensionForImageMime } from "./clipboard.ts";
 import { getActivePromptChipRegistry, type PromptChipRegistry } from "./registry.ts";
 import {
