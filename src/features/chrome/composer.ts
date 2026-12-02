@@ -27,7 +27,7 @@ import {
 	PI_UI_OWNER_ID,
 	registerSlotOwnershipChangeListener,
 } from "../slot-arbitration/index.ts";
-import { registerSessionActions, runAppAction } from "../../shared/ui-action-bridge.ts";
+import { hasSessionAction, registerSessionActions, runAppAction } from "../../shared/ui-action-bridge.ts";
 import { sanitizePromptDraftOrHistoryText } from "../prompt-chips/index.ts";
 import { computeChipAutoSpaceInsertion } from "./composer-atomic-nav.ts";
 import * as core from "./composer-draft-core.ts";
@@ -153,7 +153,18 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		this.transientHint = undefined;
 	}
 
-	dispose(): void { this.clearTransientHint(); }
+	private disposeSessionActions: (() => void) | undefined;
+
+	bindSessionActions(dispose: () => void): void {
+		this.disposeSessionActions?.();
+		this.disposeSessionActions = dispose;
+	}
+
+	dispose(): void {
+		this.clearTransientHint();
+		this.disposeSessionActions?.();
+		this.disposeSessionActions = undefined;
+	}
 
 	private emitPointerOrCursorChange(
 		mode: "preserve-pointer" | "clear-pointer" | "clear-hover" | core.ComposerPointerSnapshot,
@@ -746,12 +757,19 @@ export function mountComposer(pi: ExtensionAPI, ctx: ExtensionContext): void {
 	installMidTurnQueueUi(() => ctx.ui.theme);
 	bindComposerWorkingIndicator(ctx);
 
+	let disposeComposerActions: (() => void) | undefined;
+	const clearComposerActions = () => {
+		disposeComposerActions?.();
+		disposeComposerActions = undefined;
+	};
+
 	const previousFactory = ei.resolveUpstreamEditorFactory(pi, ctx);
 	const factory: NonNullable<ei.EditorFactory> = (
 		tui: TUI,
 		editorTheme: EditorTheme,
 		keybindings: KeybindingsManager,
 	) => {
+		clearComposerActions();
 		const deps: PiUiComposerDeps = { pi, ctx, getTheme: () => ctx.ui.theme };
 		const existing = previousFactory?.(tui, editorTheme, keybindings);
 		const editor =
@@ -759,8 +777,8 @@ export function mountComposer(pi: ExtensionAPI, ctx: ExtensionContext): void {
 				? (existing.updateDeps(deps), existing)
 				: new PiUiComposerEditor(tui, editorTheme, keybindings, deps);
 		setActiveComposerEditor(editor);
-		registerSessionActions({
-			requestRender: () => tui.requestRender(),
+		const disposeActions = registerSessionActions({
+			...(hasSessionAction("requestRender") ? {} : { requestRender: () => tui.requestRender() }),
 			runAppAction: (actionId: string): boolean => {
 				const handler = editor.actionHandlers.get(actionId as AppKeybinding);
 				if (typeof handler === "function") {
@@ -770,6 +788,8 @@ export function mountComposer(pi: ExtensionAPI, ctx: ExtensionContext): void {
 				return false;
 			},
 		});
+		disposeComposerActions = disposeActions;
+		editor.bindSessionActions(disposeActions);
 		return editor;
 	};
 	ei.tagComposerFactoryOrigin(factory, previousFactory);
@@ -777,6 +797,7 @@ export function mountComposer(pi: ExtensionAPI, ctx: ExtensionContext): void {
 	registerSlotOwnershipChangeListener("composer.editorSlot", (slotId, ownerId) => {
 		if (slotId !== "editor") return;
 		if (ownerId !== PI_UI_OWNER_ID) {
+			clearComposerActions();
 			getActiveComposerEditor()?.dispose();
 			setActiveComposerEditor(undefined);
 		}

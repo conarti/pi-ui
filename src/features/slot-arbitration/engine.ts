@@ -1,8 +1,4 @@
-import type {
-	ExtensionContext,
-	ExtensionShortcut,
-	ExtensionUIContext,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
@@ -97,7 +93,7 @@ function getOrInitWeakEntry<K extends object, V>(map: WeakMap<K, V>, key: K, cre
 	return entry;
 }
 
-class SessionArbitrationController {
+class SessionArbitrationController implements NamedResolutionContext {
 	private rawSlots: RawUiSlotMethods = {};
 	private readonly ownerIdsByExt = new WeakMap<RunnerExtensionRecord, string>();
 	private readonly extsByOwnerId = new Map<string, RunnerExtensionRecord>();
@@ -130,19 +126,10 @@ class SessionArbitrationController {
 	private modalOpen = false;
 	private disposed = false;
 
-	private readonly resolutionContext: NamedResolutionContext;
+	constructor(private readonly runner: RunnerLike) {}
 
-	constructor(private readonly runner: RunnerLike) {
-		this.resolutionContext = {
-			syncExtensionsAndWrap: () => this.syncExtensionsAndWrap(),
-			getExtensions: () => this.getExtensions(),
-			getPiUiExtension: () => this.getPiUiExtension(),
-			getThirdPartyExtensions: () => this.getThirdPartyExtensions(),
-			getOwnerId: (ext) => this.getOwnerId(ext),
-			resolveActiveOwner: (slotId, candidates) => this.resolveActiveOwner(slotId, candidates),
-			wrapContextForExtension: (ctx, ext) => this.wrapContextForExtension(ctx, ext),
-			createContext: () => this.runner.createContext?.(),
-		};
+	createContext(): ExtensionContext | undefined {
+		return this.runner.createContext?.();
 	}
 
 	bindRawUi(ui: ExtensionUIContext | undefined): void {
@@ -160,15 +147,15 @@ class SessionArbitrationController {
 		this.syncExtensionsAndWrap();
 	}
 
-	private getExtensions(): RunnerExtensionRecord[] {
+	getExtensions(): RunnerExtensionRecord[] {
 		return getRunnerExtensions(this.runner);
 	}
 
-	private getPiUiExtension(): RunnerExtensionRecord | undefined {
+	getPiUiExtension(): RunnerExtensionRecord | undefined {
 		return this.getExtensions().find((ext) => isPiUiExtension(ext));
 	}
 
-	private getThirdPartyExtensions(): RunnerExtensionRecord[] {
+	getThirdPartyExtensions(): RunnerExtensionRecord[] {
 		return this.getExtensions().filter(
 			(ext) => !isPiUiExtension(ext) && !isBuiltinExtension(ext) && !isSupersededExtension(ext),
 		);
@@ -519,37 +506,6 @@ class SessionArbitrationController {
 		if (!shown) this.schedulePromptIfUnsettled(100);
 	}
 
-	resolveCommandsHook(original: () => unknown[]): unknown[] {
-		return resolveContendedCommands(this.resolutionContext, original);
-	}
-
-	async dispatchLocalShortcut(chord: LocallyDispatchedShortcut): Promise<void> {
-		await dispatchLocalContendedShortcut(this.resolutionContext, chord);
-	}
-
-	resolveShortcutsHook(
-		resolvedKeybindings: unknown,
-		original: (kb: unknown) => Map<string, ExtensionShortcut>,
-	): Map<string, ExtensionShortcut> {
-		return resolveContendedShortcuts(this.resolutionContext, resolvedKeybindings, original);
-	}
-
-	resolveRendererHook(
-		field: "messageRenderers" | "entryRenderers",
-		customType: string,
-		original: (type: string) => unknown,
-	): unknown {
-		return resolveContendedRenderer(this.resolutionContext, field, customType, original);
-	}
-
-	resolveToolRenderersHook(
-		toolName: string,
-		base: () => unknown,
-		original: (name: string, baseFn: () => unknown) => unknown,
-	): unknown {
-		return resolveContendedToolRenderers(this.resolutionContext, toolName, base, original);
-	}
-
 	applySlotOwnershipUpdates(
 		updates: Readonly<Record<string, string>>,
 		options?: { readonly replace?: boolean },
@@ -641,30 +597,34 @@ function createRunnerDelegate(): RunnerArbitrationDelegate {
 			return invokeOriginal();
 		},
 		resolveRegisteredCommands(runner, invokeOriginal) {
-			return getOrCreateController(runner).resolveCommandsHook(invokeOriginal);
+			return resolveContendedCommands(getOrCreateController(runner), invokeOriginal);
 		},
 		getShortcuts(runner, resolvedKeybindings, invokeOriginal) {
-			return getOrCreateController(runner).resolveShortcutsHook(
+			return resolveContendedShortcuts(
+				getOrCreateController(runner),
 				resolvedKeybindings,
 				invokeOriginal,
 			);
 		},
 		getMessageRenderer(runner, customType, invokeOriginal) {
-			return getOrCreateController(runner).resolveRendererHook(
+			return resolveContendedRenderer(
+				getOrCreateController(runner),
 				"messageRenderers",
 				customType,
 				invokeOriginal,
 			);
 		},
 		getEntryRenderer(runner, customType, invokeOriginal) {
-			return getOrCreateController(runner).resolveRendererHook(
+			return resolveContendedRenderer(
+				getOrCreateController(runner),
 				"entryRenderers",
 				customType,
 				invokeOriginal,
 			);
 		},
 		resolveToolRenderers(runner, toolName, base, invokeOriginal) {
-			return getOrCreateController(runner).resolveToolRenderersHook(
+			return resolveContendedToolRenderers(
+				getOrCreateController(runner),
 				toolName,
 				base,
 				invokeOriginal,
@@ -721,7 +681,9 @@ export async function showSlotArbitrationModal(
 }
 
 export async function dispatchLocalShortcut(chord: LocallyDispatchedShortcut): Promise<void> {
-	await getArbitrationState().activeController?.dispatchLocalShortcut(chord);
+	const ctrl = getArbitrationState().activeController;
+	if (!ctrl) return;
+	await dispatchLocalContendedShortcut(ctrl, chord);
 }
 
 export function registerSlotOwnershipChangeListener(

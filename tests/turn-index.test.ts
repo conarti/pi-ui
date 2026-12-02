@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,8 @@ import type { OutlineRailComponent } from "../src/features/outline-rail/rail-vie
 import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
+import { TranscriptTurnIndex } from "../src/shared/turn-index.ts";
+import { reconstructTurnPromptText } from "../src/features/prompt-chips/index.ts";
 import {
 	createInteractiveHarness,
 	fauxAssistantMessage,
@@ -586,5 +588,62 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 		expect(pinnedText).toContain("+4 lines");
 		expect(pinnedText).not.toContain("6. Sixth line of tall prompt");
 		expect(pinnedText).not.toContain("7. Seventh line of tall prompt");
+	});
+
+	it("preserves preceding <skill> metadata on mounted UserMessageComponent turns before branch entry hydration", async () => {
+		const tmpCwd = mkdtempSync(join(tmpdir(), "pi-ui-mounted-skill-turn-"));
+		try {
+			const skillDir = join(tmpCwd, ".agents", "skills", "mounted-skill");
+			mkdirSync(skillDir, { recursive: true });
+			writeFileSync(
+				join(skillDir, "SKILL.md"),
+				[
+					"---",
+					"name: mounted-skill",
+					"description: Verify mounted skill turn projection",
+					"---",
+					"# Mounted Skill",
+					"",
+					"Skill body.",
+				].join("\n"),
+				"utf8",
+			);
+
+			harness = await createInteractiveHarness({
+				theme: "dark",
+				cwd: tmpCwd,
+				additionalSkillPaths: [skillDir],
+				width: 110,
+				height: 24,
+				responses: [fauxAssistantMessage("Done.")],
+			});
+
+			await harness.typeText("/skill:mounted-skill inspect mounted turn");
+			await harness.submitDraft();
+			await harness.waitForIdle();
+
+			const rt = getActiveHostRuntime()!;
+			const preHydrationIndex = new TranscriptTurnIndex({
+				shell: {
+					tui: rt.tui,
+					scroll: rt.scroll!,
+					theme: () => rt.theme(),
+					keybindings: rt.keybindings!,
+					requestRender: () => rt.requestRender(),
+				},
+				getBranch: () => [],
+				reconstructPrompt: reconstructTurnPromptText,
+				cwd: tmpCwd,
+			});
+
+			const mountedTurns = preHydrationIndex.getTurns(110);
+			expect(mountedTurns).toHaveLength(1);
+			expect(mountedTurns[0]!.skills.map((s) => s.name)).toEqual(["mounted-skill"]);
+			expect(mountedTurns[0]!.reconstructedPrompt).toBe("/mounted-skill · inspect mounted turn");
+			expect(mountedTurns[0]!.previewText).toBe("/mounted-skill · inspect mounted turn");
+			expect(mountedTurns[0]!.title).toBe("/mounted-skill · inspect mounted turn");
+		} finally {
+			rmSync(tmpCwd, { recursive: true, force: true });
+		}
 	});
 });

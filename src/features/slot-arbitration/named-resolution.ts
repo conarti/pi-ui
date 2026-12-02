@@ -115,7 +115,7 @@ export function resolveContendedCommands(
 		"command",
 		ctx.getPiUiExtension(),
 		ctx.getThirdPartyExtensions(),
-		ctx.getOwnerId,
+		(ext) => ctx.getOwnerId(ext),
 	);
 	if (contended.size === 0) return original();
 
@@ -155,7 +155,7 @@ export async function dispatchLocalContendedShortcut(
 		"shortcut",
 		piUiExt,
 		ctx.getThirdPartyExtensions(),
-		ctx.getOwnerId,
+		(ext) => ctx.getOwnerId(ext),
 	).get(chord);
 	const active = ctx.resolveActiveOwner(`shortcut:${chord}`, contenders?.keys());
 	const winner = contenders?.get(active) ?? piUiExt;
@@ -250,7 +250,7 @@ export function resolveContendedShortcuts(
 		"shortcut",
 		piUiExt,
 		ctx.getThirdPartyExtensions(),
-		ctx.getOwnerId,
+		(ext) => ctx.getOwnerId(ext),
 	);
 	/* Локальные обработчики учитывают фокус и состояние вставки; хост не должен вызывать их повторно. */
 	const localChords = new Set<string>(LOCALLY_DISPATCHED_SHORTCUTS);
@@ -295,7 +295,7 @@ export function resolveContendedRenderer(
 		field,
 		ctx.getPiUiExtension(),
 		ctx.getThirdPartyExtensions(),
-		ctx.getOwnerId,
+		(ext) => ctx.getOwnerId(ext),
 	).get(customType);
 	if (!contenders) return original(customType);
 
@@ -344,7 +344,7 @@ export function resolveContendedToolRenderers(
 		"toolRenderer",
 		ctx.getPiUiExtension(),
 		ctx.getThirdPartyExtensions(),
-		ctx.getOwnerId,
+		(ext) => ctx.getOwnerId(ext),
 	).get(toolName);
 	if (!contenders) return original(toolName, base);
 

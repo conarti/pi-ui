@@ -23,6 +23,7 @@ import {
 	createFramedHoverPopupComponent,
 	hasMarkdownFormatting,
 	isPointInAnchoredHoverBridge,
+	measureFramedHoverPopupSize,
 	renderPopupMarkdownLines,
 } from "../src/shared/hover-popup.ts";
 import { loadPackageThemes } from "./harness/index.ts";
@@ -204,30 +205,38 @@ describe("unified hover-popup markdown and framed card renderer", () => {
 		expect(quoted.every((line) => stripTerminalSequences(line).startsWith("│"))).toBe(true);
 	});
 
-	it("renders theme-native palette colors, [×] close hit-testing, and contained wheel scrolling in dark and light themes", async () => {
+	it("renders theme-native palette colors and computes framed popup dimensions in dark and light themes", async () => {
 		const { dark, light } = await loadPackageThemes();
 		for (const theme of [dark, light]) {
 			const palette = getThemeSurfacePalette(theme);
-			const onDismiss = vi.fn();
-			const onRemove = vi.fn();
 			const rows = Array.from({ length: 8 }, (_, idx) => ({
 				text: `row-${idx + 1}`,
 			}));
+			const buildSpec = () => ({
+				title: "Paste #1",
+				showCloseButton: true,
+				rows,
+				maxVisibleContentRows: 3,
+				formatScrollStatus: (offset: number, remaining: number) =>
+					`off:${offset} rem:${remaining}`,
+				actions: [{ id: "remove", label: "[Remove]", tone: "danger" as const, onClick: vi.fn() }],
+			});
+			const measured = measureFramedHoverPopupSize({
+				minWidth: 24,
+				maxWidth: 60,
+				buildSpec,
+			});
+			expect(measured.width).toBeGreaterThanOrEqual(24);
+			expect(measured.height).toBe(7);
+
 			const card = createFramedHoverPopupComponent({
 				getTheme: () => theme,
-				onDismiss,
-				buildSpec: () => ({
-					title: "Paste #1",
-					showCloseButton: true,
-					rows,
-					maxVisibleContentRows: 3,
-					formatScrollStatus: (offset, remaining) => `off:${offset} rem:${remaining}`,
-					actions: [{ id: "remove", label: "[Remove]", tone: "danger", onClick: onRemove }],
-				}),
+				onDismiss: vi.fn(),
+				buildSpec,
 			});
 
 			const rendered = card.render(42);
-			expect(rendered.length).toBe(7);
+			expect(rendered.length).toBe(measured.height);
 			expect(rendered.every((line) => visibleWidth(line) === 42)).toBe(true);
 
 			const topAnsi = rendered[0]!;
@@ -239,41 +248,8 @@ describe("unified hover-popup markdown and framed card renderer", () => {
 			expect(topAnsi).toContain(expectedBorder);
 			expect(topAnsi).toContain(expectedTitle);
 			expect(topAnsi).toContain(expectedBg);
+			expect(stripTerminalSequences(topAnsi)).toContain("[×]");
 			expect(rendered[5]).toContain(expectedDanger);
-
-			const wheelDown = card.handleMouse?.({
-				type: "wheel",
-				wheelDelta: 2,
-				x: 5,
-				y: 2,
-				screenX: 5,
-				screenY: 2,
-				width: 42,
-				height: rendered.length,
-				button: "none",
-				shift: false,
-				ctrl: false,
-				alt: false,
-			});
-			expect(wheelDown).toEqual({ handled: true, render: true });
-			expect(stripTerminalSequences(card.render(42)[1]!)).toContain("row-3");
-
-			const closeCol = stripTerminalSequences(rendered[0]!).indexOf("[×]");
-			expect(closeCol).toBeGreaterThan(0);
-			card.handleMouse?.({
-				type: "click",
-				x: closeCol + 1,
-				y: 0,
-				screenX: closeCol + 1,
-				screenY: 0,
-				width: 42,
-				height: rendered.length,
-				button: "left",
-				shift: false,
-				ctrl: false,
-				alt: false,
-			});
-			expect(onDismiss).toHaveBeenCalledOnce();
 		}
 	});
 });

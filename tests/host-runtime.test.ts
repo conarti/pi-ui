@@ -477,7 +477,6 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		probeHandle.hide();
 		pruneOrphanedProbeOverlays(runtime.tui, false);
 
-		/* Открытие реальной Command Palette регистрируется как getTopmostVisibleOverlay */
 		await harness.sendInput("\x0b");
 		expect(getTopmostVisibleOverlay(runtime.tui)).toBeDefined();
 		await harness.sendInput("\x1b");

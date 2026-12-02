@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Editor, isKeyRelease } from "@earendil-works/pi-tui";
 import { registerAskUserFeature } from "./features/ask-user/index.ts";
 import {
@@ -54,10 +54,13 @@ import { registerTranscriptFeature } from "./features/transcript/index.ts";
 import { bindChatContainerMargins } from "./shared/host-margins.ts";
 import { acquireHostRuntime, disposeActiveHostRuntime, getActiveHostRuntime } from "./shared/host-runtime.ts";
 import { getFocusedHostComponent } from "./shared/host-tui-tree.ts";
+import { dismissTransientHoverPopupsOnEscape } from "./shared/hover-popup.ts";
 import { t } from "./shared/i18n.ts";
 import { installKeyboardLayoutSupport, matchesLayoutChord } from "./shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "./shared/modal-card.ts";
 import {
+	getPiUiConfigVersion,
+	getPiUiRenderPassId,
 	loadPiUiUserConfig,
 	syncThinkingCycleKeybinding,
 	updatePiUiUserConfig,
@@ -68,7 +71,7 @@ import {
 	requestRender,
 	resetSessionActionBus,
 } from "./shared/ui-action-bridge.ts";
-import { TranscriptTurnIndex } from "./shared/turn-index.ts";
+import { setActiveTurnIndex, TranscriptTurnIndex } from "./shared/turn-index.ts";
 
 function registerUnifiedConfigCommands(pi: ExtensionAPI): void {
 	const toggleChoices = ["on", "off", "status"] as const;
@@ -170,6 +173,46 @@ const ORDERED_FEATURE_REGISTRARS: ReadonlyArray<(api: ExtensionAPI) => void> = [
 	registerPromptSuggestionFeature,
 ];
 
+function mountFullscreenViewportSlots(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	hostRuntime: Awaited<ReturnType<typeof acquireHostRuntime>>,
+	onActiveStickyBarChange: (bar: StickyPromptBar | undefined) => void,
+): (() => void) | undefined {
+	return hostRuntime?.mountViewportSlots((shell) => {
+		const turnIndex = new TranscriptTurnIndex({
+			shell,
+			getBranch: () => ctx.sessionManager.getBranch(),
+			reconstructPrompt: reconstructTurnPromptText,
+			getReconstructVersion: () => getActivePromptChipRegistry().version,
+			getTimestampFormat: () => loadPiUiUserConfig().timestamps,
+			getConfigVersion: getPiUiConfigVersion,
+			getRenderPassId: getPiUiRenderPassId,
+			cwd: ctx.cwd,
+		});
+		setActiveTurnIndex(turnIndex);
+
+		const stickyBar = new StickyPromptBar(shell, turnIndex, getStickyConfig());
+		onActiveStickyBarChange(stickyBar);
+
+		const origStickyDispose = stickyBar.dispose.bind(stickyBar);
+		stickyBar.dispose = () => {
+			onActiveStickyBarChange(undefined);
+			setActiveTurnIndex(undefined);
+			origStickyDispose();
+		};
+
+		const pinnedHeader = createPinnedSessionHeaderSlot(pi, ctx);
+		const outlineRail = createOutlineRailSlot(ctx, shell, turnIndex);
+
+		return {
+			pinnedHeader,
+			topSlot: stickyBar,
+			rightRail: outlineRail,
+		};
+	});
+}
+
 export default function conartiPiUi(pi: ExtensionAPI): void {
 	/* Устанавливаем динамический арбитраж слотов и захват headless-расширений Subagent до остальных подсистем */
 	registerSlotArbitrationFeature(pi);
@@ -189,11 +232,17 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 	});
 
 	/* 0. Получаем общий Host Runtime один раз при session_start до подписки фич */
+	let unsubscribeHoverEscape: (() => void) | undefined;
 	pi.on("session_start", async (_event, ctx) => {
+		unsubscribeHoverEscape?.();
+		unsubscribeHoverEscape = undefined;
 		const synced = syncThinkingCycleKeybinding();
 		const runtime = await acquireHostRuntime(ctx);
 		bindChatContainerMargins(runtime?.chatContainer);
 		if (synced) runtime?.keybindings?.reload?.();
+		if (ctx.mode === "tui" && ctx.hasUI) {
+			unsubscribeHoverEscape = ctx.ui.onTerminalInput(dismissTransientHoverPopupsOnEscape);
+		}
 	});
 
 	/* 1–5. Регистрация UI-подсистем в фиксированном порядке */
@@ -253,39 +302,15 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 
 		const hostRuntime = await acquireHostRuntime(ctx);
 		if (ctx.mode === "tui" && ctx.hasUI) unsubscribeStickyKey = bindStickyExpandKey(ctx);
-		disposeShell = hostRuntime?.mountViewportSlots((shell) => {
-
-			const turnIndex = new TranscriptTurnIndex({
-				shell,
-				getBranch: () => ctx.sessionManager.getBranch(),
-				reconstructPrompt: reconstructTurnPromptText,
-				getReconstructVersion: () => getActivePromptChipRegistry().version,
-				cwd: ctx.cwd,
-			});
-
-			const stickyBar = new StickyPromptBar(shell, turnIndex, getStickyConfig());
-			activeStickyBar = stickyBar;
-
-			const origStickyDispose = stickyBar.dispose.bind(stickyBar);
-			stickyBar.dispose = () => {
-				if (activeStickyBar === stickyBar) {
-					activeStickyBar = undefined;
-				}
-				origStickyDispose();
-			};
-
-			const pinnedHeader = createPinnedSessionHeaderSlot(pi, ctx);
-			const outlineRail = createOutlineRailSlot(ctx, shell, turnIndex);
-
-			return {
-				pinnedHeader,
-				topSlot: stickyBar,
-				rightRail: outlineRail,
-			};
+		disposeShell = mountFullscreenViewportSlots(pi, ctx, hostRuntime, (bar) => {
+			if (bar || activeStickyBar) activeStickyBar = bar;
 		});
 	});
 
 	pi.on("session_shutdown", () => {
+		unsubscribeHoverEscape?.();
+		unsubscribeHoverEscape = undefined;
+		setActiveTurnIndex(undefined);
 		closeActiveComposerPopover();
 		resetMidTurnQueueUi();
 		disposeShortcutsBar();

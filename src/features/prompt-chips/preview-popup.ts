@@ -2,19 +2,17 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
 	getCapabilities,
 	Image,
-	visibleWidth,
 	type Component,
 	type TUI,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { CLOSE_BUTTON_LABEL } from "../../shared/ansi.ts";
 import {
 	clampAnchoredPopupRect,
 	createFramedHoverPopupComponent,
 	createHoverPopupController,
 	formatPopupScrollStatus,
-	measurePopupLineNaturalWidth,
+	measureFramedHoverPopupSize,
 	type AnchoredTriggerBounds,
 	type FramedHoverPopupAction,
 	type FramedHoverPopupComponent,
@@ -235,51 +233,17 @@ class PromptChipPreviewPopup implements Component {
 
 	computeDimensions(termCols: number): { width: number; height: number } {
 		if (!this.currentChip) return { width: 24, height: 3 };
-		const theme = this.getTheme();
-		const fullText = this.currentActions.resolveFullText?.(this.currentChip);
-		const maxAllowed = Math.max(24, Math.min(MAX_PREVIEW_WIDTH, termCols - 6));
-		const maxTextW = Math.max(8, maxAllowed - 4);
-		const measuredSpec = buildChipPreviewSpec(this.currentChip, {
-			wrapWidth: maxTextW,
-			fullText,
-			theme,
-		});
-		const actions = this.resolveActionItems();
-		const actionsWidth =
-			actions.length > 0
-				? actions.reduce((sum, a) => sum + visibleWidth(a.label), 0) + (actions.length - 1) * 2
-				: 0;
-		const thumbMinWidth =
+		const maxWidth = Math.max(24, Math.min(MAX_PREVIEW_WIDTH, termCols - 6));
+		const minContentWidth =
 			this.currentChip.kind === "image" && getCapabilities().images
-				? Math.min(THUMB_MAX_WIDTH_CELLS, maxAllowed - 4) + 2
+				? Math.min(THUMB_MAX_WIDTH_CELLS, maxWidth - 4)
 				: 0;
-		const closeExtra = this.currentSource === "sent-pill" ? visibleWidth(CLOSE_BUTTON_LABEL) + 2 : 0;
-
-		const naturalInner = Math.max(
-			visibleWidth(measuredSpec.title) + 4 + closeExtra,
-			actionsWidth + 2,
-			thumbMinWidth,
-			...measuredSpec.allLines.map(
-				(l) => (l.markdown ? measurePopupLineNaturalWidth(l.text) : visibleWidth(l.text)) + 2,
-			),
-		);
-		const width = Math.max(24, Math.min(maxAllowed, naturalInner + 2));
-		const textWidth = Math.max(8, width - 4);
-
-		const wrappedSpec =
-			textWidth === maxTextW
-				? measuredSpec
-				: buildChipPreviewSpec(this.currentChip, {
-						wrapWidth: textWidth,
-						fullText,
-						theme,
-					});
-		const thumbLines = this.resolveThumbnailLines(textWidth);
-		const bodyRows = wrappedSpec.scrollable
-			? MAX_PREVIEW_BODY_ROWS + 1
-			: wrappedSpec.lines.length;
-		const actionRows = actions.length > 0 ? 1 : 0;
-		return { width, height: bodyRows + thumbLines.length + actionRows + 2 };
+		return measureFramedHoverPopupSize({
+			minWidth: 24,
+			maxWidth,
+			minContentWidth,
+			buildSpec: (textWidth) => this.buildFramedSpec(textWidth),
+		});
 	}
 }
 
@@ -328,7 +292,7 @@ export class PromptChipOverlayController {
 	private ensurePopup(onPopupLeave?: () => void): PromptChipPreviewPopup {
 		if (!this.popup) {
 			this.popup = new PromptChipPreviewPopup(this.getTheme);
-			this.popup.onDismiss = () => this.hide(["sent-pill"]);
+			this.popup.onDismiss = () => this.hide();
 		}
 		this.popup.onHoverChange = (hovered) => {
 			this.popupHovered = hovered;
@@ -393,6 +357,7 @@ export class PromptChipOverlayController {
 			includeTriggerRowInBridge: isSent,
 			dismissOnPrimaryScroll: isSent,
 			dismissOnOutsidePointer: isSent,
+			escapeMode: isSent ? "consume" : "passthrough",
 		});
 		if (!shown) {
 			this.activeSource = undefined;
