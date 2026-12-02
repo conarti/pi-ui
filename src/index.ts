@@ -33,6 +33,7 @@ import {
 	registerStickyPromptCommands,
 	StickyPromptBar,
 } from "./features/sticky-prompt/index.ts";
+import { registerSubagentFeature } from "./features/subagent/index.ts";
 import { registerToolCallsFeature } from "./features/tool-calls/index.ts";
 import { registerPromptChipsFeature } from "./features/prompt-chips/index.ts";
 import { registerPromptSuggestionFeature } from "./features/prompt-suggestion/index.ts";
@@ -94,8 +95,9 @@ function registerUnifiedConfigCommands(pi: ExtensionAPI): void {
 }
 
 export default function conartiPiUi(pi: ExtensionAPI): void {
-	/* Устанавливаем динамический арбитраж слотов до регистрации остальных подсистем (ADR-0007) */
+	/* Устанавливаем динамический арбитраж слотов и захват headless-расширений Subagent до остальных подсистем */
 	registerSlotArbitrationFeature(pi);
+	registerSubagentFeature(pi);
 
 	/* Синхронизируем app.thinking.cycle -> alt+t до чтения keybindings.json в InteractiveMode */
 	syncThinkingCycleKeybinding();

@@ -945,7 +945,7 @@ export async function createInteractiveHarness(
 	}
 	if (options?.additionalExtensionPaths) {
 		for (const extPath of options.additionalExtensionPaths) {
-			extensionPaths.push(resolve(cwd, extPath));
+			extensionPaths.push(extPath.startsWith("builtin:") ? extPath : resolve(cwd, extPath));
 		}
 	}
 

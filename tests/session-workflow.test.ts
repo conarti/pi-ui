@@ -94,11 +94,18 @@ describe("Session Workflow on real InteractiveMode", () => {
 			"bash",
 			"edit",
 			"find",
+			"subagent",
 			"ask_user_question",
 		]);
 
 		await harness.submitInput("/mode plan");
-		expect(harness.session.getActiveToolNames()).toEqual(["read", "bash", "find", "ask_user_question"]);
+		expect(harness.session.getActiveToolNames()).toEqual([
+			"read",
+			"bash",
+			"find",
+			"subagent",
+			"ask_user_question",
+		]);
 
 		harness.session.setActiveToolsByName(["read", "bash"]);
 
@@ -126,6 +133,7 @@ describe("Session Workflow on real InteractiveMode", () => {
 			"read",
 			"bash",
 			"grep",
+			"subagent",
 			"ask_user_question",
 			"mcp_docs",
 		]);
@@ -135,6 +143,7 @@ describe("Session Workflow on real InteractiveMode", () => {
 			"read",
 			"bash",
 			"grep",
+			"subagent",
 			"ask_user_question",
 			"mcp_docs",
 		]);
@@ -189,11 +198,17 @@ describe("Session Workflow on real InteractiveMode", () => {
 				});
 			},
 		});
-		expect(harness.session.getActiveToolNames()).toEqual(["read", "bash", "ask_user_question"]);
+		expect(harness.session.getActiveToolNames()).toEqual([
+			"read",
+			"bash",
+			"subagent",
+			"ask_user_question",
+		]);
 		await harness.submitInput("/mode safe");
 		expect(harness.session.getActiveToolNames()).toEqual([
 			"read",
 			"bash",
+			"subagent",
 			"ask_user_question",
 			"edit",
 			"write",
@@ -388,7 +403,12 @@ describe("Session Workflow on real InteractiveMode", () => {
 		});
 
 		await harness.submitInput("/mode plan");
-		expect(harness.session.getActiveToolNames()).toEqual(["read", "bash", "ask_user_question"]);
+		expect(harness.session.getActiveToolNames()).toEqual([
+			"read",
+			"bash",
+			"subagent",
+			"ask_user_question",
+		]);
 
 		await harness.submitInput("Plan parser work");
 		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
@@ -407,6 +427,7 @@ describe("Session Workflow on real InteractiveMode", () => {
 		expect(harness.session.getActiveToolNames()).toEqual([
 			"read",
 			"bash",
+			"subagent",
 			"ask_user_question",
 			"edit",
 			"write",

@@ -24,6 +24,7 @@ const ALLOWED_FS_SRC_FILES = [
 	"src/features/prompt-chips/clipboard.ts",
 	"src/features/prompt-chips/index.ts",
 	"src/features/prompt-suggestion/supersede-external.ts",
+	"src/features/subagent/runner.ts",
 	"src/features/tool-calls/config.ts",
 	"src/features/tool-calls/runtime.ts",
 	"src/shared/atomic-config-file.ts",

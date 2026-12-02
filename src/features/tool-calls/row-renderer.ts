@@ -314,7 +314,8 @@ class ToolRowRendererCoordinator {
 
 	resolveCustomRow = (row: ToolRow): RowRenderers | undefined => {
 		const { runtime } = this.options;
-		if (runtime.config.style === "off") return undefined;
+		/* Инструмент subagent рисует собственную живую карточку (renderShell: "self"). */
+		if (runtime.config.style === "off" || row.toolName === "subagent") return undefined;
 		const { tools, custom_tools: customTools } = runtime.config;
 		if (this.isOwnCompactDefinition(row.toolDefinition)) return undefined;
 

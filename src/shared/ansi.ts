@@ -628,3 +628,18 @@ export function formatCompactTokens(n: number): string {
 	if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}k`;
 	return String(n);
 }
+
+/**
+ * Форматирует длительность в миллисекундах в компактную строку (`450ms`, `2.6s`, `1m 12s`).
+ */
+export function formatCompactDuration(durationMs: number): string {
+	const rounded = Math.max(0, Math.round(durationMs));
+	if (rounded < 1000) return `${rounded}ms`;
+	if (rounded < 60_000) {
+		const sec = (rounded / 1000).toFixed(1);
+		return `${sec.endsWith(".0") ? sec.slice(0, -2) : sec}s`;
+	}
+	const minutes = Math.floor(rounded / 60_000);
+	const seconds = Math.round((rounded % 60_000) / 1000);
+	return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}

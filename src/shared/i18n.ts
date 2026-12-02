@@ -528,6 +528,29 @@ export const EN_MESSAGES = {
 	"askUser.pill.apply": "Apply",
 	"askUser.pill.back": "Back",
 	"askUser.parkedHint": "Tab return to question",
+
+	/* Subagent Delegation */
+	"subagent.label": "Subagent",
+	"subagent.role.general": "general-purpose",
+	"subagent.running": "Running…",
+	"subagent.status.running": "Running",
+	"subagent.status.completed": "Done",
+	"subagent.status.failed": "Failed",
+	"subagent.status.aborted": "Aborted",
+	"subagent.status.maxTurns": "Max turns reached",
+	"subagent.badge.plan": "Plan",
+	"subagent.counter.turn": "{count} turn",
+	"subagent.counter.turns": "{count} turns",
+	"subagent.counter.tool": "{count} tool",
+	"subagent.counter.tools": "{count} tools",
+	"subagent.section.task": "Task",
+	"subagent.section.steps": "Steps",
+	"subagent.section.output": "Output",
+	"subagent.section.error": "Error",
+	"subagent.persistedHint": "Full output saved to {path} ({chars} chars)",
+	"subagent.expandHint": "Ctrl+O or click to expand",
+	"subagent.collapseHint": "Ctrl+O or click to collapse",
+	"subagent.noOutput": "No text output returned",
 } as const;
 
 export type I18nKey = keyof typeof EN_MESSAGES;

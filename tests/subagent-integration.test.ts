@@ -1,0 +1,642 @@
+import { spawn } from "node:child_process";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	setSubagentProcessLauncher,
+	type SubagentSpawnRequest,
+} from "../src/features/subagent/index.ts";
+import {
+	createInteractiveHarness,
+	fauxAssistantMessage,
+	fauxText,
+	fauxToolCall,
+	type InteractiveHarness,
+} from "./harness/index.ts";
+
+interface CapturedChildRun {
+	readonly args: readonly string[];
+	readonly cwd: string;
+	readonly env: Readonly<Record<string, string | undefined>>;
+	readonly promptFilePath?: string;
+	readonly promptFileMode?: number;
+	readonly promptFileContent?: string;
+}
+
+function createMockPiChildScript(dir: string): string {
+	const scriptPath = join(dir, "mock-pi-child.mjs");
+	const code = `
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+const capturePath = process.env.MOCK_PI_CAPTURE_FILE;
+const scenario = process.env.MOCK_PI_SCENARIO || "simple";
+
+let promptFilePath;
+let promptFileMode;
+let promptFileContent;
+const promptIdx = args.indexOf("--append-system-prompt");
+if (promptIdx !== -1 && args[promptIdx + 1]) {
+	promptFilePath = args[promptIdx + 1];
+	try {
+		promptFileMode = statSync(promptFilePath).mode & 0o777;
+		promptFileContent = readFileSync(promptFilePath, "utf8");
+	} catch {}
+}
+
+if (capturePath) {
+	writeFileSync(
+		capturePath,
+		JSON.stringify({
+			args,
+			cwd: process.cwd(),
+			env: {
+				PI_UI_SUBAGENT_DEPTH: process.env.PI_UI_SUBAGENT_DEPTH,
+				WEZTERM_PANE: process.env.WEZTERM_PANE,
+			},
+			promptFilePath,
+			promptFileMode,
+			promptFileContent,
+		}),
+		"utf8",
+	);
+}
+
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const usage = (input, output, totalCost) => ({
+	input,
+	output,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: input + output,
+	cost: { input: totalCost / 2, output: totalCost / 2, cacheRead: 0, cacheWrite: 0, total: totalCost },
+});
+
+if (scenario === "simple") {
+	emit({ type: "tool_execution_start", toolCallId: "child-tc-1", toolName: "read", args: { path: "src/index.ts" } });
+	emit({ type: "tool_execution_end", toolCallId: "child-tc-1", toolName: "read", isError: false });
+	emit({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			model: "gemini-4-hydrogen",
+			stopReason: "stop",
+			content: [{ type: "text", text: "Found entrypoints in src/index.ts." }],
+			usage: usage(320, 95, 0.0024),
+		},
+	});
+	emit({ type: "turn_end" });
+	process.exit(0);
+}
+
+if (scenario === "max-turns") {
+	let turn = 0;
+	const pump = () => {
+		for (let i = 0; i < 20 && turn < 250; i += 1) {
+			turn += 1;
+			emit({
+				type: "message_end",
+				message: {
+					role: "assistant",
+					model: "gemini-4-neon",
+					stopReason: "toolUse",
+					content: [{ type: "text", text: "Progress through turn " + turn }],
+					usage: usage(10, 5, 0.0001),
+				},
+			});
+			emit({ type: "turn_end" });
+		}
+		if (turn < 250) {
+			setTimeout(pump, 10);
+		} else {
+			setTimeout(() => process.exit(0), 5000);
+		}
+	};
+	pump();
+} else if (scenario === "oversized") {
+	const bigReport = "HEAD-" + "X".repeat(104_990) + "-TAIL";
+	emit({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			model: "gemini-4-neon",
+			stopReason: "stop",
+			content: [{ type: "text", text: bigReport }],
+			usage: usage(500, 4000, 0.02),
+		},
+	});
+	emit({ type: "turn_end" });
+} else if (scenario === "hang-sigterm" || scenario === "hang-ignore-sigterm") {
+	const sigFile = process.env.MOCK_PI_SIGNAL_FILE;
+	process.on("SIGTERM", () => {
+		if (sigFile) writeFileSync(sigFile, "SIGTERM", "utf8");
+		if (scenario === "hang-sigterm") {
+			process.exit(143);
+		}
+	});
+	emit({ type: "tool_execution_start", toolCallId: "hang-1", toolName: "bash", args: { command: "sleep 60" } });
+	setInterval(() => {}, 1000);
+} else if (scenario === "live-gated") {
+	const gateFile = process.env.MOCK_PI_GATE_FILE;
+	emit({ type: "tool_execution_start", toolCallId: "live-1", toolName: "read", args: { path: "src/index.ts" } });
+	const timer = setInterval(() => {
+		if (gateFile && existsSync(gateFile)) {
+			clearInterval(timer);
+			emit({ type: "tool_execution_end", toolCallId: "live-1", toolName: "read", isError: false });
+			emit({ type: "tool_execution_start", toolCallId: "live-2", toolName: "grep", args: { pattern: "registerSubagentFeature", path: "src/" } });
+			emit({ type: "tool_execution_end", toolCallId: "live-2", toolName: "grep", isError: false });
+			emit({
+				type: "message_end",
+				message: {
+					role: "assistant",
+					model: "gemini-4-hydrogen",
+					stopReason: "stop",
+					content: [{ type: "text", text: "Subagent report line one.\\nSubagent detailed finding line two." }],
+					usage: usage(640, 210, 0.0055),
+				},
+			});
+			emit({ type: "turn_end" });
+		}
+	}, 15);
+} else {
+	process.exit(0);
+}
+`;
+	writeFileSync(scriptPath, code, "utf8");
+	return scriptPath;
+}
+
+describe("Subagent integration — InteractiveMode + capability-isolated subprocess runtime", () => {
+	const disposables: InteractiveHarness[] = [];
+	const tempDirs: string[] = [];
+
+	afterEach(async () => {
+		setSubagentProcessLauncher(undefined);
+		delete process.env.PI_UI_SUBAGENT_DEPTH;
+		delete process.env.WEZTERM_PANE;
+		while (disposables.length > 0) {
+			await disposables.pop()!.dispose();
+		}
+		while (tempDirs.length > 0) {
+			rmSync(tempDirs.pop()!, { recursive: true, force: true });
+		}
+	});
+
+	it("exposes subagent in main session and suppresses registration when PI_UI_SUBAGENT_DEPTH >= 1", async () => {
+		const mainHarness = await createInteractiveHarness({
+			responses: [fauxAssistantMessage([fauxText("ready")])],
+		});
+		disposables.push(mainHarness);
+
+		await mainHarness.prompt("check tools");
+		const mainToolNames = (mainHarness.calls[0]?.tools ?? []).map((tool) => tool.name);
+		expect(mainToolNames).toContain("subagent");
+
+		process.env.PI_UI_SUBAGENT_DEPTH = "1";
+		const childHarness = await createInteractiveHarness({
+			responses: [fauxAssistantMessage([fauxText("child ready")])],
+		});
+		disposables.push(childHarness);
+
+		await childHarness.prompt("check child tools");
+		const childToolNames = (childHarness.calls[0]?.tools ?? []).map((tool) => tool.name);
+		expect(childToolNames).not.toContain("subagent");
+	});
+
+	it("delegates explorer and general-purpose runs with capability-filtered -e flags, model mixing, and env preservation", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-fixtures-"));
+		tempDirs.push(fixtureDir);
+
+		const uiObserverPath = join(fixtureDir, "ui-observer.mjs");
+		writeFileSync(
+			uiObserverPath,
+			`export default function(pi) { pi.on("agent_end", () => {}); pi.registerCommand("pane-ping", { description: "noop", handler: async () => {} }); }`,
+			"utf8",
+		);
+		const providerExtPath = join(fixtureDir, "provider-ext.mjs");
+		writeFileSync(
+			providerExtPath,
+			`export default function(pi) { pi.registerProvider("ext-provider", { baseUrl: "http://127.0.0.1:9", apiKey: "none", api: "openai-completions", models: [] }); }`,
+			"utf8",
+		);
+		const toolExtPath = join(fixtureDir, "tool-ext.mjs");
+		writeFileSync(
+			toolExtPath,
+			`export default function(pi) { pi.registerTool({ name: "ext_helper", label: "Helper", description: "helper", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "ok" }] }; } }); }`,
+			"utf8",
+		);
+		const guardExtPath = join(fixtureDir, "guard-ext.mjs");
+		writeFileSync(
+			guardExtPath,
+			`export default function(pi) { pi.on("tool_call", async () => undefined); }`,
+			"utf8",
+		);
+
+		const scriptPath = createMockPiChildScript(fixtureDir);
+		const capturedRuns: CapturedChildRun[] = [];
+		let spawnCount = 0;
+
+		setSubagentProcessLauncher({
+			spawn(request: SubagentSpawnRequest) {
+				const runIndex = spawnCount++;
+				const captureFile = join(fixtureDir, `capture-${runIndex}.json`);
+				const child = spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						MOCK_PI_CAPTURE_FILE: captureFile,
+						MOCK_PI_SCENARIO: "simple",
+					},
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+				child.once("close", () => {
+					if (existsSync(captureFile)) {
+						capturedRuns.push(JSON.parse(readFileSync(captureFile, "utf8")) as CapturedChildRun);
+					}
+				});
+				return child;
+			},
+		});
+
+		process.env.WEZTERM_PANE = "42";
+		const workSubdir = join(fixtureDir, "subproj");
+		mkdirSync(workSubdir, { recursive: true });
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			additionalExtensionPaths: [uiObserverPath, providerExtPath, toolExtPath, guardExtPath],
+			thinkingLevel: "medium",
+			models: [
+				{ id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true },
+				{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", reasoning: false },
+			],
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Map the entrypoints",
+						agent: "explorer",
+						model: "hydrogen:low",
+						cwd: "subproj",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Explorer completed.")]),
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Run general inspection",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("General completed.")]),
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Bad model test",
+						model: "nonexistent-model-xyz",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Handled unknown model.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("Delegate explorer");
+		expect(capturedRuns).toHaveLength(1);
+		const explorerRun = capturedRuns[0]!;
+		expect(explorerRun.cwd).toBe(realpathSync(workSubdir));
+		expect(explorerRun.env.PI_UI_SUBAGENT_DEPTH).toBe("1");
+		expect(explorerRun.env.WEZTERM_PANE).toBe("42");
+
+		expect(explorerRun.args).toContain("--no-extensions");
+		expect(explorerRun.args).toContain("--no-themes");
+		expect(explorerRun.args).toContain("--no-prompt-templates");
+		expect(explorerRun.args).toContain("--no-context-files");
+		expect(explorerRun.args[explorerRun.args.indexOf("--tools") + 1]).toBe("read,grep,find,ls");
+		expect(explorerRun.args[explorerRun.args.indexOf("--exclude-tools") + 1]).toBe(
+			"subagent,ask_user_question",
+		);
+		expect(explorerRun.args[explorerRun.args.indexOf("--model") + 1]).toMatch(/\/gemini-4-hydrogen$/u);
+		expect(explorerRun.args[explorerRun.args.indexOf("--thinking") + 1]).toBe("low");
+
+		const passedExtensions: string[] = [];
+		for (let i = 0; i < explorerRun.args.length; i += 1) {
+			if (explorerRun.args[i] === "-e" && explorerRun.args[i + 1]) {
+				passedExtensions.push(explorerRun.args[i + 1]!);
+			}
+		}
+		expect(passedExtensions.some((p) => p.endsWith("provider-ext.mjs"))).toBe(true);
+		expect(passedExtensions.some((p) => p.endsWith("tool-ext.mjs"))).toBe(true);
+		expect(passedExtensions.some((p) => p.endsWith("guard-ext.mjs"))).toBe(true);
+		expect(passedExtensions.some((p) => p.endsWith("src/index.ts"))).toBe(true);
+		expect(passedExtensions.some((p) => p.endsWith("ui-observer.mjs"))).toBe(false);
+
+		expect(explorerRun.promptFilePath).toBeTruthy();
+		expect(explorerRun.promptFileMode).toBe(0o600);
+		expect(explorerRun.promptFileContent).toContain("read-only");
+		expect(existsSync(explorerRun.promptFilePath!)).toBe(false);
+
+		await harness.prompt("Delegate general");
+		expect(capturedRuns).toHaveLength(2);
+		const generalRun = capturedRuns[1]!;
+		expect(generalRun.args).not.toContain("--tools");
+		expect(generalRun.args).not.toContain("--no-context-files");
+		expect(generalRun.args[generalRun.args.indexOf("--model") + 1]).toMatch(/\/gemini-4-neon$/u);
+		expect(generalRun.args[generalRun.args.indexOf("--thinking") + 1]).toBe("medium");
+
+		await harness.prompt("Try invalid model");
+		expect(capturedRuns).toHaveLength(2);
+		const lastCallMessages = harness.calls.at(-1)?.messages ?? [];
+		const errorToolMsg = [...lastCallMessages].reverse().find((msg) => msg.role === "toolResult");
+		const errorText =
+			errorToolMsg && Array.isArray(errorToolMsg.content)
+				? errorToolMsg.content.map((b) => (b.type === "text" ? b.text : "")).join("")
+				: "";
+		expect(errorText).toContain("nonexistent-model-xyz");
+		expect(errorText).toContain("gemini-4-neon");
+	});
+
+	it("propagates --plan in Plan Session Mode while preserving builtin:mcp without --no-mcp", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-plan-"));
+		tempDirs.push(fixtureDir);
+		const scriptPath = createMockPiChildScript(fixtureDir);
+		const capturedRuns: CapturedChildRun[] = [];
+
+		setSubagentProcessLauncher({
+			spawn(request) {
+				const captureFile = join(fixtureDir, "plan-capture.json");
+				const child = spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: { ...request.env, MOCK_PI_CAPTURE_FILE: captureFile, MOCK_PI_SCENARIO: "simple" },
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+				child.once("close", () => {
+					if (existsSync(captureFile)) {
+						capturedRuns.push(JSON.parse(readFileSync(captureFile, "utf8")) as CapturedChildRun);
+					}
+				});
+				return child;
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			flags: { plan: true },
+			additionalExtensionPaths: ["builtin:mcp", "builtin:codemode", "builtin:tool-search"],
+			extensionFactories: [
+				{ name: "mcp", builtin: true, factory: () => {} },
+				{ name: "codemode", builtin: true, factory: () => {} },
+				{ name: "tool-search", builtin: true, factory: () => {} },
+			],
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Inspect issue tracker and docs for architecture plan",
+						agent: "explorer",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Plan research complete.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("Plan the migration");
+		expect(capturedRuns).toHaveLength(1);
+		const run = capturedRuns[0]!;
+		expect(run.args).toContain("--plan");
+		expect(run.args).not.toContain("--no-mcp");
+		expect(run.args).toContain("builtin:mcp");
+		expect(run.args).toContain("builtin:codemode");
+		expect(run.args).toContain("builtin:tool-search");
+	});
+
+	it("stops runaway loops cleanly at maxTurns = 200 and spills >100,000-char reports to a 0o600 temp file", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-limits-"));
+		tempDirs.push(fixtureDir);
+		const scriptPath = createMockPiChildScript(fixtureDir);
+		const scenarios = ["max-turns", "oversized"];
+		let callIdx = 0;
+
+		setSubagentProcessLauncher({
+			spawn(request) {
+				const scenario = scenarios[callIdx++] ?? "simple";
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: { ...request.env, MOCK_PI_SCENARIO: scenario },
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			responses: [
+				fauxAssistantMessage([fauxToolCall("subagent", { task: "Loop until turn limit" })]),
+				fauxAssistantMessage([fauxText("Handled max turns.")]),
+				fauxAssistantMessage([fauxToolCall("subagent", { task: "Produce huge report" })]),
+				fauxAssistantMessage([fauxText("Handled oversized report.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("Run turn-limited subagent");
+		const maxTurnsMsg = [...(harness.calls[1]?.messages ?? [])]
+			.reverse()
+			.find((msg) => msg.role === "toolResult");
+		const maxTurnsText =
+			maxTurnsMsg && Array.isArray(maxTurnsMsg.content)
+				? maxTurnsMsg.content.map((b) => (b.type === "text" ? b.text : "")).join("")
+				: "";
+		expect(maxTurnsMsg?.role === "toolResult" ? maxTurnsMsg.isError : true).toBe(false);
+		expect(maxTurnsText).toContain("Progress through turn 200");
+		expect(maxTurnsText).not.toContain("Progress through turn 201");
+		expect(maxTurnsText).toContain("maximum limit of 200 turns");
+
+		await harness.prompt("Run oversized subagent");
+		const spillMsg = [...(harness.calls[3]?.messages ?? [])]
+			.reverse()
+			.find((msg) => msg.role === "toolResult");
+		const spillText =
+			spillMsg && Array.isArray(spillMsg.content)
+				? spillMsg.content.map((b) => (b.type === "text" ? b.text : "")).join("")
+				: "";
+		expect(spillText).toContain("<persisted-output>");
+		expect(spillText).toContain("HEAD-");
+		expect(spillText).not.toContain("-TAIL");
+		const pathMatch = /Full output saved to:\s*(.+)/u.exec(spillText);
+		expect(pathMatch?.[1]).toBeTruthy();
+		const persistedPath = pathMatch![1]!.trim();
+		expect(existsSync(persistedPath)).toBe(true);
+		expect(statSync(persistedPath).mode & 0o777).toBe(0o600);
+		const persistedContent = readFileSync(persistedPath, "utf8");
+		expect(persistedContent.length).toBe(105_000);
+		expect(persistedContent.startsWith("HEAD-")).toBe(true);
+		expect(persistedContent.endsWith("-TAIL")).toBe(true);
+		rmSync(persistedPath, { force: true });
+	});
+
+	it("aborts active child processes on Esc via SIGTERM and escalates to SIGKILL when SIGTERM is ignored", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-abort-"));
+		tempDirs.push(fixtureDir);
+		const scriptPath = createMockPiChildScript(fixtureDir);
+
+		for (const scenario of ["hang-sigterm", "hang-ignore-sigterm"] as const) {
+			const signalFile = join(fixtureDir, `sig-${scenario}.txt`);
+			let childStarted = false;
+			let closedSignal: NodeJS.Signals | null = null;
+			let closedCode: number | null = null;
+
+			setSubagentProcessLauncher({
+				killEscalationMs: 120,
+				spawn(request) {
+					const child = spawn(process.execPath, [scriptPath, ...request.args], {
+						cwd: request.cwd,
+						env: {
+							...request.env,
+							MOCK_PI_SCENARIO: scenario,
+							MOCK_PI_SIGNAL_FILE: signalFile,
+						},
+						shell: false,
+						stdio: ["ignore", "pipe", "pipe"],
+					});
+					child.stdout?.once("data", () => {
+						childStarted = true;
+					});
+					child.once("close", (code, sig) => {
+						closedCode = code;
+						closedSignal = sig;
+					});
+					return child;
+				},
+			});
+
+			const harness = await createInteractiveHarness({
+				cwd: fixtureDir,
+				responses: [
+					fauxAssistantMessage([fauxToolCall("subagent", { task: `Run ${scenario}` })]),
+					fauxAssistantMessage([fauxText("Aborted.")]),
+				],
+			});
+			disposables.push(harness);
+
+			const turnPromise = harness.prompt(`Start ${scenario}`);
+			const deadline = Date.now() + 3000;
+			while (!childStarted && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 15));
+			}
+			expect(childStarted).toBe(true);
+
+			await harness.pressKey("\x03");
+			await turnPromise;
+
+			expect(existsSync(signalFile)).toBe(true);
+			expect(readFileSync(signalFile, "utf8")).toBe("SIGTERM");
+			if (scenario === "hang-ignore-sigterm") {
+				expect(closedSignal).toBe("SIGKILL");
+			} else {
+				expect(closedCode === 143 || closedSignal === "SIGTERM").toBe(true);
+			}
+		}
+	});
+
+	it("renders live streaming progress, settled collapsed card, and Ctrl+O / click expanded history in InteractiveMode", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-card-"));
+		tempDirs.push(fixtureDir);
+		const scriptPath = createMockPiChildScript(fixtureDir);
+		const gateFile = join(fixtureDir, "release.gate");
+		let streamedFirstTool = false;
+
+		setSubagentProcessLauncher({
+			spawn(request) {
+				const child = spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: { ...request.env, MOCK_PI_SCENARIO: "live-gated", MOCK_PI_GATE_FILE: gateFile },
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+				child.stdout?.once("data", () => {
+					streamedFirstTool = true;
+				});
+				return child;
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			width: 110,
+			height: 36,
+			thinkingLevel: "high",
+			models: [
+				{ id: "gemini-4-neon", name: "Gemini 4 Neon", reasoning: true },
+				{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", reasoning: false },
+			],
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Inspect entrypoints and registration flow",
+						agent: "explorer",
+						model: "hydrogen:low",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("All done.")]),
+			],
+		});
+		disposables.push(harness);
+
+		const turnPromise = harness.prompt("Inspect architecture via explorer");
+		const deadline = Date.now() + 3000;
+		while (!streamedFirstTool && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 15));
+		}
+		expect(streamedFirstTool).toBe(true);
+		await new Promise((r) => setTimeout(r, 40));
+		await harness.flush();
+
+		const liveScreen = harness.screen();
+		const liveText = liveScreen.text();
+		expect(liveText).toContain("Subagent · explorer");
+		expect(liveText).toContain("[gemini-4-hydrogen · low]");
+		expect(liveText).toContain("read src/index.ts");
+
+		writeFileSync(gateFile, "go", "utf8");
+		await turnPromise;
+		await harness.flush();
+
+		const collapsedScreen = harness.screen();
+		const collapsedText = collapsedScreen.text();
+		expect(collapsedText).toContain("Subagent · explorer");
+		expect(collapsedText).toContain("[gemini-4-hydrogen · low]");
+		expect(collapsedText).toContain("Subagent report line one.");
+		expect(collapsedText).toContain("↑640");
+		expect(collapsedText).toContain("↓210");
+		expect(collapsedText).toContain("Ctrl+O or click to expand");
+
+		await harness.pressKey("\x0f");
+		await harness.flush();
+
+		const expandedScreen = harness.screen();
+		const expandedText = expandedScreen.text();
+		expect(expandedText).toContain("Steps");
+		expect(expandedText).toContain("read src/index.ts");
+		expect(expandedText).toContain("grep registerSubagentFeature in src/");
+		expect(expandedText).toContain("Subagent detailed finding line two.");
+		expect(expandedText).toContain("Ctrl+O or click to collapse");
+
+		const cardHeaderMatch = expandedScreen.findText("Subagent · explorer");
+		expect(cardHeaderMatch).toBeDefined();
+		await harness.mouseClick(cardHeaderMatch!.col + 2, cardHeaderMatch!.row);
+		await harness.flush();
+
+		const toggledScreen = harness.screen();
+		expect(toggledScreen.text()).toContain("Ctrl+O or click to expand");
+	});
+});
