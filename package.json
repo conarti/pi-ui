@@ -9,7 +9,7 @@
     "prepare": "git config core.hooksPath .githooks || true",
     "lint": "oxlint -c oxlint.config.ts --deny-warnings src tests && node scripts/check-standards.mjs",
     "deadcode": "knip",
-    "duplication": "jscpd --config .jscpd.json",
+    "duplication": "node scripts/check-duplication.mjs",
     "duplication:baseline": "jscpd --config .jscpd.json --update-baseline",
     "duplication:semantic:download": "jscpd --semantic-download CodeRankEmbed",
     "duplication:semantic": "jscpd --config .jscpd.semantic.json",

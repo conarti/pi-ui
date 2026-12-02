@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { formatNewCloneDiagnostics } from "../scripts/check-duplication.mjs";
 import {
 	checkBugfixTestLock,
 	checkRepositoryStandards,
@@ -375,5 +376,29 @@ describe("static analysis and repository guardrails", () => {
 
 	it("passes repository-wide environment and peer-isolation check on clean workspace", () => {
 		expect(checkRepositoryStandards()).toEqual([]);
+	});
+
+	it("formats only new jscpd clones with exact src file and line ranges", () => {
+		const lines = formatNewCloneDiagnostics({
+			duplicates: [
+				{
+					isNew: false,
+					kind: "exact",
+					lines: 14,
+					firstFile: { name: "shared/old.ts", start: 1, end: 14 },
+					secondFile: { name: "shared/other.ts", start: 10, end: 23 },
+				},
+				{
+					isNew: true,
+					kind: "renamed",
+					lines: 12,
+					firstFile: { name: "features/subagent/card.ts", start: 117, end: 128 },
+					secondFile: { name: "features/tool-calls/density.ts", start: 143, end: 154 },
+				},
+			],
+		});
+		expect(lines).toEqual([
+			"  - [renamed, 12 lines] src/features/subagent/card.ts:117-128 <-> src/features/tool-calls/density.ts:143-154",
+		]);
 	});
 });

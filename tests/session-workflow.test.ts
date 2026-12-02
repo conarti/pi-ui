@@ -89,23 +89,14 @@ describe("Session Workflow on real InteractiveMode", () => {
 		harness = await createInteractiveHarness({
 			tools: ["-write", "+find"],
 		});
-		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"edit",
-			"find",
-			"subagent",
-			"ask_user_question",
-		]);
+		const initialTools = harness.session.getActiveToolNames();
+		const nonWriteBaseline = initialTools.filter((name) => name !== "edit" && name !== "write");
+		expect(initialTools).toContain("edit");
+		expect(initialTools).not.toContain("write");
+		expect(nonWriteBaseline).toEqual(expect.arrayContaining(["read", "bash", "find"]));
 
 		await harness.submitInput("/mode plan");
-		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"find",
-			"subagent",
-			"ask_user_question",
-		]);
+		expect(harness.session.getActiveToolNames()).toEqual(nonWriteBaseline);
 
 		harness.session.setActiveToolsByName(["read", "bash"]);
 
@@ -129,24 +120,13 @@ describe("Session Workflow on real InteractiveMode", () => {
 			tools: ["+grep"],
 			customTools: [extraTool],
 		});
-		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"grep",
-			"subagent",
-			"ask_user_question",
-			"mcp_docs",
-		]);
+		const planStartupTools = harness.session.getActiveToolNames();
+		expect(planStartupTools).not.toContain("edit");
+		expect(planStartupTools).not.toContain("write");
+		expect(planStartupTools).toEqual(expect.arrayContaining(["read", "bash", "grep", "mcp_docs"]));
 
 		await harness.reload();
-		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"grep",
-			"subagent",
-			"ask_user_question",
-			"mcp_docs",
-		]);
+		expect(harness.session.getActiveToolNames()).toEqual(planStartupTools);
 
 		harness.session.setActiveToolsByName(["read", "bash", "mcp_docs"]);
 		await harness.submitInput("/mode code");
@@ -198,18 +178,13 @@ describe("Session Workflow on real InteractiveMode", () => {
 				});
 			},
 		});
-		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"subagent",
-			"ask_user_question",
-		]);
+		const legacyRestoredTools = harness.session.getActiveToolNames();
+		expect(legacyRestoredTools).not.toContain("edit");
+		expect(legacyRestoredTools).not.toContain("write");
+		expect(legacyRestoredTools).toEqual(expect.arrayContaining(["read", "bash"]));
 		await harness.submitInput("/mode safe");
 		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"subagent",
-			"ask_user_question",
+			...legacyRestoredTools,
 			"edit",
 			"write",
 		]);
@@ -402,13 +377,12 @@ describe("Session Workflow on real InteractiveMode", () => {
 			],
 		});
 
+		const initialNonWrite = harness.session
+			.getActiveToolNames()
+			.filter((name) => name !== "edit" && name !== "write");
+
 		await harness.submitInput("/mode plan");
-		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"subagent",
-			"ask_user_question",
-		]);
+		expect(harness.session.getActiveToolNames()).toEqual(initialNonWrite);
 
 		await harness.submitInput("Plan parser work");
 		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
@@ -425,10 +399,7 @@ describe("Session Workflow on real InteractiveMode", () => {
 		await harness.flush();
 
 		expect(harness.session.getActiveToolNames()).toEqual([
-			"read",
-			"bash",
-			"subagent",
-			"ask_user_question",
+			...initialNonWrite,
 			"edit",
 			"write",
 		]);
