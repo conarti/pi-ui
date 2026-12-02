@@ -640,3 +640,276 @@ describe("Subagent integration — InteractiveMode + capability-isolated subproc
 		expect(toggledScreen.text()).toContain("Ctrl+O or click to expand");
 	});
 });
+
+describe("Subagent integration — post-settle teardown and orphaned pipe guards", () => {
+	const disposables: InteractiveHarness[] = [];
+	const tempDirs: string[] = [];
+	const orphanPids: number[] = [];
+
+	afterEach(async () => {
+		setSubagentProcessLauncher(undefined);
+		delete process.env.PI_UI_SUBAGENT_DEPTH;
+		while (orphanPids.length > 0) {
+			const pid = orphanPids.pop()!;
+			try {
+				process.kill(pid, "SIGKILL");
+			} catch {
+				/* Уже завершён */
+			}
+		}
+		while (disposables.length > 0) {
+			await disposables.pop()!.dispose();
+		}
+		while (tempDirs.length > 0) {
+			rmSync(tempDirs.pop()!, { recursive: true, force: true });
+		}
+	});
+
+	function createLingeringChildScript(dir: string): string {
+		const scriptPath = join(dir, "mock-pi-lingering.mjs");
+		const code = `
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+
+const mode = process.env.MOCK_LINGER_MODE || "settled-open-handle";
+const emit = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const usage = {
+	input: 120,
+	output: 40,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 160,
+	cost: { input: 0.0005, output: 0.0005, cacheRead: 0, cacheWrite: 0, total: 0.001 },
+};
+
+if (mode === "settled-open-handle") {
+	emit({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			model: "gemini-4-hydrogen",
+			stopReason: "stop",
+			content: [{ type: "text", text: "Exploration finished cleanly." }],
+			usage,
+		},
+	});
+	emit({ type: "turn_end" });
+	emit({ type: "agent_end", willRetry: false, messages: [] });
+	emit({ type: "agent_settled", aborted: false });
+	// Имитируем расширение с незакрытым handle/таймером: процесс не завершается сам после agent_settled.
+	setInterval(() => {}, 60_000);
+} else if (mode === "settled-error-open-handle") {
+	emit({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			model: "gemini-4-hydrogen",
+			stopReason: "error",
+			errorMessage: "Provider rate limited",
+			content: [],
+			usage,
+		},
+	});
+	emit({ type: "turn_end" });
+	emit({ type: "agent_end", willRetry: false, messages: [] });
+	emit({ type: "agent_settled", aborted: false });
+	setInterval(() => {}, 60_000);
+} else if (mode === "exit-with-inherited-stdout") {
+	emit({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			model: "gemini-4-hydrogen",
+			stopReason: "stop",
+			content: [{ type: "text", text: "Result before orphaned grandchild." }],
+			usage,
+		},
+	});
+	emit({ type: "turn_end" });
+	emit({ type: "agent_settled", aborted: false });
+	const grandchild = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"], {
+		detached: true,
+		stdio: ["ignore", 1, "ignore"],
+	});
+	if (process.env.MOCK_ORPHAN_PID_FILE && grandchild.pid) {
+		writeFileSync(process.env.MOCK_ORPHAN_PID_FILE, String(grandchild.pid), "utf8");
+	}
+	grandchild.unref();
+	process.exit(0);
+}
+`;
+		writeFileSync(scriptPath, code, "utf8");
+		return scriptPath;
+	}
+
+	it("completes and advances the parent turn when a child lingers after agent_settled", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-linger-"));
+		tempDirs.push(fixtureDir);
+		const scriptPath = createLingeringChildScript(fixtureDir);
+
+		setSubagentProcessLauncher({
+			spawn(request) {
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: { ...request.env, MOCK_LINGER_MODE: "settled-open-handle" },
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+			settleExitGraceMs: 80,
+			killEscalationMs: 120,
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Inspect lingering subagent behavior",
+						agent: "explorer",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Parent continued cleanly.")]),
+			],
+		});
+		disposables.push(harness);
+
+		const raceResult = await Promise.race([
+			harness.prompt("Run explorer and continue").then(() => "completed"),
+			new Promise<string>((resolve) => setTimeout(() => resolve("timed-out"), 2000)),
+		]);
+
+		expect(raceResult).toBe("completed");
+		await harness.flush();
+
+		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
+		expect(toolResults).toHaveLength(1);
+		const result = toolResults[0] as {
+			isError?: boolean;
+			content: Array<{ type: string; text?: string }>;
+			details?: { status?: string; errorMessage?: string };
+		};
+		expect(result.isError).toBe(false);
+		expect(result.details?.status).toBe("completed");
+		expect(result.details?.errorMessage).toBeUndefined();
+		expect(result.content.map((c) => c.text ?? "").join("\n")).toContain(
+			"Exploration finished cleanly.",
+		);
+		expect(harness.screen().text()).toContain("Parent continued cleanly.");
+	});
+
+	it("preserves LLM error status without fake signal error when a failed child lingers after agent_settled", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-linger-err-"));
+		tempDirs.push(fixtureDir);
+		const scriptPath = createLingeringChildScript(fixtureDir);
+
+		setSubagentProcessLauncher({
+			spawn(request) {
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: { ...request.env, MOCK_LINGER_MODE: "settled-error-open-handle" },
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+			settleExitGraceMs: 80,
+			killEscalationMs: 120,
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Inspect failed lingering subagent",
+						agent: "explorer",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Parent handled error.")]),
+			],
+		});
+		disposables.push(harness);
+
+		const raceResult = await Promise.race([
+			harness.prompt("Run failing explorer").then(() => "completed"),
+			new Promise<string>((resolve) => setTimeout(() => resolve("timed-out"), 2000)),
+		]);
+
+		expect(raceResult).toBe("completed");
+		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
+		expect(toolResults).toHaveLength(1);
+		const result = toolResults[0] as {
+			isError?: boolean;
+			content: Array<{ type: string; text?: string }>;
+			details?: { status?: string; errorMessage?: string };
+		};
+		expect(result.isError).toBe(true);
+		expect(result.details?.status).toBe("failed");
+		expect(result.details?.errorMessage).toBe("Provider rate limited");
+		const text = result.content.map((c) => c.text ?? "").join("\n");
+		expect(text).toContain("Provider rate limited");
+		expect(text).not.toContain("SIGTERM");
+	});
+
+	it("settles after child exit even if an orphaned grandchild keeps stdout open", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-orphan-pipe-"));
+		tempDirs.push(fixtureDir);
+		const scriptPath = createLingeringChildScript(fixtureDir);
+		const orphanPidFile = join(fixtureDir, "orphan.pid");
+
+		setSubagentProcessLauncher({
+			spawn(request) {
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						MOCK_LINGER_MODE: "exit-with-inherited-stdout",
+						MOCK_ORPHAN_PID_FILE: orphanPidFile,
+					},
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+			pipeCloseGraceMs: 80,
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Spawn grandchild inheriting stdout",
+						agent: "explorer",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Parent resumed after pipe timeout.")]),
+			],
+		});
+		disposables.push(harness);
+
+		const raceResult = await Promise.race([
+			harness.prompt("Run explorer with orphaned pipe").then(() => "completed"),
+			new Promise<string>((resolve) => setTimeout(() => resolve("timed-out"), 2000)),
+		]);
+
+		if (existsSync(orphanPidFile)) {
+			const pid = Number.parseInt(readFileSync(orphanPidFile, "utf8").trim(), 10);
+			if (Number.isFinite(pid) && pid > 0) orphanPids.push(pid);
+		}
+
+		expect(raceResult).toBe("completed");
+		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
+		expect(toolResults).toHaveLength(1);
+		const result = toolResults[0] as {
+			isError?: boolean;
+			content: Array<{ type: string; text?: string }>;
+			details?: { status?: string };
+		};
+		expect(result.isError).toBe(false);
+		expect(result.details?.status).toBe("completed");
+		expect(result.content.map((c) => c.text ?? "").join("\n")).toContain(
+			"Result before orphaned grandchild.",
+		);
+	});
+});
+

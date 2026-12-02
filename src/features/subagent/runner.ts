@@ -27,10 +27,15 @@ export interface SubagentSpawnRequest {
 export interface SubagentProcessLauncher {
 	spawn(request: SubagentSpawnRequest): ChildProcess;
 	readonly killEscalationMs?: number;
+	readonly settleExitGraceMs?: number;
+	readonly pipeCloseGraceMs?: number;
 }
 
 const DEFAULT_KILL_ESCALATION_MS = 2_000;
+const DEFAULT_SETTLE_EXIT_GRACE_MS = 1_500;
+const DEFAULT_PIPE_CLOSE_GRACE_MS = 250;
 const PROCESS_LAUNCHER_KEY = Symbol.for("conarti.pi-ui.subagent-process-launcher.v1");
+const DETACHED_CHILDREN = new WeakSet<ChildProcess>();
 
 /**
  * Устанавливает граничный порт запуска дочернего процесса `pi` (используется интеграционными тестами ADR-0006).
@@ -64,15 +69,40 @@ function resolveDefaultPiInvocation(args: readonly string[]): { command: string;
 const defaultProcessLauncher: SubagentProcessLauncher = {
 	spawn(request: SubagentSpawnRequest): ChildProcess {
 		const invocation = resolveDefaultPiInvocation(request.args);
-		return spawn(invocation.command, invocation.args, {
+		const useProcessGroup = process.platform !== "win32";
+		const child = spawn(invocation.command, invocation.args, {
 			cwd: request.cwd,
 			env: request.env,
+			detached: useProcessGroup,
 			shell: false,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
+		if (useProcessGroup) {
+			DETACHED_CHILDREN.add(child);
+		}
+		return child;
 	},
 	killEscalationMs: DEFAULT_KILL_ESCALATION_MS,
+	settleExitGraceMs: DEFAULT_SETTLE_EXIT_GRACE_MS,
+	pipeCloseGraceMs: DEFAULT_PIPE_CLOSE_GRACE_MS,
 };
+
+function sendTerminationSignal(proc: ChildProcess, sig: NodeJS.Signals): boolean {
+	if (DETACHED_CHILDREN.has(proc) && typeof proc.pid === "number" && proc.pid > 0) {
+		try {
+			process.kill(-proc.pid, sig);
+			return true;
+		} catch {
+			/* Группа процессов могла уже завершиться; пробуем прямой сигнал дочернему процессу */
+		}
+	}
+	try {
+		proc.kill(sig);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 function getActiveLauncher(): SubagentProcessLauncher {
 	return (
@@ -141,6 +171,7 @@ interface ProcessOutcome {
 	readonly spawnError?: Error;
 	readonly wasAborted: boolean;
 	readonly stoppedAtMaxTurns: boolean;
+	readonly terminatedAfterSettle: boolean;
 	readonly stderr: string;
 	readonly streamState: SubagentStreamState;
 }
@@ -190,10 +221,99 @@ function resolveSettledStatus(outcome: ProcessOutcome): Exclude<SubagentRunStatu
 	if (outcome.wasAborted) return "aborted";
 	if (outcome.stoppedAtMaxTurns) return "max-turns";
 	if (outcome.spawnError) return "failed";
+	if (outcome.terminatedAfterSettle) {
+		if (outcome.streamState.settledAborted) return "aborted";
+		return outcome.streamState.stopReason === "error" ? "failed" : "completed";
+	}
 	if (outcome.signal) return "failed";
 	if (outcome.code !== null && outcome.code !== 0) return "failed";
 	if (outcome.streamState.stopReason === "error") return "failed";
 	return "completed";
+}
+
+function resolveSubagentErrorMessage(outcome: ProcessOutcome): string | undefined {
+	if (outcome.spawnError) return outcome.spawnError.message;
+	if (outcome.streamState.errorMessage) return outcome.streamState.errorMessage;
+	const unexpectedSignal =
+		outcome.signal &&
+		!outcome.wasAborted &&
+		!outcome.stoppedAtMaxTurns &&
+		!outcome.terminatedAfterSettle;
+	return unexpectedSignal ? `Terminated by signal ${outcome.signal}` : undefined;
+}
+
+function clearOptionalTimer(timer: ReturnType<typeof setTimeout> | undefined): undefined {
+	if (timer) clearTimeout(timer);
+	return undefined;
+}
+
+interface ChildProcessGuard {
+	readonly markExited: () => void;
+	readonly terminate: () => void;
+	readonly armSettleGrace: (onExpire: () => void) => void;
+	readonly clearSettleGrace: () => void;
+	readonly armPipeCloseGrace: (onExpire: () => void) => void;
+	readonly dispose: () => void;
+}
+
+function createChildProcessGuard(
+	proc: ChildProcess,
+	timings: {
+		readonly killEscalationMs: number;
+		readonly settleExitGraceMs: number;
+		readonly pipeCloseGraceMs: number;
+	},
+): ChildProcessGuard {
+	let exited = false;
+	let killTimer: ReturnType<typeof setTimeout> | undefined;
+	let settleTimer: ReturnType<typeof setTimeout> | undefined;
+	let pipeCloseTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const isAlive = () => !exited && proc.exitCode === null && proc.signalCode === null;
+
+	const terminate = () => {
+		if (!isAlive() || !sendTerminationSignal(proc, "SIGTERM")) return;
+		if (!killTimer) {
+			killTimer = setTimeout(() => {
+				killTimer = undefined;
+				if (isAlive()) sendTerminationSignal(proc, "SIGKILL");
+			}, timings.killEscalationMs);
+			killTimer.unref?.();
+		}
+	};
+
+	return {
+		markExited() {
+			exited = true;
+			killTimer = clearOptionalTimer(killTimer);
+			settleTimer = clearOptionalTimer(settleTimer);
+		},
+		terminate,
+		armSettleGrace(onExpire) {
+			if (settleTimer || exited) return;
+			settleTimer = setTimeout(() => {
+				settleTimer = undefined;
+				if (!exited) onExpire();
+			}, timings.settleExitGraceMs);
+			settleTimer.unref?.();
+		},
+		clearSettleGrace() {
+			settleTimer = clearOptionalTimer(settleTimer);
+		},
+		armPipeCloseGrace(onExpire) {
+			if (pipeCloseTimer) return;
+			pipeCloseTimer = setTimeout(() => {
+				pipeCloseTimer = undefined;
+				onExpire();
+			}, timings.pipeCloseGraceMs);
+			pipeCloseTimer.unref?.();
+		},
+		dispose() {
+			killTimer = clearOptionalTimer(killTimer);
+			settleTimer = clearOptionalTimer(settleTimer);
+			pipeCloseTimer = clearOptionalTimer(pipeCloseTimer);
+		},
+	};
 }
 
 function spawnAndStreamSubagent(
@@ -203,56 +323,33 @@ function spawnAndStreamSubagent(
 	onProgress: (state: SubagentStreamState) => void,
 ): Promise<ProcessOutcome> {
 	const launcher = getActiveLauncher();
-	const killEscalationMs = launcher.killEscalationMs ?? DEFAULT_KILL_ESCALATION_MS;
+	const timings = {
+		killEscalationMs: launcher.killEscalationMs ?? DEFAULT_KILL_ESCALATION_MS,
+		settleExitGraceMs: launcher.settleExitGraceMs ?? DEFAULT_SETTLE_EXIT_GRACE_MS,
+		pipeCloseGraceMs: launcher.pipeCloseGraceMs ?? DEFAULT_PIPE_CLOSE_GRACE_MS,
+	};
 
 	return new Promise<ProcessOutcome>((resolveOutcome) => {
 		let streamState = createInitialStreamState(maxTurns);
 		let stderr = "";
 		let lineBuffer = "";
 		let settled = false;
-		let exited = false;
 		let wasAborted = false;
 		let stoppedAtMaxTurns = false;
-		let killTimer: ReturnType<typeof setTimeout> | undefined;
-		let proc: ChildProcess | undefined;
-
-		const clearKillTimer = () => {
-			if (killTimer) {
-				clearTimeout(killTimer);
-				killTimer = undefined;
-			}
-		};
-
-		const terminateChild = () => {
-			if (!proc || exited || proc.exitCode !== null || proc.signalCode !== null) return;
-			try {
-				proc.kill("SIGTERM");
-			} catch {
-				return;
-			}
-			if (!killTimer) {
-				killTimer = setTimeout(() => {
-					if (proc && !exited && proc.exitCode === null && proc.signalCode === null) {
-						try {
-							proc.kill("SIGKILL");
-						} catch {
-							/* Процесс уже завершился к моменту эскалации SIGKILL */
-						}
-					}
-				}, killEscalationMs);
-				killTimer.unref?.();
-			}
-		};
+		let terminatedAfterSettle = false;
+		let guard: ChildProcessGuard | undefined;
+		let proc: ChildProcess;
 
 		const onAbort = () => {
 			wasAborted = true;
-			terminateChild();
+			guard?.clearSettleGrace();
+			guard?.terminate();
 		};
 
 		const finish = (code: number | null, termSignal: NodeJS.Signals | null, spawnError?: Error) => {
 			if (settled) return;
 			settled = true;
-			clearKillTimer();
+			guard?.dispose();
 			signal?.removeEventListener("abort", onAbort);
 			resolveOutcome({
 				code,
@@ -260,6 +357,7 @@ function spawnAndStreamSubagent(
 				spawnError,
 				wasAborted,
 				stoppedAtMaxTurns,
+				terminatedAfterSettle,
 				stderr,
 				streamState,
 			});
@@ -276,13 +374,28 @@ function spawnAndStreamSubagent(
 			}
 			const reduction = reduceSubagentJsonEvent(streamState, parsed);
 			streamState = reduction.state;
-			if (reduction.changed) {
-				onProgress(streamState);
-			}
+			if (reduction.changed) onProgress(streamState);
 			if (reduction.shouldStopForMaxTurns) {
 				stoppedAtMaxTurns = true;
-				terminateChild();
+				guard?.clearSettleGrace();
+				guard?.terminate();
+				return;
 			}
+			if (streamState.settled) {
+				guard?.armSettleGrace(() => {
+					if (settled || !streamState.settled) return;
+					terminatedAfterSettle = true;
+					guard?.terminate();
+				});
+			} else {
+				guard?.clearSettleGrace();
+			}
+		};
+
+		const flushLineBuffer = () => {
+			const tail = lineBuffer.trim();
+			lineBuffer = "";
+			if (tail) handleLine(tail);
 		};
 
 		try {
@@ -291,6 +404,7 @@ function spawnAndStreamSubagent(
 			finish(null, null, error instanceof Error ? error : new Error(String(error)));
 			return;
 		}
+		guard = createChildProcessGuard(proc, timings);
 
 		proc.stdout?.on("data", (chunk: Buffer | string) => {
 			const parts = chunk.toString().split("\n");
@@ -298,22 +412,24 @@ function spawnAndStreamSubagent(
 			lineBuffer = parts.pop() ?? "";
 			for (const part of parts) handleLine(part);
 		});
-
 		proc.stderr?.on("data", (chunk: Buffer | string) => {
 			stderr += chunk.toString();
 		});
-
-		proc.on("exit", () => {
-			exited = true;
-			clearKillTimer();
+		proc.on("exit", (code, termSignal) => {
+			guard?.markExited();
+			if (!settled) {
+				guard?.armPipeCloseGrace(() => {
+					if (settled) return;
+					flushLineBuffer();
+					finish(code, termSignal);
+					proc.stdout?.destroy();
+					proc.stderr?.destroy();
+				});
+			}
 		});
-
-		proc.on("error", (error) => {
-			finish(null, null, error);
-		});
-
+		proc.on("error", (error) => finish(null, null, error));
 		proc.on("close", (code, termSignal) => {
-			if (lineBuffer.trim()) handleLine(lineBuffer);
+			flushLineBuffer();
 			finish(code, termSignal);
 		});
 
@@ -403,18 +519,14 @@ export async function runSingleSubagent(
 		);
 
 		const status = resolveSettledStatus(outcome);
-		const errorMessage =
-			outcome.spawnError?.message ??
-			outcome.streamState.errorMessage ??
-			(outcome.signal && !outcome.wasAborted && !outcome.stoppedAtMaxTurns
-				? `Terminated by signal ${outcome.signal}`
-				: undefined);
+		const reportedExitCode = outcome.terminatedAfterSettle ? undefined : outcome.code;
+		const errorMessage = resolveSubagentErrorMessage(outcome);
 
 		const report = formatSubagentFinalReport({
 			status,
 			finalOutput: outcome.streamState.finalOutput,
 			maxTurns,
-			exitCode: outcome.code,
+			exitCode: reportedExitCode,
 			errorMessage,
 			stderr: outcome.stderr,
 			persistOutput: (full) => writePrivateTempFile("pi-ui-subagent-out-", "output.md", full).filePath,
@@ -423,7 +535,7 @@ export async function runSingleSubagent(
 		const details = buildRunDetails(input, outcome.streamState, {
 			status,
 			elapsedMs: Date.now() - startedAt,
-			exitCode: outcome.code,
+			exitCode: reportedExitCode,
 			errorMessage,
 			stderrExcerpt: outcome.stderr.trim() ? outcome.stderr.trim().slice(0, 600) : undefined,
 			stoppedAtMaxTurns: outcome.stoppedAtMaxTurns,

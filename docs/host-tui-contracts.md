@@ -88,6 +88,7 @@ Verified runtime behaviors in `@earendil-works/pi-tui` and `@earendil-works/pi-c
   - When `tool.execute()` throws an error, Pi passes an empty object `details: {}` (not `undefined`) to `renderResult`. Validate `result.details` structurally before reading tool-specific fields.
 - **Busy-turn interrupt chord**: `PiUiComposerEditor` maps active-turn interruption to `Ctrl+C` (`\x03`, calling `ctx.abort()`), while `Esc` (`\x1b`) shows the transient `"Press Ctrl+C to stop"` hint (native Pi editor maps `Esc` to `app.interrupt`). Both converge on the tool's `AbortSignal`.
 - **Headless print/JSON CLI flags (`pi --mode json -p`)**: `-p` greedily consumes the next argument if it does not start with `-` or `@`, so place `-p` before flags (`--mode json -p --no-session ...`). Even after `--`, Pi still parses leading `@...` positional tokens as file attachments; prefix delegated prompts (e.g. `Task: <prompt>`) after `--`.
+- **Headless print/JSON exit lifecycle**: `main()` returns after `runPrintMode()` without calling `process.exit()`, relying on Node's event loop to drain. Any loaded capability extension that leaves a ref'd timer, socket, or stdio child process open keeps the child alive indefinitely after `agent_settled`; `Subagent` runners must observe `agent_settled` and tear down the child process group after a short grace window (and guard `exit`-without-`close` if a grandchild inherited stdout/stderr).
 
 ## Real `InteractiveMode` Test Harness & Banned Host Fakes (`ADR-0006`)
 

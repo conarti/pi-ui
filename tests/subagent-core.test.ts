@@ -707,3 +707,42 @@ describe("Subagent card renderer — collapsed, running, and expanded views", ()
 		expect(expandedText).toContain("Ctrl+O or click to collapse");
 	});
 });
+
+describe("Subagent pure core — agent_settled stream lifecycle", () => {
+	it("marks stream state as settled on agent_settled and resets it if a new run begins", () => {
+		let state = createInitialStreamState(10);
+		expect(state.settled).toBe(false);
+		expect(state.settledAborted).toBe(false);
+
+		state = reduceSubagentJsonEvent(state, {
+			type: "tool_execution_start",
+			toolCallId: "tc-1",
+			toolName: "read",
+			args: { path: "src/index.ts" },
+		}).state;
+		expect(state.activeTool?.id).toBe("tc-1");
+
+		const settledRes = reduceSubagentJsonEvent(state, {
+			type: "agent_settled",
+			aborted: false,
+		});
+		expect(settledRes.state.settled).toBe(true);
+		expect(settledRes.state.settledAborted).toBe(false);
+		expect(settledRes.state.activeTool).toBeUndefined();
+		expect(settledRes.changed).toBe(true);
+
+		const resumed = reduceSubagentJsonEvent(settledRes.state, {
+			type: "agent_start",
+		});
+		expect(resumed.state.settled).toBe(false);
+		expect(resumed.state.settledAborted).toBe(false);
+
+		const abortedSettled = reduceSubagentJsonEvent(resumed.state, {
+			type: "agent_settled",
+			aborted: true,
+		});
+		expect(abortedSettled.state.settled).toBe(true);
+		expect(abortedSettled.state.settledAborted).toBe(true);
+	});
+});
+

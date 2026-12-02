@@ -491,6 +491,8 @@ export interface SubagentStreamState {
 	readonly stopReason?: string;
 	readonly errorMessage?: string;
 	readonly reportedModel?: string;
+	readonly settled: boolean;
+	readonly settledAborted: boolean;
 }
 
 export interface SubagentStreamReduction {
@@ -545,6 +547,8 @@ export function createInitialStreamState(maxTurns = DEFAULT_MAX_TURNS): Subagent
 		steps: [],
 		usage: createEmptySubagentUsage(),
 		finalOutput: "",
+		settled: false,
+		settledAborted: false,
 	};
 }
 
@@ -654,6 +658,8 @@ function reduceToolExecutionStart(
 			toolCalls: existingIdx >= 0 ? state.toolCalls : state.toolCalls + 1,
 			activeTool: step,
 			steps,
+			settled: false,
+			settledAborted: false,
 		},
 		changed: true,
 		shouldStopForMaxTurns: false,
@@ -713,6 +719,28 @@ function reduceAssistantMessageEnd(
 	};
 }
 
+const RUN_START_EVENTS = new Set(["agent_start", "turn_start", "message_start"]);
+const unchanged = (state: SubagentStreamState): SubagentStreamReduction => ({
+	state, changed: false, shouldStopForMaxTurns: false,
+});
+
+function reduceTurnEnd(state: SubagentStreamState): SubagentStreamReduction {
+	const turns = state.turns + 1;
+	const shouldStopForMaxTurns =
+		turns > state.maxTurns || (turns === state.maxTurns && state.stopReason !== "stop");
+	return { state: { ...state, turns }, changed: true, shouldStopForMaxTurns };
+}
+
+function reduceLifecycleEvent(state: SubagentStreamState, type: string, event: Record<string, unknown>): SubagentStreamReduction {
+	if (type === "agent_settled") {
+		const next = { ...state, activeTool: undefined, settled: true, settledAborted: event.aborted === true };
+		return { state: next, changed: state.activeTool !== undefined, shouldStopForMaxTurns: false };
+	}
+	return state.settled && RUN_START_EVENTS.has(type)
+		? unchanged({ ...state, settled: false, settledAborted: false })
+		: unchanged(state);
+}
+
 /**
  * Чистый редьюсер NDJSON-событий дочернего процесса `pi --mode json`.
  */
@@ -722,34 +750,15 @@ export function reduceSubagentJsonEvent(
 ): SubagentStreamReduction {
 	const event = asRecord(rawEvent);
 	const type = typeof event?.type === "string" ? event.type : "";
-	if (!event || !type) {
-		return { state, changed: false, shouldStopForMaxTurns: false };
-	}
-	if (type === "tool_execution_start") {
-		return reduceToolExecutionStart(state, event);
-	}
-	if (type === "tool_execution_end") {
-		return reduceToolExecutionEnd(state, event);
-	}
+	if (!event || !type) return unchanged(state);
+	if (type === "tool_execution_start") return reduceToolExecutionStart(state, event);
+	if (type === "tool_execution_end") return reduceToolExecutionEnd(state, event);
 	if (type === "message_end") {
 		const message = asRecord(event.message);
-		if (message?.role === "assistant") {
-			return reduceAssistantMessageEnd(state, message);
-		}
-		return { state, changed: false, shouldStopForMaxTurns: false };
+		return message?.role === "assistant" ? reduceAssistantMessageEnd(state, message) : unchanged(state);
 	}
-	if (type === "turn_end") {
-		const nextTurns = state.turns + 1;
-		const shouldStop =
-			nextTurns > state.maxTurns ||
-			(nextTurns === state.maxTurns && state.stopReason !== "stop");
-		return {
-			state: { ...state, turns: nextTurns },
-			changed: true,
-			shouldStopForMaxTurns: shouldStop,
-		};
-	}
-	return { state, changed: false, shouldStopForMaxTurns: false };
+	if (type === "turn_end") return reduceTurnEnd(state);
+	return reduceLifecycleEvent(state, type, event);
 }
 
 export interface FormatSubagentReportInput {
