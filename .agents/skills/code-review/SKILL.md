@@ -57,7 +57,7 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Spawn both sub-agents in parallel
 
-Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+Issue both sub-agent calls together in the foreground (preferring a single `subagent({ tasks: [...] })` parallel batch when `tasks[]` is available so MCP-bridged sessions execute both axes concurrently rather than queueing two calls sequentially), and aggregate the reports they return.
 
 **Standards sub-agent prompt** should include:
 

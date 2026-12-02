@@ -222,6 +222,7 @@ export default defineConfig({
 				"pi-ui/no-double-cast": ["error", { maxPerFile: 0 }],
 				"pi-ui/no-host-backdoors": ["error", { mode: "src" }],
 				"pi-ui/standardized-close-glyph": "error",
+				"pi-ui/self-rendered-tool-exposure": "error",
 			},
 		},
 		{

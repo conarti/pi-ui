@@ -87,6 +87,8 @@ describe("static analysis and repository guardrails", () => {
 					oxlintDisableComment,
 					jscpdIgnoreComment,
 					'export const closeLabel = "[\u2715]";',
+					'const fakePi = { registerTool: (_cfg: unknown) => undefined };',
+					'fakePi.registerTool({ name: "custom_card", renderShell: "self" });',
 					"export function runAlpha(x: unknown): number {",
 					"\tconst casted = (x as unknown) as { hasOverlayEntries?: boolean };",
 					"\ttry { inner(); void readFileSync; } catch {}",
@@ -131,6 +133,7 @@ describe("static analysis and repository guardrails", () => {
 			expect(codes.has("pi-ui(no-double-cast)")).toBe(true);
 			expect(codes.has("pi-ui(no-host-backdoors)")).toBe(true);
 			expect(codes.has("pi-ui(standardized-close-glyph)")).toBe(true);
+			expect(codes.has("pi-ui(self-rendered-tool-exposure)")).toBe(true);
 			expect(codes.has("pi-ui(comment-discipline)")).toBe(true);
 			expect(codes.has("vitest(no-focused-tests)")).toBe(true);
 
@@ -141,6 +144,7 @@ describe("static analysis and repository guardrails", () => {
 			expect(messages.some((m) => m.includes(".overlayStack"))).toBe(true);
 			expect(messages.some((m) => m.includes(".handleMouse(...)"))).toBe(true);
 			expect(messages.some((m) => m.includes("as unknown as TUI"))).toBe(true);
+			expect(messages.some((m) => m.includes('exposure: "model-only"'))).toBe(true);
 		} finally {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}

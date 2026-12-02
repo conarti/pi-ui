@@ -5,7 +5,7 @@ Review-stage conventions for `@conarti/pi-ui`. Mechanical invariants (AST comple
 ## Domain Naming
 
 - Name internal files, classes, types, state properties, and configuration presets after the canonical terms defined in [GLOSSARY.md](GLOSSARY.md).
-- Keep external product names out of internal module filenames and canonical union types even when an issue or spec references an external TUI for visual comparison. Preserve legacy serialized config keys only inside narrow migration parsers when backward compatibility requires it.
+- Keep external product names out of internal module filenames and canonical union types even when an issue or spec references an external TUI for visual comparison, unless a type explicitly models cross-harness filesystem compatibility layers (such as `.claude/agents` profile discovery). Preserve legacy serialized config keys only inside narrow migration parsers when backward compatibility requires it.
 
 ## Comments
 
