@@ -74,10 +74,7 @@ function resolveUserDiscoveryRoots(): {
 	const override = (globalThis as Record<symbol, SubagentDiscoveryRootsOverride | undefined>)[
 		DISCOVERY_ROOTS_KEY
 	];
-	const claudeEnv = process.env.CLAUDE_CONFIG_DIR?.trim();
-	const defaultClaude = claudeEnv
-		? join(resolve(claudeEnv), "agents")
-		: join(homedir(), ".claude", "agents");
+	const defaultClaude = join(homedir(), ".claude", "agents");
 	const defaultPi = join(getAgentDir(), "agents");
 
 	return {
@@ -150,16 +147,12 @@ function findNearestProjectAgentDirs(
 	userRootRealPaths: ReadonlySet<string>,
 ): { readonly projectClaudeDir?: string; readonly projectPiDir?: string } {
 	const startDir = resolve(cwd);
-	const homeDir = resolve(homedir());
-	const stopBeforeHome = startDir !== homeDir;
 
 	let projectClaudeDir: string | undefined;
 	let projectPiDir: string | undefined;
 	let current = startDir;
 
 	for (;;) {
-		if (stopBeforeHome && current === homeDir) break;
-
 		if (!projectClaudeDir) {
 			const candidate = join(current, ".claude", "agents");
 			const real = isExistingDirectory(candidate) ? safeRealpath(candidate) : undefined;

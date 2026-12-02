@@ -1,5 +1,5 @@
 import { stripTerminalSequences, truncateToWidth } from "@earendil-works/pi-tui";
-import { formatCompactDuration } from "../../shared/ansi.ts";
+import { formatCompactDuration, themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	isSubagentBatchDetails,
@@ -9,13 +9,13 @@ import {
 	type SubagentRunStatus,
 } from "./core.ts";
 import {
-	formatCountLabel,
+	appendRunTelemetrySegments,
 	formatModelBadge,
 	formatStatusGlyph,
 	formatStatusLabel,
 	formatStepLine,
 	formatUsageSegments,
-	paintRgb,
+	pushErrorSectionLines,
 	pushPersistedOutputNotice,
 	pushWrappedRailLines,
 	type CardPalette,
@@ -24,7 +24,7 @@ import {
 } from "./card-shared.ts";
 
 function formatBatchTaskGlyph(status: SubagentBatchTaskStatus, pal: CardPalette): string {
-	if (status === "pending") return paintRgb(pal.theme, pal.dimRgb, "○");
+	if (status === "pending") return themeFgRgb(pal.theme, pal.dimRgb, "○");
 	return formatStatusGlyph(status, pal);
 }
 
@@ -70,7 +70,7 @@ export function buildBatchHeaderLines(
 	const hasFailed = details ? details.tasks.some((item) => item.status === "failed") : false;
 	const glyph = formatBatchHeaderGlyph(status, hasFailed, pal);
 	const title = pal.theme.bold(
-		paintRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${formatBatchTitle(taskCount)}`),
+		themeFgRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${formatBatchTitle(taskCount)}`),
 	);
 	const planBadge = details?.planMode
 		? ` ${pal.theme.fg("warning", `[${t("subagent.badge.plan")}]`)}`
@@ -84,7 +84,7 @@ function formatCollapsedTaskSummary(item: SubagentBatchItemDetails, pal: CardPal
 		const active = item.activeTool?.summary
 			? ` · ${stripTerminalSequences(item.activeTool.summary)}`
 			: "";
-		return paintRgb(pal.theme, pal.runningRgb, `${statusLabel}${active}`);
+		return themeFgRgb(pal.theme, pal.runningRgb, `${statusLabel}${active}`);
 	}
 	if (item.status === "failed") {
 		const err = item.errorMessage?.trim()
@@ -95,9 +95,9 @@ function formatCollapsedTaskSummary(item: SubagentBatchItemDetails, pal: CardPal
 	if (item.status === "completed" || item.status === "max-turns") {
 		const preview = item.finalOutput.replace(/\s+/gu, " ").trim();
 		const suffix = preview ? ` · ${stripTerminalSequences(preview)}` : "";
-		return paintRgb(pal.theme, pal.dimRgb, `${statusLabel}${suffix}`);
+		return themeFgRgb(pal.theme, pal.dimRgb, `${statusLabel}${suffix}`);
 	}
-	return paintRgb(pal.theme, pal.dimRgb, statusLabel);
+	return themeFgRgb(pal.theme, pal.dimRgb, statusLabel);
 }
 
 function buildCollapsedTaskRow(
@@ -106,8 +106,8 @@ function buildCollapsedTaskRow(
 	pal: CardPalette,
 ): string {
 	const glyph = formatBatchTaskGlyph(item.status, pal);
-	const indexLabel = paintRgb(pal.theme, pal.dimRgb, `#${item.index + 1}`);
-	const role = pal.theme.bold(paintRgb(pal.theme, pal.titleRgb, item.roleLabel));
+	const indexLabel = themeFgRgb(pal.theme, pal.dimRgb, `#${item.index + 1}`);
+	const role = pal.theme.bold(themeFgRgb(pal.theme, pal.titleRgb, item.roleLabel));
 	const badge = formatModelBadge(item.resolvedModel, item.resolvedThinking, pal);
 	const summary = formatCollapsedTaskSummary(item, pal);
 	return truncateToWidth(`${glyph} ${indexLabel} ${role}${badge} — ${summary}`, avail, "…");
@@ -143,7 +143,7 @@ function buildBatchFooter(
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
 	}
-	return paintRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
+	return themeFgRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
 }
 
 function buildExpandedTaskMeta(
@@ -152,17 +152,8 @@ function buildExpandedTaskMeta(
 	pal: CardPalette,
 ): string {
 	const parts: string[] = [formatBatchTaskStatusLabel(item.status)];
-	if (item.turns > 0) {
-		parts.push(formatCountLabel(item.turns, "subagent.counter.turn", "subagent.counter.turns"));
-	}
-	if (item.toolCalls > 0) {
-		parts.push(formatCountLabel(item.toolCalls, "subagent.counter.tool", "subagent.counter.tools"));
-	}
-	if (item.elapsedMs > 0) {
-		parts.push(formatCompactDuration(item.elapsedMs));
-	}
-	parts.push(...formatUsageSegments(item.usage));
-	return paintRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
+	appendRunTelemetrySegments(parts, item);
+	return themeFgRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
 }
 
 function pushExpandedTaskSection(
@@ -174,7 +165,7 @@ function pushExpandedTaskSection(
 ): void {
 	const glyph = formatBatchTaskGlyph(item.status, pal);
 	const title = pal.theme.bold(
-		paintRgb(pal.theme, pal.titleRgb, `#${item.index + 1} ${item.roleLabel}`),
+		themeFgRgb(pal.theme, pal.titleRgb, `#${item.index + 1} ${item.roleLabel}`),
 	);
 	const badge = formatModelBadge(item.resolvedModel, item.resolvedThinking, pal);
 	out.push(`${rail}${truncateToWidth(`${glyph} ${title}${badge}`, avail, "…")}`);
@@ -182,25 +173,19 @@ function pushExpandedTaskSection(
 
 	pushWrappedRailLines(out, item.task, rail, {
 		avail,
-		paint: (line) => paintRgb(pal.theme, pal.dimRgb, line),
+		paint: (line) => themeFgRgb(pal.theme, pal.dimRgb, line),
 	});
 
 	for (const step of item.steps) {
 		out.push(`${rail}${formatStepLine(step, pal, avail)}`);
 	}
 
-	if (item.errorMessage || item.stderrExcerpt) {
-		const diag = [item.errorMessage, item.stderrExcerpt].filter(Boolean).join("\n");
-		pushWrappedRailLines(out, diag, rail, {
-			avail,
-			paint: (line) => pal.theme.fg("error", line),
-		});
-	}
+	pushErrorSectionLines(out, item, rail, avail, pal);
 
 	if (item.finalOutput.trim()) {
 		pushWrappedRailLines(out, item.finalOutput, rail, {
 			avail,
-			paint: (line) => paintRgb(pal.theme, pal.bodyRgb, line),
+			paint: (line) => themeFgRgb(pal.theme, pal.bodyRgb, line),
 		});
 	}
 

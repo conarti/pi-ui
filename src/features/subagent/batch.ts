@@ -18,12 +18,7 @@ export interface SubagentTaskInput {
 	readonly cwd?: string;
 }
 
-export interface SubagentToolInput {
-	readonly task?: string;
-	readonly agent?: string;
-	readonly model?: string;
-	readonly thinking?: string;
-	readonly cwd?: string;
+export interface SubagentToolInput extends Partial<SubagentTaskInput> {
 	readonly tasks?: readonly SubagentTaskInput[];
 }
 
@@ -131,9 +126,6 @@ export function normalizeSubagentToolInput(
 	return { ok: true, mode: "single", task: single };
 }
 
-/**
- * Type guard для деталей параллельного батча `Subagent`.
- */
 function hasStatusAndUsage(rec: Record<string, unknown>): boolean {
 	return typeof rec.status === "string" && typeof rec.usage === "object" && rec.usage !== null;
 }

@@ -5,17 +5,16 @@ import {
 	visibleWidth,
 	type Component,
 } from "@earendil-works/pi-tui";
-import { formatCompactDuration } from "../../shared/ansi.ts";
+import { themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
 import { buildBatchBodyLines, buildBatchHeaderLines } from "./batch-card.ts";
 import {
-	formatCountLabel,
+	appendRunTelemetrySegments,
 	formatModelBadge,
 	formatStatusGlyph,
 	formatStatusLabel,
 	formatStepLine,
-	formatUsageSegments,
-	paintRgb,
+	pushErrorSectionLines,
 	pushPersistedOutputNotice,
 	pushWrappedRailLines,
 	resolveCardPalette,
@@ -90,7 +89,7 @@ function buildHeaderLines(
 	const safeWidth = Math.max(1, width);
 	const meta = resolveHeaderMeta(args, state);
 	const glyph = formatStatusGlyph(meta.status, pal);
-	const title = pal.theme.bold(paintRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${meta.role}`));
+	const title = pal.theme.bold(themeFgRgb(pal.theme, pal.titleRgb, `${t("subagent.label")} · ${meta.role}`));
 	const modelBadge = formatModelBadge(meta.model, meta.thinking, pal);
 	const planBadge = meta.planMode
 		? ` ${pal.theme.fg("warning", `[${t("subagent.badge.plan")}]`)}`
@@ -101,10 +100,10 @@ function buildHeaderLines(
 		return [header];
 	}
 
-	const rail = `${paintRgb(pal.theme, pal.railRgb, "│")} `;
+	const rail = `${themeFgRgb(pal.theme, pal.railRgb, "│")} `;
 	const avail = Math.max(1, safeWidth - visibleWidth(rail));
 	const taskPreview = truncateToWidth(stripTerminalSequences(meta.taskText), avail, "…");
-	return [header, `${rail}${paintRgb(pal.theme, pal.dimRgb, taskPreview)}`];
+	return [header, `${rail}${themeFgRgb(pal.theme, pal.dimRgb, taskPreview)}`];
 }
 
 function buildFooterMeta(
@@ -114,18 +113,11 @@ function buildFooterMeta(
 	avail: number,
 ): string {
 	const parts: string[] = [formatStatusLabel(details.status)];
-	if (details.turns > 0) {
-		parts.push(formatCountLabel(details.turns, "subagent.counter.turn", "subagent.counter.turns"));
-	}
-	if (details.toolCalls > 0) {
-		parts.push(formatCountLabel(details.toolCalls, "subagent.counter.tool", "subagent.counter.tools"));
-	}
-	parts.push(formatCompactDuration(details.elapsedMs));
-	parts.push(...formatUsageSegments(details.usage));
+	appendRunTelemetrySegments(parts, details, true);
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
 	}
-	return paintRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
+	return themeFgRgb(pal.theme, pal.dimRgb, truncateToWidth(parts.join(" · "), Math.max(1, avail), "…"));
 }
 
 function buildRunningBodyLines(
@@ -138,7 +130,7 @@ function buildRunningBodyLines(
 	if (details.activeTool) {
 		out.push(`${rail}${formatStepLine(details.activeTool, pal, avail)}`);
 	} else {
-		out.push(`${rail}${paintRgb(pal.theme, pal.dimRgb, t("subagent.running"))}`);
+		out.push(`${rail}${themeFgRgb(pal.theme, pal.dimRgb, t("subagent.running"))}`);
 	}
 
 	const completed = details.steps.filter((step) => step.status !== "running");
@@ -159,11 +151,11 @@ function pushOutputLinesOrPlaceholder(
 	if (finalOutput.trim()) {
 		pushWrappedRailLines(out, finalOutput, rail, {
 			avail: opts.avail,
-			paint: (line) => paintRgb(opts.pal.theme, opts.pal.bodyRgb, line),
+			paint: (line) => themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, line),
 			maxLines: opts.maxLines,
 		});
 	} else {
-		out.push(`${rail}${paintRgb(opts.pal.theme, opts.pal.dimRgb, t("subagent.noOutput"))}`);
+		out.push(`${rail}${themeFgRgb(opts.pal.theme, opts.pal.dimRgb, t("subagent.noOutput"))}`);
 	}
 }
 
@@ -201,12 +193,12 @@ function buildExpandedBodyLines(
 	pal: CardPalette,
 ): string[] {
 	const out: string[] = [];
-	const sectionTitle = (label: string) => pal.theme.bold(paintRgb(pal.theme, pal.titleRgb, label));
+	const sectionTitle = (label: string) => pal.theme.bold(themeFgRgb(pal.theme, pal.titleRgb, label));
 
 	out.push(`${rail}${sectionTitle(t("subagent.section.task"))}`);
 	pushWrappedRailLines(out, details.task, rail, {
 		avail,
-		paint: (line) => paintRgb(pal.theme, pal.bodyRgb, line),
+		paint: (line) => themeFgRgb(pal.theme, pal.bodyRgb, line),
 	});
 
 	if (details.steps.length > 0) {
@@ -216,14 +208,7 @@ function buildExpandedBodyLines(
 		}
 	}
 
-	if (details.errorMessage || details.stderrExcerpt) {
-		out.push(`${rail}${pal.theme.bold(pal.theme.fg("error", t("subagent.section.error")))}`);
-		const diag = [details.errorMessage, details.stderrExcerpt].filter(Boolean).join("\n");
-		pushWrappedRailLines(out, diag, rail, {
-			avail,
-			paint: (line) => pal.theme.fg("error", line),
-		});
-	}
+	pushErrorSectionLines(out, details, rail, avail, pal);
 
 	out.push(`${rail}${sectionTitle(t("subagent.section.output"))}`);
 	pushOutputLinesOrPlaceholder(out, details.finalOutput, rail, { avail, pal });
@@ -329,14 +314,14 @@ export function createSubagentResultComponent(
 		}),
 		(width, pal) => {
 			const safeWidth = Math.max(1, width);
-			const rail = `${paintRgb(pal.theme, pal.railRgb, "│")} `;
+			const rail = `${themeFgRgb(pal.theme, pal.railRgb, "│")} `;
 			const avail = Math.max(1, safeWidth - visibleWidth(rail));
 			if (!details) {
 				const lines: string[] = [];
 				pushWrappedRailLines(lines, fallbackText || t("subagent.noOutput"), rail, {
 					avail,
 					paint: (line) =>
-						errFlag ? pal.theme.fg("error", line) : paintRgb(pal.theme, pal.bodyRgb, line),
+						errFlag ? pal.theme.fg("error", line) : themeFgRgb(pal.theme, pal.bodyRgb, line),
 				});
 				return lines;
 			}

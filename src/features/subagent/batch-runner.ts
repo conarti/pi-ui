@@ -1,3 +1,4 @@
+import { t } from "../../shared/i18n.ts";
 import {
 	aggregateSubagentUsage,
 	deriveSubagentBatchStatus,
@@ -5,6 +6,7 @@ import {
 	MAX_SUBAGENT_CONCURRENCY,
 	type SubagentBatchDetails,
 	type SubagentBatchItemDetails,
+	type SubagentTaskInput,
 } from "./batch.ts";
 import { DEFAULT_MAX_TURNS } from "./core.ts";
 import { runSingleSubagent, type RunSingleSubagentInput } from "./runner.ts";
@@ -12,8 +14,18 @@ import { createEmptySubagentUsage, type SubagentUsage } from "./stream-reducer.t
 
 export type PreparedSubagentTask = Omit<RunSingleSubagentInput, "signal" | "onUpdate">;
 
+export type BatchTaskEntry =
+	| { readonly ok: true; readonly task: PreparedSubagentTask }
+	| {
+			readonly ok: false;
+			readonly spec: SubagentTaskInput;
+			readonly sessionCwd: string;
+			readonly planMode: boolean;
+			readonly error: string;
+	  };
+
 export interface RunSubagentBatchInput {
-	readonly tasks: readonly PreparedSubagentTask[];
+	readonly tasks: readonly BatchTaskEntry[];
 	readonly signal?: AbortSignal;
 	readonly onUpdate?: (details: SubagentBatchDetails) => void;
 }
@@ -54,6 +66,31 @@ function createPendingBatchItem(
 	};
 }
 
+function createFailedBatchItem(
+	entry: Extract<BatchTaskEntry, { readonly ok: false }>,
+	index: number,
+): SubagentBatchItemDetails {
+	return {
+		index,
+		status: "failed",
+		agent: entry.spec.agent,
+		roleLabel: entry.spec.agent || t("subagent.role.general"),
+		task: entry.spec.task,
+		cwd: entry.sessionCwd,
+		planMode: entry.planMode,
+		steps: [],
+		turns: 0,
+		maxTurns: DEFAULT_MAX_TURNS,
+		toolCalls: 0,
+		elapsedMs: 0,
+		usage: createEmptySubagentUsage(),
+		finalOutput: "",
+		errorMessage: entry.error,
+		stoppedAtMaxTurns: false,
+		totalOutputChars: 0,
+	};
+}
+
 /**
  * Выполняет параллельный батч задач `Subagent` через пул воркеров с ограничением конкурентности.
  */
@@ -61,10 +98,12 @@ export async function runSubagentBatch(
 	input: RunSubagentBatchInput,
 ): Promise<RunSubagentBatchOutput> {
 	const startedAt = Date.now();
-	const items: SubagentBatchItemDetails[] = input.tasks.map((task, idx) =>
-		createPendingBatchItem(task, idx),
+	const items: SubagentBatchItemDetails[] = input.tasks.map((entry, idx) =>
+		entry.ok ? createPendingBatchItem(entry.task, idx) : createFailedBatchItem(entry, idx),
 	);
-	const reportTexts: string[] = input.tasks.map(() => "");
+	const reportTexts: string[] = input.tasks.map((entry) =>
+		entry.ok ? "" : `[Subagent failed]\nError: ${entry.error}`,
+	);
 
 	const buildBatchDetails = (): SubagentBatchDetails => {
 		const snapshot = items.slice();
@@ -116,8 +155,8 @@ export async function runSubagentBatch(
 		while (nextIndex < input.tasks.length) {
 			const idx = nextIndex;
 			nextIndex += 1;
-			const prepared = input.tasks[idx];
-			if (!prepared) continue;
+			const entry = input.tasks[idx];
+			if (!entry || !entry.ok) continue;
 
 			if (input.signal?.aborted) {
 				const current = items[idx];
@@ -130,7 +169,7 @@ export async function runSubagentBatch(
 			}
 
 			const res = await runSingleSubagent({
-				...prepared,
+				...entry.task,
 				signal: input.signal,
 				onUpdate: (singleDetails) => {
 					items[idx] = { ...singleDetails, index: idx };

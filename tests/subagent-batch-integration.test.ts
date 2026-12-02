@@ -284,7 +284,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 
 		const promptPromise = harness.prompt("fan out six tasks");
 
-		/* Ждём старта первых 4 воркеров и живого рендера батч-карточки в транскрипте */
 		await waitForCondition(() => spawnedRequests.length === 4, 4000);
 		await waitForCondition(() => {
 			const text = harness.screen().text();
@@ -295,14 +294,12 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 			);
 		}, 4000);
 
-		/* Убеждаемся, что задачи 5 и 6 ждут в очереди при капе параллелизма 4 */
 		expect(spawnedRequests).toHaveLength(4);
 		expect(maxConcurrent).toBe(4);
 		const liveScreen = harness.screen().text();
 		expect(liveScreen).toContain("gemini-4-hydrogen");
 		expect(liveScreen).toContain("grok-carbon-1");
 
-		/* Открываем ворота для волны 1, затем для волны 2 */
 		writeFileSync(gateWave1, "go", "utf8");
 		await waitForCondition(() => spawnedRequests.length === 6, 4000);
 		expect(maxConcurrent).toBeLessThanOrEqual(4);
@@ -321,7 +318,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 		expect(collapsedScreen).toContain("Parallel (6 tasks)");
 		expect(collapsedScreen).toContain("Ctrl+O or click to expand");
 
-		/* Раскрываем карточку батча по Ctrl+O и проверяем полные промпты, шаги и выводы */
 		await harness.sendInput("\x0f");
 		await harness.flush();
 		const expandedScreen = harness.screen().text();
@@ -379,6 +375,7 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 							{ task: "Run bounded loop", agent: "bounded" },
 							{ task: "Emit >100k report" },
 							{ task: "Run failing check" },
+							{ task: "Invalid profile slot", agent: "nonexistent-profile" },
 						],
 					}),
 				]),
@@ -393,11 +390,9 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 		expect(toolResult).toBeDefined();
 		const text = contentText(toolResult!.content);
 
-		/* Задача 1 остановилась на maxTurns = 2 */
 		expect(text).toContain("maximum limit of 2 turns");
 		expect(text).toContain("Loop turn 2");
 
-		/* Задача 2 сбросила >100k отчёт в приватный 0o600 файл с <persisted-output> */
 		expect(text).toContain("<persisted-output>");
 		const pathMatch = /Full output saved to:\s*(\S+)/u.exec(text);
 		expect(pathMatch?.[1]).toBeTruthy();
@@ -411,18 +406,17 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 		expect(spilledBody.endsWith("-BATCH-TAIL")).toBe(true);
 		rmSync(spilledPath, { force: true });
 
-		/* Задача 3 вернула диагностику сбоя, не сорвав задачи 1 и 2 */
 		expect(text).toContain("exit code 2");
 		expect(text).toContain("fatal child failure in slot 3");
+		expect(text).toContain("nonexistent-profile");
 
-		/* Суммарный Usage агрегирован по завершённым задачам (2*50 + 400 = 500 input) */
 		const details = (toolResult as { details?: { usage?: { input: number; output: number } } } | undefined)
 			?.details;
 		expect(details?.usage?.input).toBe(500);
 		expect(details?.usage?.output).toBe(1550);
 	});
 
-	it("terminates all running child processes via SIGTERM -> SIGKILL on Esc and marks queued tasks aborted", async () => {
+	it("terminates all running child processes via SIGTERM -> SIGKILL on active-turn abort and marks queued tasks aborted", async () => {
 		const rootDir = mkdtempSync(join(tmpdir(), "pi-batch-abort-"));
 		tempDirs.push(rootDir);
 		const scriptPath = createBatchChildScript(rootDir);
@@ -472,21 +466,19 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 		});
 		disposables.push(harness);
 
-		const runPromise = harness.prompt("start long batch");
+		await harness.typeText("start long batch");
+		await harness.pressKey("\r");
 
-		/* Ждём, пока все 4 параллельных слота реально запустятся, а задачи 5 и 6 стоят в очереди */
 		await waitForCondition(
 			() => startedFiles.length === 4 && startedFiles.every((f) => existsSync(f)),
 			4000,
 		);
 		expect(spawnSeq).toBe(4);
 
-		/* Прерываем активный запуск в InteractiveMode */
 		await harness.pressKey("\x03");
-		await runPromise.catch(() => {});
+		await waitForCondition(() => !harness.session.isStreaming, 4000);
 		await harness.flush();
 
-		/* Все 4 запущенных дочерних процесса получили SIGTERM (а 4-й добит SIGKILL) */
 		await waitForCondition(() => signalFiles.every((f) => existsSync(f)), 3000);
 		for (const sigFile of signalFiles) {
 			expect(readFileSync(sigFile, "utf8")).toBe("SIGTERM");
@@ -504,7 +496,6 @@ describe("Subagent parallel batch integration — tasks[], concurrency 4, isolat
 			3000,
 		);
 
-		/* Очередные задачи 5 и 6 так и не запустили процесс и помечены как aborted */
 		expect(spawnSeq).toBe(4);
 		const toolResult = harness.session.messages.find((m) => m.role === "toolResult") as
 			| { details?: { status?: string; tasks?: Array<{ status: string }> } }

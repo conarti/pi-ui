@@ -1,6 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
+	formatCompactDuration,
 	formatCompactTokens,
 	getActiveGlobalTheme,
 	isLightTheme,
@@ -64,12 +65,8 @@ export function resolveCardPalette(fallbackTheme: Theme): CardPalette {
 	};
 }
 
-export function paintRgb(theme: Theme, rgb: RgbTuple, text: string): string {
-	return themeFgRgb(theme, rgb, text);
-}
-
 export function formatStatusGlyph(status: SubagentRunStatus, pal: CardPalette): string {
-	if (status === "running") return paintRgb(pal.theme, pal.runningRgb, "◆");
+	if (status === "running") return themeFgRgb(pal.theme, pal.runningRgb, "◆");
 	if (status === "completed") return pal.theme.fg("success", "✓");
 	if (status === "failed") return pal.theme.fg("error", "✗");
 	if (status === "aborted") return pal.theme.fg("warning", "⊘");
@@ -106,6 +103,23 @@ export function formatUsageSegments(usage: SubagentUsage): string[] {
 	return parts;
 }
 
+export function appendRunTelemetrySegments(
+	parts: string[],
+	item: Pick<SubagentRunDetails, "turns" | "toolCalls" | "elapsedMs" | "usage">,
+	includeZeroDuration = false,
+): void {
+	if (item.turns > 0) {
+		parts.push(formatCountLabel(item.turns, "subagent.counter.turn", "subagent.counter.turns"));
+	}
+	if (item.toolCalls > 0) {
+		parts.push(formatCountLabel(item.toolCalls, "subagent.counter.tool", "subagent.counter.tools"));
+	}
+	if (includeZeroDuration || item.elapsedMs > 0) {
+		parts.push(formatCompactDuration(item.elapsedMs));
+	}
+	parts.push(...formatUsageSegments(item.usage));
+}
+
 export function formatModelBadge(
 	model: string | undefined,
 	thinking: string | undefined,
@@ -113,13 +127,13 @@ export function formatModelBadge(
 ): string {
 	if (!model) return "";
 	const inner = thinking ? `${model} · ${thinking}` : model;
-	return ` ${paintRgb(pal.theme, pal.badgeRgb, `[${inner}]`)}`;
+	return ` ${themeFgRgb(pal.theme, pal.badgeRgb, `[${inner}]`)}`;
 }
 
 export function formatStepLine(step: SubagentToolStep, pal: CardPalette, avail: number): string {
 	const glyph =
 		step.status === "running"
-			? paintRgb(pal.theme, pal.runningRgb, "▸")
+			? themeFgRgb(pal.theme, pal.runningRgb, "▸")
 			: step.status === "error"
 				? pal.theme.fg("error", "✗")
 				: pal.theme.fg("success", "✓");
@@ -128,8 +142,8 @@ export function formatStepLine(step: SubagentToolStep, pal: CardPalette, avail: 
 		step.status === "error"
 			? pal.theme.fg("error", summary)
 			: step.status === "running"
-				? paintRgb(pal.theme, pal.titleRgb, summary)
-				: paintRgb(pal.theme, pal.dimRgb, summary);
+				? themeFgRgb(pal.theme, pal.titleRgb, summary)
+				: themeFgRgb(pal.theme, pal.dimRgb, summary);
 	return `${glyph} ${body}`;
 }
 
@@ -158,6 +172,22 @@ export function pushWrappedRailLines(
 	if (opts.maxLines !== undefined && wrapped.length > opts.maxLines) {
 		out.push(`${rail}${opts.paint("…")}`);
 	}
+}
+
+export function pushErrorSectionLines(
+	out: string[],
+	details: Pick<SubagentRunDetails, "errorMessage" | "stderrExcerpt">,
+	rail: string,
+	avail: number,
+	pal: CardPalette,
+): void {
+	if (!details.errorMessage && !details.stderrExcerpt) return;
+	out.push(`${rail}${pal.theme.bold(pal.theme.fg("error", t("subagent.section.error")))}`);
+	const diag = [details.errorMessage, details.stderrExcerpt].filter(Boolean).join("\n");
+	pushWrappedRailLines(out, diag, rail, {
+		avail,
+		paint: (line) => pal.theme.fg("error", line),
+	});
 }
 
 export function pushPersistedOutputNotice(

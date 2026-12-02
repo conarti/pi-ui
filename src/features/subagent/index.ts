@@ -7,7 +7,7 @@ import {
 	type SubagentDetails,
 	type SubagentTaskInput,
 } from "./batch.ts";
-import { runSubagentBatch, type PreparedSubagentTask } from "./batch-runner.ts";
+import { runSubagentBatch, type BatchTaskEntry } from "./batch-runner.ts";
 import {
 	getCapturedCapabilityExtensionSpecs,
 	installSubagentCapabilityCapture,
@@ -93,18 +93,30 @@ interface SubagentPrepareEnv {
 	readonly sessionPlanMode: boolean;
 }
 
-function prepareSingleSubagentTask(
+function tryPrepareSubagentTask(
 	spec: SubagentTaskInput,
 	env: SubagentPrepareEnv,
-): PreparedSubagentTask {
+): BatchTaskEntry {
 	const profileRes = resolveSubagentProfile(spec.agent, env.profiles);
 	if (!profileRes.ok) {
-		throw new Error(profileRes.error);
+		return {
+			ok: false,
+			spec,
+			sessionCwd: env.sessionCwd,
+			planMode: env.sessionPlanMode,
+			error: profileRes.error,
+		};
 	}
 
 	const cwdRes = resolveSubagentWorkingDir(env.sessionCwd, spec.cwd);
 	if (!cwdRes.ok) {
-		throw new Error(cwdRes.error);
+		return {
+			ok: false,
+			spec,
+			sessionCwd: env.sessionCwd,
+			planMode: env.sessionPlanMode,
+			error: cwdRes.error,
+		};
 	}
 
 	const modelRes = resolveSubagentModelAndThinking({
@@ -117,7 +129,13 @@ function prepareSingleSubagentTask(
 		availableModels: env.availableModels,
 	});
 	if (!modelRes.ok) {
-		throw new Error(modelRes.error);
+		return {
+			ok: false,
+			spec,
+			sessionCwd: env.sessionCwd,
+			planMode: env.sessionPlanMode,
+			error: modelRes.error,
+		};
 	}
 
 	const planMode = env.sessionPlanMode || profileRes.profile?.permissionMode === "plan";
@@ -126,16 +144,19 @@ function prepareSingleSubagentTask(
 	});
 
 	return {
-		task: spec.task,
-		agent: profileRes.profile?.name,
-		roleLabel: profileRes.roleLabel,
-		profile: profileRes.profile,
-		cwd: cwdRes.cwd,
-		capabilityExtensions,
-		modelSpec: modelRes.modelSpec,
-		modelDisplay: modelRes.modelDisplay,
-		thinking: modelRes.thinking,
-		planMode,
+		ok: true,
+		task: {
+			task: spec.task,
+			agent: profileRes.profile?.name,
+			roleLabel: profileRes.roleLabel,
+			profile: profileRes.profile,
+			cwd: cwdRes.cwd,
+			capabilityExtensions,
+			modelSpec: modelRes.modelSpec,
+			modelDisplay: modelRes.modelDisplay,
+			thinking: modelRes.thinking,
+			planMode,
+		},
 	};
 }
 
@@ -198,18 +219,24 @@ function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>
 			};
 
 			try {
-				const result =
-					normalized.mode === "single"
-						? await runSingleSubagent({
-								...prepareSingleSubagentTask(normalized.task, prepareEnv),
-								signal: effectiveSignal,
-								onUpdate: (details) => emitProgress(details, details.finalOutput),
-							})
-						: await runSubagentBatch({
-								tasks: normalized.tasks.map((spec) => prepareSingleSubagentTask(spec, prepareEnv)),
-								signal: effectiveSignal,
-								onUpdate: (details) => emitProgress(details),
-							});
+				let result;
+				if (normalized.mode === "single") {
+					const prepared = tryPrepareSubagentTask(normalized.task, prepareEnv);
+					if (!prepared.ok) {
+						throw new Error(prepared.error);
+					}
+					result = await runSingleSubagent({
+						...prepared.task,
+						signal: effectiveSignal,
+						onUpdate: (details) => emitProgress(details, details.finalOutput),
+					});
+				} else {
+					result = await runSubagentBatch({
+						tasks: normalized.tasks.map((spec) => tryPrepareSubagentTask(spec, prepareEnv)),
+						signal: effectiveSignal,
+						onUpdate: (details) => emitProgress(details),
+					});
+				}
 
 				return {
 					content: [{ type: "text", text: result.text }],
