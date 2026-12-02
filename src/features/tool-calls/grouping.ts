@@ -324,7 +324,7 @@ export class ToolGroupComponent extends Container {
 							lastSourceLines = rendered;
 							lastHostTheme = hostTheme;
 							lastTreeLines = body.map((line, row) => truncateToWidth(
-								`${guide}${line.slice(removedMargins[row])}`, w, "…",
+								`${guide}${line.slice(removedMargins[row])}`, Math.max(1, w - outer), "…",
 							));
 							return lastTreeLines;
 						},

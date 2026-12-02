@@ -17,6 +17,12 @@ import {
 } from "@earendil-works/pi-tui";
 import { fgRgb, isLightTheme, renderCloseButton, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import {
+	forwardInsetMouseEvent,
+	insetRenderedLines,
+	installHostComponentMargins,
+	markSelfMarginedComponent,
+} from "../../shared/host-margins.ts";
 import { getActiveHostRuntime, getFocusedHostComponent } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
@@ -361,7 +367,9 @@ class PendingQueueStripComponent implements Component {
 		private readonly entries: readonly QueuedMessageEntry[],
 		private readonly getTheme: () => Theme | undefined,
 		private readonly onRequestRender: () => void,
-	) {}
+	) {
+		markSelfMarginedComponent(this);
+	}
 
 	invalidate(): void {}
 
@@ -640,18 +648,7 @@ class InsetExtensionWidgetComponent implements Component, Focusable {
 		this.lastInnerWidth = innerWidth;
 
 		const rawLines = this.inner.render(innerWidth);
-		if (rawLines.length === 0 || pad === 0) {
-			return [...rawLines];
-		}
-		const margin = " ".repeat(pad);
-		return rawLines.map((line) => {
-			if (line.includes("\x1b_G") || line.includes("\x1b]1337;File=")) {
-				return `${margin}${line}`;
-			}
-			const clipped = visibleWidth(line) > innerWidth ? truncateToWidth(line, innerWidth, "…") : line;
-			const rightFill = " ".repeat(Math.max(0, innerWidth - visibleWidth(clipped)));
-			return `${margin}${clipped}\x1b[0m${rightFill}${margin}`;
-		});
+		return insetRenderedLines(rawLines, innerWidth, pad);
 	}
 
 	handleInput(data: string): void {
@@ -659,35 +656,12 @@ class InsetExtensionWidgetComponent implements Component, Focusable {
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		if (typeof this.inner.handleMouse !== "function") {
-			return undefined;
-		}
-		const pad = this.lastPad;
-		const innerWidth = Math.max(1, this.lastInnerWidth || Math.max(1, event.width - pad * 2));
-		if (
-			event.type !== "drag" &&
-			event.type !== "release" &&
-			(event.x < pad || event.x >= pad + innerWidth)
-		) {
-			return undefined;
-		}
-		const res = this.inner.handleMouse({
-			...event,
-			x: event.x - pad,
-			width: innerWidth,
-		});
-		if (res && typeof res === "object" && "target" in res) {
-			const { target: _ignoredTarget, focusTarget: _ignoredFocus, ...plain } = res as TuiMouseEventResult & {
-				target?: unknown;
-				focusTarget?: unknown;
-			};
-			return plain;
-		}
-		return res;
+		return forwardInsetMouseEvent(this.inner, event, this.lastPad, this.lastInnerWidth, false);
 	}
 }
 
 export function installExtensionWidgetMargins(): void {
+	installHostComponentMargins();
 	const modeProto = (InteractiveMode as unknown as { prototype?: object } | undefined)?.prototype;
 	if (!modeProto) return;
 

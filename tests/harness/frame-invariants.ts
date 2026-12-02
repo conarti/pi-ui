@@ -97,6 +97,65 @@ function assertMarginSliceBlank(
 	}
 }
 
+function assertOuterMarginCellsDefaultBg(
+	snapshot: ReturnType<typeof parseTerminalFrame>,
+	overlays: readonly RenderedOverlayBox[],
+	row: number,
+	outerPad: number,
+	columns: number,
+	zoneLabel: string,
+): void {
+	for (let c = 0; c < outerPad; c += 1) {
+		if (isCellCoveredByOverlay(overlays, c, row)) continue;
+		const leftCell = snapshot.cellAt(row, c);
+		if (leftCell && leftCell.bg.kind !== "default") {
+			throw new Error(
+				`[FrameInvariant] ${zoneLabel} background leaked into left outer margin at (${c},${row})`,
+			);
+		}
+	}
+	for (let c = columns - outerPad; c < columns; c += 1) {
+		if (isCellCoveredByOverlay(overlays, c, row)) continue;
+		const rightCell = snapshot.cellAt(row, c);
+		if (rightCell && rightCell.bg.kind !== "default") {
+			throw new Error(
+				`[FrameInvariant] ${zoneLabel} background leaked into right outer margin at (${c},${row})`,
+			);
+		}
+	}
+}
+
+function assertTranscriptViewportMargins(params: {
+	readonly lines: readonly string[];
+	readonly snapshot: ReturnType<typeof parseTerminalFrame>;
+	readonly overlays: readonly RenderedOverlayBox[];
+	readonly boxRect: { readonly y: number; readonly height: number };
+	readonly stickyRect?: { readonly y: number; readonly height: number };
+	readonly rows: number;
+	readonly columns: number;
+	readonly outerPad: number;
+}): void {
+	const { lines, snapshot, overlays, boxRect, stickyRect, rows, columns, outerPad } = params;
+	const imageRows = new Set<number>();
+	for (const img of snapshot.images) {
+		imageRows.add(img.row);
+	}
+	const boxStart = Math.max(0, boxRect.y);
+	const boxEnd = Math.min(rows - 1, boxRect.y + boxRect.height - 1);
+	const stickyStart = stickyRect ? Math.max(0, stickyRect.y) : -1;
+	const stickyEnd = stickyRect ? Math.min(rows - 1, stickyRect.y + stickyRect.height - 1) : -1;
+
+	for (let r = boxStart; r <= boxEnd; r += 1) {
+		if (stickyStart !== -1 && r >= stickyStart && r <= stickyEnd) continue;
+		if (imageRows.has(r)) continue;
+		const line = lines[r] ?? "";
+		if (line.includes("\x1b_G") || line.includes("\x1b]1337;File=")) continue;
+		assertMarginSliceBlank(line, 0, outerPad, overlays, r, "Transcript left");
+		assertMarginSliceBlank(line, columns - outerPad, outerPad, overlays, r, "Transcript right", true);
+		assertOuterMarginCellsDefaultBg(snapshot, overlays, r, outerPad, columns, "Transcript");
+	}
+}
+
 /**
  * Проверяет глобальные структурные инварианты каждого отрендеренного кадра TUI (ADR-0009):
  * 1) размер кадра, отсутствие горизонтального переполнения и скрытый нативный скроллбар;
@@ -238,12 +297,29 @@ export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 		overlays.length === 0 &&
 		getFocusedHostComponent(tui) === activeComposer;
 	const checkScrollSticky = Boolean(stickyRect && outerPad > 0 && columns >= 24);
+	const checkScrollViewport = Boolean(
+		boxRect && outerPad > 0 && columns >= 24 && isSlotOwnedByPiUi("header"),
+	);
 
-	if (!checkFocusedComposer && !checkScrollSticky && overlays.length === 0) {
+	if (!checkFocusedComposer && !checkScrollSticky && !checkScrollViewport && overlays.length === 0) {
 		return;
 	}
 
 	const snapshot = parseTerminalFrame(lines, columns);
+
+	/* Внешние поля и чистота фона всех строк транскрипта в ScrollView (x = 2 .. width - 3, справа только Outline Rail) */
+	if (checkScrollViewport && boxRect) {
+		assertTranscriptViewportMargins({
+			lines,
+			snapshot,
+			overlays,
+			boxRect,
+			stickyRect,
+			rows,
+			columns,
+			outerPad,
+		});
+	}
 
 	/* Внешние поля и чистота фона плашки Sticky Prompt (x = 2 .. width - 3, справа допускается только Outline Rail) */
 	if (stickyRect && outerPad > 0 && columns >= 24) {

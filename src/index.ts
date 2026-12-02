@@ -39,6 +39,7 @@ import { registerPromptSuggestionFeature } from "./features/prompt-suggestion/in
 import { registerQuotesFeature } from "./features/quotes/index.ts";
 import { registerSlotArbitrationFeature } from "./features/slot-arbitration/index.ts";
 import { registerTranscriptFeature } from "./features/transcript/index.ts";
+import { bindChatContainerMargins } from "./shared/host-margins.ts";
 import { acquireHostRuntime, disposeActiveHostRuntime, getActiveHostRuntime, getFocusedHostComponent } from "./shared/host-runtime.ts";
 import { t } from "./shared/i18n.ts";
 import { installKeyboardLayoutSupport, matchesLayoutChord } from "./shared/keyboard-layout.ts";
@@ -113,9 +114,8 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 	pi.on("session_start", async (_event, ctx) => {
 		const synced = syncThinkingCycleKeybinding();
 		const runtime = await acquireHostRuntime(ctx);
-		if (synced) {
-			runtime?.keybindings?.reload?.();
-		}
+		bindChatContainerMargins(runtime?.chatContainer);
+		if (synced) runtime?.keybindings?.reload?.();
 	});
 
 	/* 1. Карточки транскрипта, поля виджетов, волновая анимация, Prompt Chips и цитаты */

@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { fgRgb, getActiveGlobalTheme, getThemeSurfacePalette, isLightTheme, themeFgRgb } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { markSelfMarginedComponent } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
@@ -52,6 +53,7 @@ export class ResponseMetricsRowComponent implements Component {
 		private readonly getTurnTtft: () => number | undefined,
 	) {
 		this.themeRef = themeRef;
+		markSelfMarginedComponent(this);
 	}
 
 	setTheme(theme: Theme): void {
