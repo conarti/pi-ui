@@ -6,34 +6,17 @@ import {
 	normalizeSubagentToolInput,
 	type NormalizedSubagentToolInput,
 	type SubagentDetails,
-	type SubagentTaskInput,
 } from "./batch.ts";
 import {
 	cancelBackgroundRunByModel,
-	createInitialBatchBackgroundDetails,
-	failBackgroundRunUnexpectedly,
-	formatBackgroundLaunchText,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
-	launchBackgroundRunInRegistry,
 	resetBackgroundRunsForSessionBoundary,
-	settleBackgroundRunNaturally,
 	SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
 	syncBackgroundRegistrySession,
-	updateBackgroundRunProgress,
 	type SubagentWakeupSender,
 } from "./background.ts";
-import {
-	createInitialTaskRunDetails,
-	createPendingBatchItem,
-	runSubagentBatch,
-	type BatchTaskEntry,
-	type PreparedSubagentTask,
-} from "./batch-runner.ts";
-import {
-	getCapturedCapabilityExtensionSpecs,
-	installSubagentCapabilityCapture,
-} from "./capability-capture.ts";
+import { installSubagentCapabilityCapture } from "./capability-capture.ts";
 import {
 	createSubagentCallComponent,
 	createSubagentNotificationComponent,
@@ -43,17 +26,11 @@ import {
 import {
 	formatAvailableSubagentsSectionBody,
 	isSubagentChildProcess,
-	resolveSubagentModelAndThinking,
-	resolveSubagentProfile,
-	type SubagentExecutionOutcome,
 	type SubagentModelCandidate,
-	type SubagentProfile,
 } from "./core.ts";
+import { executeLaunchSubagent, type SubagentPrepareEnv } from "./launch.ts";
 import {
-	createSubagentOutputSink,
 	discoverSubagentProfiles,
-	resolveSubagentWorkingDir,
-	runSingleSubagent,
 	setSubagentDiscoveryRoots,
 	setSubagentProcessLauncher,
 	type SubagentSpawnRequest,
@@ -136,82 +113,6 @@ const subagentParameters = Type.Object({
 	),
 });
 
-interface SubagentPrepareEnv {
-	readonly sessionCwd: string;
-	readonly profiles: readonly SubagentProfile[];
-	readonly availableModels: readonly SubagentModelCandidate[];
-	readonly parentModel: SubagentModelCandidate | undefined;
-	readonly parentThinking: string | undefined;
-	readonly sessionPlanMode: boolean;
-}
-
-function tryPrepareSubagentTask(
-	spec: SubagentTaskInput,
-	env: SubagentPrepareEnv,
-): BatchTaskEntry {
-	const profileRes = resolveSubagentProfile(spec.agent, env.profiles);
-	if (!profileRes.ok) {
-		return {
-			ok: false,
-			spec,
-			sessionCwd: env.sessionCwd,
-			planMode: env.sessionPlanMode,
-			error: profileRes.error,
-		};
-	}
-
-	const cwdRes = resolveSubagentWorkingDir(env.sessionCwd, spec.cwd);
-	if (!cwdRes.ok) {
-		return {
-			ok: false,
-			spec,
-			sessionCwd: env.sessionCwd,
-			planMode: env.sessionPlanMode,
-			error: cwdRes.error,
-		};
-	}
-
-	const modelRes = resolveSubagentModelAndThinking({
-		callModel: spec.model,
-		callThinking: spec.thinking,
-		profileModel: profileRes.profile?.model,
-		profileThinking: profileRes.profile?.thinking,
-		parentModel: env.parentModel,
-		parentThinking: env.parentThinking,
-		availableModels: env.availableModels,
-	});
-	if (!modelRes.ok) {
-		return {
-			ok: false,
-			spec,
-			sessionCwd: env.sessionCwd,
-			planMode: env.sessionPlanMode,
-			error: modelRes.error,
-		};
-	}
-
-	const planMode = env.sessionPlanMode || profileRes.profile?.permissionMode === "plan";
-	const capabilityExtensions = getCapturedCapabilityExtensionSpecs({
-		disableMcp: profileRes.profile?.disableMcp,
-	});
-
-	return {
-		ok: true,
-		task: {
-			task: spec.task,
-			agent: profileRes.profile?.name,
-			roleLabel: profileRes.roleLabel,
-			profile: profileRes.profile,
-			cwd: cwdRes.cwd,
-			capabilityExtensions,
-			modelSpec: modelRes.modelSpec,
-			modelDisplay: modelRes.modelDisplay,
-			thinking: modelRes.thinking,
-			planMode,
-		},
-	};
-}
-
 function toModelCandidate(model: {
 	readonly provider: string;
 	readonly id: string;
@@ -224,193 +125,6 @@ function toModelCandidate(model: {
 		name: model.name,
 		reasoning: model.reasoning,
 	};
-}
-
-function spawnRegisteredBackgroundRun(
-	initialDetails: SubagentDetails,
-	sendWakeup: SubagentWakeupSender,
-	startExecution: (
-		signal: AbortSignal,
-		onUpdate: (live: SubagentDetails) => void,
-	) => Promise<{ readonly text: string; readonly details: SubagentDetails }>,
-): { readonly text: string; readonly details: SubagentDetails } {
-	let resolveCompletion!: () => void;
-	const completionPromise = new Promise<void>((res) => {
-		resolveCompletion = res;
-	});
-	const controller = new AbortController();
-	const launched = launchBackgroundRunInRegistry({
-		initialDetails,
-		controller,
-		completionPromise,
-		createSink: createSubagentOutputSink,
-		sendWakeup,
-	});
-	if (!launched.ok) {
-		throw new Error(launched.error);
-	}
-	void startExecution(controller.signal, (live) =>
-		updateBackgroundRunProgress(launched.runId, live),
-	)
-		.then(async (res) => {
-			await Promise.resolve();
-			settleBackgroundRunNaturally(launched.runId, res.details, res.text);
-		})
-		.catch((error) => {
-			failBackgroundRunUnexpectedly(launched.runId, error);
-		})
-		.finally(() => {
-			resolveCompletion();
-		});
-	return { text: formatBackgroundLaunchText(launched.details), details: launched.details };
-}
-
-function launchDetachedSingle(
-	task: PreparedSubagentTask,
-	sendWakeup: SubagentWakeupSender,
-): { readonly content: [{ readonly type: "text"; readonly text: string }]; readonly details: SubagentDetails } {
-	const launched = spawnRegisteredBackgroundRun(
-		createInitialTaskRunDetails(task),
-		sendWakeup,
-		(signal, onUpdate) =>
-			runSingleSubagent({
-				...task,
-				signal,
-				skipOutputSpill: true,
-				onUpdate,
-			}),
-	);
-	return {
-		content: [{ type: "text", text: launched.text }],
-		details: launched.details,
-	};
-}
-
-function launchDetachedBatch(
-	entries: readonly BatchTaskEntry[],
-	sendWakeup: SubagentWakeupSender,
-): { readonly content: [{ readonly type: "text"; readonly text: string }]; readonly details: SubagentDetails } {
-	const preparedTasks = entries.map((entry) => {
-		if (!entry.ok) {
-			throw new Error(entry.error);
-		}
-		return entry.task;
-	});
-	const pendingItems = preparedTasks.map((task, idx) => createPendingBatchItem(task, idx));
-	const launched = spawnRegisteredBackgroundRun(
-		createInitialBatchBackgroundDetails(pendingItems),
-		sendWakeup,
-		(signal, onUpdate) =>
-			runSubagentBatch({
-				tasks: entries,
-				signal,
-				skipOutputSpill: true,
-				onUpdate,
-			}),
-	);
-	return {
-		content: [{ type: "text", text: launched.text }],
-		details: launched.details,
-	};
-}
-
-async function runForegroundSubagent(
-	activeRuns: Set<AbortController>,
-	signal: AbortSignal | undefined,
-	executeRun: (
-		effectiveSignal: AbortSignal,
-	) => Promise<SubagentExecutionOutcome<SubagentDetails>>,
-) {
-	const controller = new AbortController();
-	activeRuns.add(controller);
-	const effectiveSignal = signal
-		? AbortSignal.any([signal, controller.signal])
-		: controller.signal;
-	try {
-		const result = await executeRun(effectiveSignal);
-		return {
-			content: [{ type: "text" as const, text: result.text }],
-			details: result.details,
-			usage: result.usage,
-			...(result.isError ? { isError: true } : {}),
-		};
-	} finally {
-		activeRuns.delete(controller);
-	}
-}
-
-interface ExecuteLaunchOptions {
-	readonly prepareEnv: SubagentPrepareEnv;
-	readonly activeRuns: Set<AbortController>;
-	readonly signal: AbortSignal | undefined;
-	readonly onUpdate:
-		| ((partial: {
-				readonly content: [{ readonly type: "text"; readonly text: string }];
-				readonly details: SubagentDetails;
-		  }) => void)
-		| undefined;
-	readonly sendWakeup: SubagentWakeupSender;
-}
-
-function hasBackgroundDefaultProfile(
-	tasks: readonly SubagentTaskInput[],
-	profiles: readonly SubagentProfile[],
-): boolean {
-	return tasks.some((spec) => {
-		const res = resolveSubagentProfile(spec.agent, profiles);
-		return res.ok && res.profile?.background === true;
-	});
-}
-
-async function executeLaunchSubagent(
-	normalized: Extract<
-		NormalizedSubagentToolInput,
-		{ readonly ok: true; readonly mode: "single" | "batch" }
-	>,
-	options: ExecuteLaunchOptions,
-) {
-	const emitProgress = (details: SubagentDetails, previewText?: string) => {
-		options.onUpdate?.({
-			content: [{ type: "text", text: previewText || t("subagent.running") }],
-			details,
-		});
-	};
-
-	if (normalized.mode === "single") {
-		const prepared = tryPrepareSubagentTask(normalized.task, options.prepareEnv);
-		if (!prepared.ok) {
-			throw new Error(prepared.error);
-		}
-		const shouldRunInBackground =
-			normalized.runInBackground ?? prepared.task.profile?.background === true;
-		if (shouldRunInBackground) {
-			return launchDetachedSingle(prepared.task, options.sendWakeup);
-		}
-		return await runForegroundSubagent(options.activeRuns, options.signal, (effectiveSignal) =>
-			runSingleSubagent({
-				...prepared.task,
-				signal: effectiveSignal,
-				onUpdate: (details) => emitProgress(details, details.finalOutput),
-			}),
-		);
-	}
-
-	const entries = normalized.tasks.map((spec) =>
-		tryPrepareSubagentTask(spec, options.prepareEnv),
-	);
-	const shouldRunInBackground =
-		normalized.runInBackground ??
-		hasBackgroundDefaultProfile(normalized.tasks, options.prepareEnv.profiles);
-	if (shouldRunInBackground) {
-		return launchDetachedBatch(entries, options.sendWakeup);
-	}
-	return await runForegroundSubagent(options.activeRuns, options.signal, (effectiveSignal) =>
-		runSubagentBatch({
-			tasks: entries,
-			signal: effectiveSignal,
-			onUpdate: (details) => emitProgress(details),
-		}),
-	);
 }
 
 async function executeControlAction(

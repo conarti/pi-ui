@@ -30,7 +30,7 @@ export type BatchTaskEntry =
 export interface RunSubagentBatchInput {
 	readonly tasks: readonly BatchTaskEntry[];
 	readonly signal?: AbortSignal;
-	readonly skipOutputSpill?: boolean;
+	readonly skipOutputSpill?: boolean | (() => boolean);
 	readonly onUpdate?: (details: SubagentBatchDetails) => void;
 }
 

@@ -126,21 +126,50 @@ export function formatBackgroundOutputDocument(
 	return lines.join("\n");
 }
 
-/**
- * Formats the concise `tool_result` text returned immediately when `run_in_background: true` launches.
- */
-export function formatBackgroundLaunchText(details: SubagentDetails): string {
-	const target = isSubagentBatchDetails(details)
+function formatBackgroundTargetLabel(details: SubagentDetails): string {
+	return isSubagentBatchDetails(details)
 		? `parallel batch (${details.tasks.length} task${details.tasks.length === 1 ? "" : "s"})`
 		: `${details.roleLabel} Subagent`;
+}
+
+function formatBackgroundHandleResponse(
+	details: SubagentDetails,
+	leadLine: string,
+	wakeupReminder: string,
+): string {
 	return [
-		`Launched ${target} in the background.`,
+		leadLine,
 		`- runId: ${details.runId}`,
 		`- status: running`,
 		`- outputPath: ${details.outputPath}`,
 		"",
-		'Completion will automatically wake the session with the condensed report—never poll `action: "status"` or sleep in a loop.',
+		wakeupReminder,
 	].join("\n");
+}
+
+/**
+ * Formats the concise `tool_result` text returned immediately when `run_in_background: true` launches.
+ */
+export function formatBackgroundLaunchText(details: SubagentDetails): string {
+	return formatBackgroundHandleResponse(
+		details,
+		`Launched ${formatBackgroundTargetLabel(details)} in the background.`,
+		'Completion will automatically wake the session with the condensed report—never poll `action: "status"` or sleep in a loop.',
+	);
+}
+
+/**
+ * Formats the `tool_result` text returned when a synchronous run auto-detaches at the foreground soft-deadline.
+ */
+export function formatBackgroundAutoDetachText(
+	details: SubagentDetails,
+	softDeadlineSec: number,
+): string {
+	return formatBackgroundHandleResponse(
+		details,
+		`Synchronous ${formatBackgroundTargetLabel(details)} exceeded the ${softDeadlineSec}s foreground soft-deadline and detached into the background without restarting.`,
+		'Completion will automatically wake the session via followUp with the condensed report—never poll `action: "status"` or sleep in a loop (end the current Turn if no independent foreground work remains).',
+	);
 }
 
 /**

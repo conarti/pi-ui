@@ -17,6 +17,7 @@ import {
 	DEFAULT_PI_UI_USER_CONFIG,
 	getLegacyToolDisplayConfigPath,
 	getPiUiConfigPath,
+	getPiUiConfigVersion,
 	loadPiUiUserConfig,
 	parsePiUiUserConfig,
 	TOOL_DENSITY_PRESETS,
@@ -62,6 +63,7 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 			midTurnEnter: "queue",
 			promptSuggestions: false,
 			aiWorkingStatus: false,
+			subagentAutoDetachSec: 120,
 			slotOwners: {},
 		});
 		expect(loadPiUiUserConfig()).toEqual(DEFAULT_PI_UI_USER_CONFIG);
@@ -79,6 +81,7 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 			midTurnEnter: "steer",
 			promptSuggestions: true,
 			aiWorkingStatus: true,
+			subagentAutoDetachSec: 45,
 			slotOwners: { footer: "third-party-status", invalid: 42, empty: "" },
 		});
 		expect(parsed).toEqual({
@@ -91,8 +94,15 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 			midTurnEnter: "steer",
 			promptSuggestions: true,
 			aiWorkingStatus: true,
+			subagentAutoDetachSec: 45,
 			slotOwners: { footer: "third-party-status" },
 		});
+
+		expect(parsePiUiUserConfig({ subagentAutoDetachSec: 0 }).subagentAutoDetachSec).toBe(0);
+		expect(parsePiUiUserConfig({ subagentAutoDetachSec: 900 }).subagentAutoDetachSec).toBe(900);
+		for (const invalid of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, "120", true, null]) {
+			expect(parsePiUiUserConfig({ subagentAutoDetachSec: invalid }).subagentAutoDetachSec).toBe(120);
+		}
 
 		expect(
 			parsePiUiUserConfig({
@@ -186,6 +196,38 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 			toolDensity: "grouped",
 			showShortcutsBar: false,
 			slotOwners: { header: "custom-header" },
+		});
+	});
+
+	it("persists subagentAutoDetachSec atomically, ignores invalid updates, and bumps configVersion on change", () => {
+		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(120);
+		const v0 = getPiUiConfigVersion();
+
+		const updated60 = updatePiUiUserConfig({ subagentAutoDetachSec: 60 });
+		expect(updated60.subagentAutoDetachSec).toBe(60);
+		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(60);
+		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toEqual({
+			subagentAutoDetachSec: 60,
+		});
+		const v1 = getPiUiConfigVersion();
+		expect(v1).toBeGreaterThan(v0);
+
+		/* Updating with the identical value keeps configVersion stable */
+		updatePiUiUserConfig({ subagentAutoDetachSec: 60 });
+		expect(getPiUiConfigVersion()).toBe(v1);
+
+		/* Updating to 0 (disabled) persists and bumps configVersion */
+		const updatedOff = updatePiUiUserConfig({ subagentAutoDetachSec: 0 });
+		expect(updatedOff.subagentAutoDetachSec).toBe(0);
+		expect(loadPiUiUserConfig().subagentAutoDetachSec).toBe(0);
+		const v2 = getPiUiConfigVersion();
+		expect(v2).toBeGreaterThan(v1);
+
+		/* Invalid patch values do not corrupt persisted valid setting */
+		const afterInvalid = updatePiUiUserConfig({ subagentAutoDetachSec: -5 });
+		expect(afterInvalid.subagentAutoDetachSec).toBe(0);
+		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toEqual({
+			subagentAutoDetachSec: 0,
 		});
 	});
 });

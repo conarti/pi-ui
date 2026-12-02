@@ -1,5 +1,6 @@
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import {
+	formatBackgroundAutoDetachText,
 	formatBackgroundLaunchText,
 	formatBackgroundListReport,
 	formatBackgroundOutputDocument,
@@ -18,7 +19,7 @@ import {
 	type SubagentDetails,
 } from "./core.ts";
 
-export { formatBackgroundLaunchText };
+export { formatBackgroundAutoDetachText, formatBackgroundLaunchText };
 
 export const SUBAGENT_NOTIFICATION_CUSTOM_TYPE = "conarti-subagent-notification";
 
@@ -227,6 +228,8 @@ export interface LaunchBackgroundRunOptions {
 	readonly completionPromise: Promise<void>;
 	readonly createSink: (runId: string, initialContent: string) => SubagentOutputSink;
 	readonly sendWakeup: SubagentWakeupSender;
+	readonly allowOverCap?: boolean;
+	readonly startedAt?: number;
 }
 
 export type LaunchBackgroundRunResult =
@@ -246,7 +249,7 @@ export function launchBackgroundRunInRegistry(
 ): LaunchBackgroundRunResult {
 	const state = getRegistryState();
 	const activeIds = getActiveBackgroundRunIds();
-	if (activeIds.length >= MAX_BACKGROUND_SUBAGENT_RUNS) {
+	if (options.allowOverCap !== true && activeIds.length >= MAX_BACKGROUND_SUBAGENT_RUNS) {
 		return {
 			ok: false,
 			error: `Maximum of ${MAX_BACKGROUND_SUBAGENT_RUNS} concurrent background Subagent runs reached (active runIds: ${activeIds.join(", ")}). Wait for a background run to finish or cancel one with \`action: "cancel"\`.`,
@@ -262,7 +265,7 @@ export function launchBackgroundRunInRegistry(
 	const entry: BackgroundRunEntry = {
 		runId,
 		launchEpoch: state.sessionEpoch,
-		startedAt: Date.now(),
+		startedAt: options.startedAt ?? Date.now(),
 		outputPath: sink.outputPath,
 		sink,
 		controller: options.controller,

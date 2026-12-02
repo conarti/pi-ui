@@ -46,6 +46,7 @@ export interface SubagentProcessLauncher {
 	readonly killEscalationMs?: number;
 	readonly settleExitGraceMs?: number;
 	readonly pipeCloseGraceMs?: number;
+	readonly autoDetachMs?: number;
 }
 
 export interface SubagentDiscoveryRootsOverride {
@@ -314,6 +315,16 @@ function getActiveLauncher(): SubagentProcessLauncher {
 	);
 }
 
+/**
+ * Returns the optional `autoDetachMs` test override from the active `SubagentProcessLauncher`.
+ */
+export function getSubagentAutoDetachMsOverride(): number | undefined {
+	const override = getActiveLauncher().autoDetachMs;
+	return typeof override === "number" && Number.isFinite(override) && override > 0
+		? override
+		: undefined;
+}
+
 function writePrivateTempFile(prefix: string, fileName: string, content: string): { dir: string; filePath: string } {
 	const dir = mkdtempSync(join(tmpdir(), prefix));
 	const filePath = join(dir, fileName);
@@ -384,7 +395,7 @@ export interface RunSingleSubagentInput {
 	readonly thinking?: SubagentThinkingLevel;
 	readonly planMode: boolean;
 	readonly signal?: AbortSignal;
-	readonly skipOutputSpill?: boolean;
+	readonly skipOutputSpill?: boolean | (() => boolean);
 	readonly onUpdate?: (details: SubagentRunDetails) => void;
 }
 
@@ -756,7 +767,11 @@ export async function runSingleSubagent(
 			errorMessage,
 			stderr: outcome.stderr,
 		} as const;
-		const report: FormattedSubagentReport = input.skipOutputSpill
+		const shouldSkipSpill =
+			typeof input.skipOutputSpill === "function"
+				? input.skipOutputSpill()
+				: Boolean(input.skipOutputSpill);
+		const report: FormattedSubagentReport = shouldSkipSpill
 			? (() => {
 					const rawText = buildRawSubagentReport(reportInput);
 					return { text: rawText, totalOutputChars: rawText.length };

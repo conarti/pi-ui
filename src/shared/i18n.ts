@@ -177,6 +177,8 @@ export const EN_MESSAGES = {
 	"palette.item.outlineTimestampsToggle": "Outline Timestamps: {action}",
 	"palette.item.midTurnEnterCycle": "Mid-turn Enter: {current} (toggle)",
 	"palette.item.aiWorkingStatusToggle": "AI Working Status: {action}",
+	"palette.item.subagentAutoDetachCycle": "Subagent Auto-detach: {current} (cycle)",
+	"palette.value.off": "Off",
 	"palette.item.modelSelect": "Select model ({model})",
 	"palette.item.thinkingCycle": "Cycle thinking level (current: {level})",
 	"palette.item.thinkingToggle": "Collapse / expand Thinking blocks",
