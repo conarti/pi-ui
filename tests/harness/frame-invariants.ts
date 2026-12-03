@@ -1,20 +1,31 @@
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
+	Container,
 	sliceByColumn,
 	stripTerminalSequences,
 	visibleWidth,
+	type Component,
+	type ScrollView,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { getActiveViewportGeometry } from "../../src/shared/fullscreen-layout.ts";
+import {
+	getActiveViewportGeometry,
+	type ActiveViewportGeometry,
+} from "../../src/shared/fullscreen-layout.ts";
 import { computeOuterCanvasMargin } from "../../src/shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../src/shared/host-runtime.ts";
 import {
+	findScrollViewLayoutBox,
+	getContainerChildLines,
 	getFocusedHostComponent,
 	getRenderedOverlayLayouts,
 	isSameHostTui,
+	readLayoutRoot,
+	type ContainerChildLinesLayout,
 	type RenderedOverlayLayout,
 } from "../../src/shared/host-tui-tree.ts";
+import { isTurnComponent, isWalkableTurnContainer } from "../../src/shared/turn-session.ts";
 import { isSlotOwnedByPiUi } from "../../src/features/slot-arbitration/index.ts";
 import { getActiveComposerEditor } from "../../src/features/chrome/composer.ts";
 import { parseTerminalFrame } from "./terminal-screen.ts";
@@ -136,6 +147,88 @@ function assertTranscriptViewportMargins(params: {
 		assertMarginSliceBlank(line, 0, outerPad, overlays, r, "Transcript left");
 		assertMarginSliceBlank(line, columns - outerPad, outerPad, overlays, r, "Transcript right", true);
 		assertOuterMarginCellsDefaultBg(snapshot, overlays, r, outerPad, columns, "Transcript");
+	}
+}
+
+interface GroundTruthTurnSpan {
+	readonly component: Component;
+	readonly start: number;
+	readonly end: number;
+	readonly lines: readonly string[];
+}
+
+function collectGroundTruthTurnSpans(doc: Component): GroundTruthTurnSpan[] | undefined {
+	if (!(doc instanceof Container)) return undefined;
+	const rootLayout = getContainerChildLines(doc);
+	if (!rootLayout) return undefined;
+	const spans: GroundTruthTurnSpan[] = [];
+
+	const walk = (layout: ContainerChildLinesLayout, baseRow: number): void => {
+		let row = baseRow;
+		for (let i = 0; i < layout.children.length; i += 1) {
+			const child = layout.children[i]!;
+			const part = layout.parts[i];
+			const partHeight = part?.length ?? 0;
+			if (partHeight <= 0 || !part) continue;
+			if (isTurnComponent(child)) {
+				spans.push({ component: child, start: row, end: row + partHeight, lines: part });
+			} else if (isWalkableTurnContainer(child)) {
+				const nested = getContainerChildLines(child);
+				if (nested && nested.lines.length === partHeight) {
+					walk(nested, row);
+				}
+			}
+			row += partHeight;
+		}
+	};
+
+	walk(rootLayout, 0);
+	return spans;
+}
+
+function assertStickyTurnAlignment(params: {
+	readonly tui: TUI;
+	readonly scroll: ScrollView | undefined;
+	readonly activeTurn: NonNullable<ActiveViewportGeometry["sticky"]>["activeTurn"];
+}): void {
+	const { tui, scroll, activeTurn } = params;
+	if (!scroll || !activeTurn) return;
+	const doc = scroll.children[0];
+	if (!doc) return;
+	const scrollLines = findScrollViewLayoutBox(readLayoutRoot(tui), scroll)?.scrollContentLines;
+	if (!scrollLines) return;
+
+	if (
+		activeTurn.start < 0 ||
+		activeTurn.end > scrollLines.length ||
+		activeTurn.height !== activeTurn.end - activeTurn.start
+	) {
+		throw new Error(
+			`[FrameInvariant] StickyPrompt activeTurn span [${activeTurn.start}..${activeTurn.end}] (height=${activeTurn.height}) is out of ScrollView bounds (0..${scrollLines.length})`,
+		);
+	}
+
+	const groundTruth = collectGroundTruthTurnSpans(doc);
+	if (!groundTruth || groundTruth.length === 0) return;
+
+	const idMatch = groundTruth.find(
+		(span) => String(Reflect.get(span.component, "messageId") ?? "") === activeTurn.id,
+	);
+	const matched =
+		idMatch ??
+		groundTruth.find((span) => span.start === activeTurn.start && span.end === activeTurn.end);
+	if (!matched || matched.start !== activeTurn.start || matched.end !== activeTurn.end) {
+		throw new Error(
+			`[FrameInvariant] StickyPrompt activeTurn #${activeTurn.index} (${activeTurn.id}) span [${activeTurn.start}..${activeTurn.end}] drifted from rendered ScrollView card span ${matched ? `[${matched.start}..${matched.end}]` : "<not found>"}`,
+		);
+	}
+	if (
+		scrollLines[activeTurn.start] !== matched.lines[0] ||
+		scrollLines[activeTurn.end - 1] !== matched.lines[matched.lines.length - 1]
+	) {
+		throw new Error(
+			`[FrameInvariant] StickyPrompt activeTurn #${activeTurn.index} span [${activeTurn.start}..${activeTurn.end}] does not match rendered ScrollView document lines`,
+		);
 	}
 }
 
@@ -291,6 +384,9 @@ export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 			throw new Error(
 				`[FrameInvariant] StickyPrompt in auto mode overlaps its own prompt card (scrollTop=${scrollTop}, turn=[${activeTurn.start}..${activeTurn.end}], stickyHeight=${fullH})`,
 			);
+		}
+		if (activeTurn && visH > 0) {
+			assertStickyTurnAlignment({ tui, scroll: runtime.scroll, activeTurn });
 		}
 	}
 
