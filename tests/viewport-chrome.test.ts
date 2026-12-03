@@ -414,12 +414,12 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 			expect(recollapsedTopSix).not.toContain("Line four hidden while collapsed");
 
 			const turn2Start = getMountedTurnStart(1);
-			scroll.scrollTo(turn2Start - 3, { disableFollow: true });
+			scroll.scrollTo(turn2Start - 4, { disableFollow: true });
 			const pushedScreen = harness.screen();
 			expect(pushedScreen.sliceText(headerRows + 0, 0, 100)).toContain("Line two of multi-line user prompt");
 			expect(pushedScreen.sliceText(headerRows + 1, 0, 100)).toContain("Line three of multi-line user prompt");
 			expect(pushedScreen.sliceText(headerRows + 2, 0, 100).trim()).toBe("");
-			expect(pushedScreen.sliceText(headerRows + 4, 0, 100)).toContain("› Next turn prompt");
+			expect(pushedScreen.sliceText(headerRows + 5, 0, 100)).toContain("› Next turn prompt");
 
 			scroll.scrollTo(turn2Start + 4, { disableFollow: true });
 			const turn2Pinned = harness.screen();
@@ -711,10 +711,10 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		const turn1Start = getMountedTurnStart(0);
 		const turn2Start = getMountedTurnStart(1);
 
-		scroll.scrollTo(turn2Start - 3, { disableFollow: true });
+		scroll.scrollTo(turn2Start - 4, { disableFollow: true });
 		const midPushScreen = harness.screen();
 		expect(midPushScreen.sliceText(headerRows + 0, 0, 80)).toContain("Кириллица строка 2");
-		expect(midPushScreen.sliceText(headerRows + 4, 0, 80)).toContain("23:59");
+		expect(midPushScreen.sliceText(headerRows + 5, 0, 80)).toContain("23:59");
 
 		const railGeoOnCard = getRailGeometry();
 		scroll.scrollTo(Math.max(0, turn2Start - railGeoOnCard.ticksY), { disableFollow: true });
@@ -941,7 +941,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(turn2Start).toBeGreaterThan(8);
 		expect(turn3Start).toBeGreaterThan(turn2Start + 8);
 
-		scroll.scrollTo(turn2Start - 4, { disableFollow: true });
+		scroll.scrollTo(turn2Start - 5, { disableFollow: true });
 		const skillPushScreen = harness.screen();
 		const skillCol = skillPushScreen.rowText(3).indexOf("/tdd");
 		expect(skillCol).toBeGreaterThan(2);
@@ -952,7 +952,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		await harness.sendInput("\x1b");
 		expect(harness.screen().text()).not.toContain("push-skill-sentinel");
 
-		scroll.scrollTo(turn3Start - 4, { disableFollow: true });
+		scroll.scrollTo(turn3Start - 5, { disableFollow: true });
 		const pastePush1Screen = harness.screen();
 		const pasteCol = pastePush1Screen.rowText(4).indexOf("[📋 Pasted #1 · 4 lines]");
 		expect(pasteCol).toBeGreaterThan(2);
@@ -966,7 +966,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		await harness.sendInput("\x1b");
 		expect(harness.screen().text()).not.toContain("PASTE_SENTINEL_1");
 
-		scroll.scrollTo(turn3Start - 3, { disableFollow: true });
+		scroll.scrollTo(turn3Start - 4, { disableFollow: true });
 		const pastePush2Screen = harness.screen();
 		expect(pastePush2Screen.rowText(3)).toContain("[📋 Pasted #1 · 4 lines]");
 		expect(pastePush2Screen.rowText(4)).toContain("Third sticky card line");
@@ -991,7 +991,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		const scroll2 = getActiveHostRuntime()!.scroll!;
 		const turn1Start2 = getMountedTurnStart(0);
 		const turn2Start2 = getMountedTurnStart(1);
-		scroll2.scrollTo(turn2Start2 - 2, { disableFollow: true });
+		scroll2.scrollTo(turn2Start2 - 3, { disableFollow: true });
 		const shortPushScreen = harness.screen();
 		expect(shortPushScreen.rowText(3)).toContain("Short second line");
 		await harness.mouseClick(10, 4);
@@ -1226,7 +1226,7 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(metrics[0]?.start).toBe(actualT1);
 		expect(metrics[1]?.start).toBe(actualT2);
 
-		scroll.scrollTo(actualT2 - 2, { disableFollow: true });
+		scroll.scrollTo(actualT2 - 3, { disableFollow: true });
 		harness.flushFrame();
 		const pushGeo = getActiveViewportGeometry(runtime.tui)?.sticky;
 		expect(pushGeo?.activeTurn?.index).toBe(0);
@@ -1238,5 +1238,73 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		const nextGeo = getActiveViewportGeometry(runtime.tui)?.sticky;
 		expect(nextGeo?.activeTurn?.index).toBe(1);
 		expect(nextGeo?.pushOffset).toBe(0);
+	});
+
+	it("pushes Sticky Prompt rigidly with full vpad=1 padding and a 1-row canvas gap without vertical compression", async () => {
+		const t1 = new Date(2026, 3, 19, 10, 15).getTime();
+		const t2 = new Date(2026, 3, 19, 10, 16).getTime();
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width: 96,
+			height: 24,
+			initialEntries: [
+				makeUserEntry("u1", null, "First card rigid push prompt", t1),
+				makeAssistantEntry("a1", "u1", buildLines("rigid-push-r1", 25), t1 + 1000),
+				makeUserEntry("u2", "a1", "Second card rigid push prompt", t2),
+				makeAssistantEntry("a2", "u2", buildLines("rigid-push-r2", 25), t2 + 1000),
+			],
+		});
+
+		const runtime = getActiveHostRuntime()!;
+		const scroll = runtime.scroll!;
+		const headerRows = 3;
+		const turn2Start = getMountedTurnStart(1);
+
+		/* dist = 4: full 3-row card [pad, text, pad] + 1-row canvas gap above Turn 2 */
+		scroll.scrollTo(turn2Start - 4, { disableFollow: true });
+		harness.flushFrame();
+		const atDist4 = harness.screen();
+		const cardBg = atDist4.cellAt(headerRows + 1, 10)?.bg;
+		expect(atDist4.cellAt(headerRows + 0, 10)?.bg).toEqual(cardBg);
+		expect(atDist4.cellAt(headerRows + 2, 10)?.bg).toEqual(cardBg);
+		expect(atDist4.cellAt(headerRows + 3, 10)?.bg.kind).toBe("default");
+
+		/* dist = 3: pushes up 1 row rigidly [text, full botPad] + 1-row canvas gap + Turn 2 (no ▲ on Turn 2) */
+		scroll.scrollTo(turn2Start - 3, { disableFollow: true });
+		harness.flushFrame();
+		const atDist3 = harness.screen();
+		expect(atDist3.rowText(headerRows + 0)).toContain("First card rigid push prompt");
+		expect(atDist3.rowText(headerRows + 1).trim()).toBe("");
+		expect(atDist3.cellAt(headerRows + 1, 10)?.bg).toEqual(cardBg);
+		expect(atDist3.cellAt(headerRows + 2, 10)?.bg.kind).toBe("default");
+		expect(atDist3.rowText(headerRows + 3)).not.toContain("▲");
+		expect(atDist3.rowText(headerRows + 4)).toContain("Second card rigid push prompt");
+
+		/* dist = 2: pushes up another row [full botPad] + 1-row canvas gap + Turn 2 */
+		scroll.scrollTo(turn2Start - 2, { disableFollow: true });
+		harness.flushFrame();
+		const atDist2 = harness.screen();
+		expect(atDist2.rowText(headerRows + 0).trim()).toBe("");
+		expect(atDist2.cellAt(headerRows + 0, 10)?.bg).toEqual(cardBg);
+		expect(atDist2.cellAt(headerRows + 1, 10)?.bg.kind).toBe("default");
+		expect(atDist2.rowText(headerRows + 3)).toContain("Second card rigid push prompt");
+
+		/* dist = 1: Sticky Prompt cleared cleanly off top */
+		scroll.scrollTo(turn2Start - 1, { disableFollow: true });
+		harness.flushFrame();
+		expect(getActiveViewportGeometry(runtime.tui)?.sticky).toBeUndefined();
+
+		/* dist = 0 -> dist = -1: transcript card and pinned Sticky Prompt share identical full vpad=1 height */
+		scroll.scrollTo(turn2Start, { disableFollow: true });
+		harness.flushFrame();
+		const transcriptTopBg = harness.screen().cellAt(headerRows + 0, 10)?.bg;
+		const transcriptBotBg = harness.screen().cellAt(headerRows + 2, 10)?.bg;
+		expect(transcriptTopBg).toEqual(cardBg);
+		expect(transcriptBotBg).toEqual(cardBg);
+
+		scroll.scrollTo(turn2Start + 1, { disableFollow: true });
+		harness.flushFrame();
+		expect(harness.screen().cellAt(headerRows + 0, 10)?.bg).toEqual(cardBg);
+		expect(harness.screen().cellAt(headerRows + 2, 10)?.bg).toEqual(cardBg);
 	});
 });

@@ -3,6 +3,7 @@ import type { IndexedTurn, StickyDisplayMode } from "../../shared/turn-viewport.
 import type { PromptPillHitTarget } from "../transcript/index.ts";
 
 export const STICKY_COLLAPSED_MAX_CONTENT_LINES = 3;
+const STICKY_PUSH_GAP_ROWS = 1;
 
 export interface StickyPushOffset {
 	readonly pushOffset: number;
@@ -31,7 +32,6 @@ export type StickyOverlayProjection =
 			readonly fullHeight: number;
 			readonly visibleHeight: number;
 			readonly pushOffset: number;
-			readonly maskBottomSeparator: boolean;
 	  };
 
 export type StickyClickAction =
@@ -67,7 +67,7 @@ export function pruneUnmountedExpandedIds(
 }
 
 /**
- * Computes upward push displacement as the next Turn approaches within Sticky Prompt height.
+ * Computes upward push displacement as the next Turn approaches within Sticky Prompt height + 1-row gap.
  */
 export function computeStickyPushOffset(
 	stickyHeight: number,
@@ -77,10 +77,11 @@ export function computeStickyPushOffset(
 	const safeHeight = Math.max(0, Math.floor(stickyHeight));
 	const distanceToNext =
 		nextTurnStart !== undefined ? nextTurnStart - scrollTop : Number.POSITIVE_INFINITY;
-	if (safeHeight === 0 || distanceToNext >= safeHeight) {
+	const availableRows = distanceToNext - STICKY_PUSH_GAP_ROWS;
+	if (safeHeight === 0 || availableRows >= safeHeight) {
 		return { pushOffset: 0, visibleHeight: safeHeight, distanceToNext };
 	}
-	const pushOffset = Math.max(0, Math.min(safeHeight, safeHeight - distanceToNext));
+	const pushOffset = Math.max(0, Math.min(safeHeight, safeHeight - availableRows));
 	return { pushOffset, visibleHeight: safeHeight - pushOffset, distanceToNext };
 }
 
@@ -176,22 +177,11 @@ export function projectStickyOverlayGeometry(params: {
 		};
 	}
 
-	const touchingNextTurn = nextTurn !== undefined && nextTurn.start - scrollTop <= fullHeight;
-	if (touchingNextTurn && push.visibleHeight === 1) {
-		return {
-			status: "hidden",
-			fullHeight,
-			visibleHeight: 0,
-			pushOffset: push.pushOffset,
-		};
-	}
-
 	return {
 		status: "visible",
 		fullHeight,
 		visibleHeight: push.visibleHeight,
 		pushOffset: push.pushOffset,
-		maskBottomSeparator: touchingNextTurn,
 	};
 }
 
@@ -200,7 +190,7 @@ export function projectStickyOverlayGeometry(params: {
  */
 export function materializeStickyOverlayRender(
 	lines: readonly string[],
-	width: number,
+	_width: number,
 	projection: StickyOverlayProjection,
 	meta: {
 		readonly mode: StickyDisplayMode;
@@ -228,11 +218,8 @@ export function materializeStickyOverlayRender(
 				activeTurn: activeTurnSpan,
 			};
 		case "visible": {
-			let visibleLines =
+			const visibleLines =
 				projection.pushOffset > 0 ? lines.slice(projection.pushOffset) : [...lines];
-			if (projection.maskBottomSeparator && visibleLines.length > 1) {
-				visibleLines = [...visibleLines.slice(0, -1), " ".repeat(Math.max(0, width))];
-			}
 			return {
 				lines: [...lines],
 				visibleLines,
