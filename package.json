@@ -16,6 +16,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "node scripts/typecheck.mjs",
+    "preview:wt": "pi --no-extensions --no-themes -e ./src/index.ts --theme ./themes",
+    "check:fast": "npm run lint && npm run typecheck",
     "check": "npm run lint && npm run typecheck && npm run deadcode && npm run duplication && npm test",
     "check:bugfix": "npm run lint && node scripts/check-standards.mjs --bugfix && npm run typecheck && npm run deadcode && npm run duplication && npm test"
   },

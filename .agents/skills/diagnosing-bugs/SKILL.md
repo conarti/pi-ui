@@ -28,7 +28,7 @@ Spend disproportionate effort here. **Be aggressive. Be creative. Refuse to give
 3. **CLI invocation** with a fixture input, diffing stdout against a known-good snapshot.
 4. **Headless browser script** (Playwright / Puppeteer) that drives the UI and asserts on DOM/console/network.
 5. **Replay a captured trace.** Save a real network request / payload / event log to disk; replay it through the code path in isolation.
-6. **Throwaway harness.** Spin up a minimal subset of the system (one service, mocked deps) that exercises the bug code path with a single function call.
+6. **Throwaway harness.** Spin up a minimal subset of the system (one service, mocked deps) that exercises the bug code path with a single function call. In this repo, drop temporary Vitest repro files under gitignored `tests/.scratch/<name>.test.ts` and run `npx vitest run tests/.scratch/<name>.test.ts` directly with the project's real host aliases and setup.
 7. **Property / fuzz loop.** If the bug is "sometimes wrong output", run 1000 random inputs and look for the failure mode.
 8. **Bisection harness.** If the bug appeared between two known states (commit, dataset, version), automate "boot at state X, check, repeat" so you can `git bisect run` it.
 9. **Differential loop.** Run the same input through old-version vs new-version (or two configs) and diff outputs.
@@ -141,4 +141,4 @@ Required before declaring done:
 - [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
 - [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
 - [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns
-- [ ] Systemic guardrail proposal presented to the user (never applied silently): state in 1-2 sentences whether this bug class can be caught globally by a frame invariant in `tests/harness/interactive-harness.ts` (`ADR-0009`) or an AST/boundary rule in `oxlint.config.ts` (`ADR-0010`), and wait for explicit user approval before adding it
+- [ ] Systemic guardrail proposal presented to the user (never applied silently): state in 1-2 sentences whether this bug class can be caught globally by a frame invariant in `tests/harness/frame-invariants.ts` (`ADR-0009`) or an AST/boundary rule in `oxlint.config.ts` (`ADR-0010`), and wait for explicit user approval before adding it

@@ -110,7 +110,7 @@ export default defineConfig({
 		],
 		"boundaries/ignore": ["src/index.ts", "tests/**", "scripts/**", "*.ts"],
 	},
-	ignorePatterns: ["node_modules/**", ".vitest/**", "coverage/**", "dist/**"],
+	ignorePatterns: ["node_modules/**", ".vitest/**", "coverage/**", "dist/**", "tests/.scratch/**"],
 	rules: {
 		"eslint/constructor-super": "error",
 		"eslint/for-direction": "error",

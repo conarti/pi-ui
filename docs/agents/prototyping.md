@@ -8,7 +8,7 @@ Generate 3 structurally different terminal layouts (different hierarchy, density
 
 ### Sub-shape A: live variants inside `pi` (preferred)
 
-When prototyping changes to an existing surface (transcript cards, tool calls, `Sticky Prompt`, `Outline Rail`, composer, overlays), mount the variants inside the real `pi` session so they sit against real transcript output, scrolling, themes, and terminal width:
+When prototyping changes to an existing surface (transcript cards, tool calls, `Sticky Prompt`, `Outline Rail`, composer, overlays), mount the variants inside the real `pi` session from your worktree (`npm run preview:wt -- ...`, which loads only `./src/index.ts` and `./themes` without colliding with primary `main`) so they sit against real transcript output, scrolling, themes, and terminal width:
 
 - Gate rendering behind a single switcher controlled by an env var (e.g. `PI_UI_PROTO_VARIANT=A|B|C`) and a live toggle (a `/proto A|B|C` command or cycling hotkey) so switching requires no restart.
 - Show a clearly marked status indicator with the active variant key, name, and switch control (e.g. `PROTO: B (Compact rail) | /proto A|B|C`).
