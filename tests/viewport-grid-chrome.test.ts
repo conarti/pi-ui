@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
-import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
-import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
+import { resetOutlineSettings } from "../src/features/outline-rail/index.ts";
+import { resetStickyConfig } from "../src/features/sticky-prompt/index.ts";
 import { parseAnsiColorRgb, rgbHueDegrees } from "../src/shared/ansi.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
@@ -47,12 +47,8 @@ describe("Symmetric Grok-grid viewport chrome, pinned Header, Outline Rail, whee
 	const tempDirs: string[] = [];
 
 	afterEach(async () => {
-		const stickyCfg = getStickyConfig();
-		stickyCfg.enabled = true;
-		stickyCfg.showTimestamp = true;
-		stickyCfg.showNavigation = false;
-		stickyCfg.mode = "auto";
-		getOutlineSettings().enabled = true;
+		resetStickyConfig();
+		resetOutlineSettings();
 		if (harness) {
 			await harness.dispose();
 			harness = undefined;

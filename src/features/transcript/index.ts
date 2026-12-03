@@ -17,10 +17,8 @@ import {
 	THINKING_DURATION_ENTRY,
 } from "./thinking-block.ts";
 import {
-	clearPendingUserMessageTimestamps,
 	clearUserPromptCopyTimers,
 	installUserPromptCards,
-	recordPendingUserMessageTimestamp,
 	renderUserPromptCardLines,
 	type PromptPillHitTarget,
 } from "./user-prompt.ts";
@@ -31,14 +29,6 @@ export {
 	toggleSkillPreviewPopup,
 	type PromptPillHitTarget,
 };
-
-function isUserRoleMessage(message: unknown): message is { role: "user"; timestamp?: number | string } {
-	return (
-		typeof message === "object" &&
-		message !== null &&
-		Reflect.get(message, "role") === "user"
-	);
-}
 
 export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	installMarkdownCardsAndHeadings();
@@ -66,9 +56,6 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	});
 
 	pi.on("message_start", async (event) => {
-		if (isUserRoleMessage(event.message)) {
-			recordPendingUserMessageTimestamp(event.message.timestamp ?? Date.now());
-		}
 		observeAssistantThinkingMessage(event.message, true);
 	});
 
@@ -77,9 +64,6 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	});
 
 	pi.on("message_end", async (event) => {
-		if (isUserRoleMessage(event.message)) {
-			clearPendingUserMessageTimestamps();
-		}
 		observeAssistantThinkingMessage(event.message, false);
 	});
 
@@ -106,7 +90,6 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 		stopAllAnimations();
 		clearRecordedThinkingTimings();
 		resetGlobalThinkingExpandState();
-		clearPendingUserMessageTimestamps();
 		clearUserPromptCopyTimers();
 		clearMarkdownCopyTimers();
 		clearHoverExcept(undefined);

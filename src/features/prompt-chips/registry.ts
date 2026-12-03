@@ -1,6 +1,6 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { extractSkillInvocations } from "../../shared/turn-index.ts";
+import { extractSkillInvocations } from "../../shared/turn-skill-format.ts";
 import {
 	canonicalizePromptLookupText,
 	expandPromptChipSpans,

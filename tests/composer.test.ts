@@ -9,7 +9,7 @@ import {
 	getActiveComposerEditor,
 	registerComposerHooks,
 } from "../src/features/chrome/composer.ts";
-import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
+import { getOutlineSettings, resetOutlineSettings } from "../src/features/outline-rail/index.ts";
 import { bgRgb } from "../src/shared/ansi.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { getSessionWorkflow } from "../src/shared/session-workflow.ts";
@@ -43,7 +43,7 @@ describe("Composer & multi-layout shortcuts (real InteractiveMode)", () => {
 		vi.restoreAllMocks();
 		setKittyProtocolActive(initialKitty);
 		registerComposerHooks(undefined);
-		getOutlineSettings().enabled = true;
+		resetOutlineSettings();
 		getSessionWorkflow().restore([], false);
 		if (harness) {
 			await harness.dispose();

@@ -11,10 +11,7 @@ export {
 	createPinnedSessionHeaderSlot,
 	mountSessionHeader,
 } from "./header.ts";
-export {
-	installExtensionWidgetMargins,
-	resetMidTurnQueueUi,
-} from "./mid-turn-queue.ts";
+export { resetMidTurnQueueUi } from "./mid-turn-queue.ts";
 export {
 	disposeShortcutsBar,
 	mountShortcutsBar,

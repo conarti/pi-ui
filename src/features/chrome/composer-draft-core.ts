@@ -11,7 +11,7 @@ import type {
 	ComposerEditorPort,
 	ComposerPointerInfo,
 } from "../../shared/composer-port.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 
 export {
 	computeAtomicChipSpaceCollapseDelete,

@@ -341,4 +341,43 @@ describe("Default Pi components inherit symmetric pi-ui outer margins", () => {
 		chat!.removeChild(leakingBgComponent);
 		await harness.flush();
 	});
+
+	it("insets standard extension widgets symmetrically without double-padding self-margined widgets", async () => {
+		const width = 90;
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			width,
+			height: 28,
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_ev, ctx) => {
+						ctx.ui.setWidget("plain-above", ["Plain above widget"], { placement: "aboveEditor" });
+						ctx.ui.setWidget(
+							"self-margined-below",
+							() =>
+								markSelfMarginedComponent({
+									invalidate() {},
+									render(renderWidth: number): string[] {
+										const innerWidth = renderWidth - 4;
+										const label = "Self-margined below widget";
+										const padRight = " ".repeat(Math.max(0, innerWidth - label.length));
+										return [`  ${label}${padRight}  `];
+									},
+								}),
+							{ placement: "belowEditor" },
+						);
+					});
+				},
+			],
+		});
+
+		const screen = harness.screen();
+		const plainHit = screen.findText("Plain above widget");
+		expect(plainHit).toBeDefined();
+		expect(plainHit!.col).toBe(4);
+
+		const selfMarginedHit = screen.findText("Self-margined below widget");
+		expect(selfMarginedHit).toBeDefined();
+		expect(selfMarginedHit!.col).toBe(2);
+	});
 });

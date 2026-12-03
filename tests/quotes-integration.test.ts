@@ -5,11 +5,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Spacer } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { getActiveComposerEditor } from "../src/features/chrome/composer.ts";
-import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { updatePiUiUserConfig } from "../src/shared/pi-ui-config.ts";
+import { collectStructuralUserMetrics } from "../src/shared/turn-viewport.ts";
 import {
 	createInteractiveHarness,
 	DEFAULT_EXTENSION_ENTRY,
@@ -25,6 +25,13 @@ import {
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAIAAAA2iEnWAAAAEklEQVR4nGOwbvpm3fSNAYUCAGbACjPC8yHSAAAAAElFTkSuQmCC";
 const TINY_PNG_BYTES = Uint8Array.from(Buffer.from(TINY_PNG_BASE64, "base64"));
+
+function getMountedTurnStart(index: number): number {
+	const runtime = getActiveHostRuntime()!;
+	const scroll = runtime.scroll!;
+	const width = scroll.getContentWidth(runtime.tui.terminal?.columns ?? 80);
+	return collectStructuralUserMetrics(scroll.children[0]!, width)[index]?.start ?? 0;
+}
 
 async function flushAsyncQuote(harness?: InteractiveHarness): Promise<void> {
 	for (let i = 0; i < 6; i += 1) {
@@ -486,8 +493,7 @@ describe("Native Quote Prompt Chips, Alt+Q, /quote, /quotes, and Selection Hover
 		await harness.reload();
 
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
-		scroll.scrollTo(rail.offsetOf(0), { disableFollow: true });
+		scroll.scrollTo(getMountedTurnStart(0), { disableFollow: true });
 
 		const topScreen = harness.screen();
 		const quoteCardHit = topScreen.findText("[❝ Quote #3 · 3 lines]");
@@ -503,7 +509,7 @@ describe("Native Quote Prompt Chips, Alt+Q, /quote, /quotes, and Selection Hover
 		await harness.mouseWheel("down", 20, 6, 3);
 		expect(harness.screen().text()).not.toContain("│   Quoted first line");
 
-		scroll.scrollTo(rail.offsetOf(0) + 8, { disableFollow: true });
+		scroll.scrollTo(getMountedTurnStart(0) + 8, { disableFollow: true });
 		const scrolledScreen = harness.screen();
 		const stickyQuoteHit = scrolledScreen.findText("[❝ Quote #3 · 3 lines]");
 		expect(stickyQuoteHit).toBeDefined();
@@ -682,8 +688,7 @@ describe("Native Quote Prompt Chips, Alt+Q, /quote, /quotes, and Selection Hover
 
 		const editor = getActiveComposerEditor()!;
 		const scroll = getActiveHostRuntime()!.scroll!;
-		const rail = getActiveHostRuntime()!.viewportSlots!.rightRail as OutlineRailComponent;
-		scroll.scrollTo(rail.offsetOf(0) + 4, { disableFollow: true });
+		scroll.scrollTo(getMountedTurnStart(0) + 4, { disableFollow: true });
 
 		const bodyRowHit = harness.screen().findText("Body turn one row");
 		expect(bodyRowHit).toBeDefined();

@@ -16,8 +16,8 @@ import {
 	type WaveSampleOptions,
 } from "../../shared/animation-scheduler.ts";
 import { fgRgb, getActiveGlobalTheme, isLightTheme, type HitBox } from "../../shared/ansi.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	isSlotOwnedByPiUi,

@@ -4,13 +4,30 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	AssistantMessageComponent,
+	BranchSummaryMessageComponent,
+	CompactionSummaryMessageComponent,
 	defineTool,
+	DynamicBorder,
 	ToolExecutionComponent,
 	UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { HStack, ScrollView, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
-import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
+import {
+	HStack,
+	Markdown,
+	MouseRegion,
+	ScrollView,
+	Spacer,
+	Text,
+	TuiAltScreen,
+	VStack,
+} from "@earendil-works/pi-tui";
+import {
+	getActiveViewportGeometry,
+	preserveViewportAnchor,
+} from "../src/shared/fullscreen-layout.ts";
+import { findAnchorTop } from "../src/shared/viewport-line-ops.ts";
+import { getActiveHostRuntime, type HostModeSnapshot } from "../src/shared/host-runtime.ts";
 import {
 	findChatContainer,
 	findPrimaryScroll,
@@ -21,6 +38,7 @@ import {
 	getRenderedOverlayLayouts,
 	getTopmostVisibleOverlay,
 	isCoveredByRenderedOverlay,
+	isHostComponentKind,
 	isSameHostTui,
 	pruneComponentFromRenderedOverlays,
 	pruneOrphanedProbeOverlays,
@@ -98,8 +116,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
 		expect(runtime!.scroll?.scrollbar).toBe("hidden");
 		expect(runtime!.chatContainer).toBeDefined();
-		expect(runtime!.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime!.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(runtime!.tui)?.boxRect.y).toBe(3);
 
 		const layoutRoot = (harness.tui as unknown as { layoutRoot?: unknown }).layoutRoot;
 		expect(layoutRoot).toBeInstanceOf(VStack);
@@ -131,7 +148,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(runtime).toBeDefined();
 		expect(runtime!.isFullscreen).toBe(false);
 		expect(runtime!.scroll).toBeUndefined();
-		expect(runtime!.viewportSlots).toBeUndefined();
+		expect(getActiveViewportGeometry(runtime!.tui)).toBeUndefined();
 		expect(runtime!.chatContainer).toBeDefined();
 
 		await harness.submitInput("Prompt in regular mode 1");
@@ -141,8 +158,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(switchedToFullscreen).toBe(true);
 		expect(runtime!.isFullscreen).toBe(true);
 		expect(runtime!.scroll).toBeInstanceOf(ScrollView);
-		expect(runtime!.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime!.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(runtime!.tui)?.boxRect.y).toBe(3);
+		expect(getActiveViewportGeometry(runtime!.tui)?.rail).toBeDefined();
 		expect(hasRenderedOutlineRail(harness)).toBe(true);
 
 		const firstAltRenderer = unwrapHostTui(harness.tui);
@@ -163,7 +180,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(switchedToRegular).toBe(true);
 		expect(runtime!.isFullscreen).toBe(false);
 		expect(runtime!.scroll).toBeUndefined();
-		expect(runtime!.viewportSlots).toBeUndefined();
+		expect(getActiveViewportGeometry(runtime!.tui)).toBeUndefined();
 
 		const switchedBackToFullscreen = await harness.setTuiMode("fullscreen");
 		expect(switchedBackToFullscreen).toBe(true);
@@ -171,8 +188,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(secondAltRenderer).toBeInstanceOf(TuiAltScreen);
 		expect(secondAltRenderer).not.toBe(firstAltRenderer);
 		expect(runtime!.isFullscreen).toBe(true);
-		expect(runtime!.viewportSlots?.topSlot).toBeDefined();
-		expect(runtime!.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry(runtime!.tui)?.boxRect.y).toBe(3);
+		expect(getActiveViewportGeometry(runtime!.tui)?.rail).toBeDefined();
 		expect(hasRenderedOutlineRail(harness)).toBe(true);
 
 		await harness.mouseWheel("up", 40, 10, 8);
@@ -481,5 +498,231 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(getTopmostVisibleOverlay(runtime.tui)).toBeDefined();
 		await harness.sendInput("\x1b");
 		expect(getTopmostVisibleOverlay(runtime.tui)).toBeUndefined();
+	});
+
+	it("classifies Pi host components via instanceof and constructor-name fallback in host-tui-tree", () => {
+		const text = new Text("hello", 0, 0);
+		const spacer = new Spacer(1);
+		const region = new MouseRegion(text, () => undefined);
+		const border = new DynamicBorder();
+
+		expect(isHostComponentKind(text, Text)).toBe(true);
+		expect(isHostComponentKind(spacer, Spacer)).toBe(true);
+		expect(isHostComponentKind(region, MouseRegion)).toBe(true);
+		expect(isHostComponentKind(border, DynamicBorder)).toBe(true);
+		expect(isHostComponentKind(text, Spacer)).toBe(false);
+		expect(isHostComponentKind(spacer, Markdown)).toBe(false);
+
+		const makeShadowClass = (name: string) => {
+			const cls = class {};
+			Object.defineProperty(cls, "name", { value: name });
+			return new cls();
+		};
+		expect(isHostComponentKind(makeShadowClass("Text"), Text)).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("Markdown"), Markdown)).toBe(true);
+		expect(
+			isHostComponentKind(makeShadowClass("CompactionSummaryMessageComponent"), CompactionSummaryMessageComponent),
+		).toBe(true);
+		expect(
+			isHostComponentKind(makeShadowClass("BranchSummaryMessageComponent"), BranchSummaryMessageComponent),
+		).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("ToolExecutionComponent"), ToolExecutionComponent)).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("AssistantMessageComponent"), AssistantMessageComponent)).toBe(true);
+		expect(isHostComponentKind(makeShadowClass("Text"), Spacer)).toBe(false);
+
+		expect(isHostComponentKind(null, Text)).toBe(false);
+		expect(isHostComponentKind(undefined, Text)).toBe(false);
+		expect(isHostComponentKind("Text", Text)).toBe(false);
+		expect(isHostComponentKind({}, Text)).toBe(false);
+	});
+
+	it("notifies onModeChange subscribers across initial snapshot, switchTuiMode, setLayoutRoot, beforeTerminalStart, /reload, and dispose without stacking hooks", async () => {
+		harness = await createInteractiveHarness({
+			tuiMode: "regular",
+			theme: "dark",
+			width: 110,
+			height: 26,
+			responses: [
+				fauxAssistantMessage(buildMultiLineText("ModeHookTurn1", 16)),
+				fauxAssistantMessage(buildMultiLineText("ModeHookTurn2", 16)),
+			],
+		});
+
+		const runtime = getActiveHostRuntime()!;
+		const events: Array<{ reason: HostModeSnapshot["reason"]; isFullscreen: boolean; disposed: boolean }> = [];
+		const unsubscribe = runtime.onModeChange((snapshot) => {
+			events.push({
+				reason: snapshot.reason,
+				isFullscreen: snapshot.isFullscreen,
+				disposed: snapshot.disposed,
+			});
+		});
+
+		expect(events).toEqual([{ reason: "initial", isFullscreen: false, disposed: false }]);
+		expect(getActiveViewportGeometry(runtime.tui)).toBeUndefined();
+
+		await harness.submitInput("Mode change prompt 1");
+		await harness.submitInput("Mode change prompt 2");
+
+		expect(await harness.setTuiMode("fullscreen")).toBe(true);
+		expect(events.some((ev) => ev.reason === "switchTuiMode" && ev.isFullscreen)).toBe(true);
+		expect(events.some((ev) => ev.reason === "beforeTerminalStart" && ev.isFullscreen)).toBe(true);
+		const geoAfterFs = getActiveViewportGeometry(runtime.tui);
+		expect(geoAfterFs?.boxRect.y).toBe(3);
+		expect(geoAfterFs?.railRect).toBeDefined();
+
+		const rawAlt = unwrapHostTui(runtime.tui) as TuiAltScreen;
+		const countBeforeSetLayout = events.length;
+		rawAlt.setLayoutRoot(Reflect.get(rawAlt, "layoutRoot") as Parameters<TuiAltScreen["setLayoutRoot"]>[0]);
+		expect(events.slice(countBeforeSetLayout).some((ev) => ev.reason === "setLayoutRoot")).toBe(true);
+
+		const countBeforeRestart = events.length;
+		runtime.tui.stop();
+		runtime.tui.start();
+		expect(events.slice(countBeforeRestart).some((ev) => ev.reason === "beforeTerminalStart")).toBe(true);
+
+		expect(await harness.setTuiMode("regular")).toBe(true);
+		expect(events.at(-1)).toMatchObject({ reason: "switchTuiMode", isFullscreen: false, disposed: false });
+		expect(getActiveViewportGeometry(runtime.tui)).toBeUndefined();
+
+		unsubscribe();
+		const countAfterUnsub = events.length;
+		expect(await harness.setTuiMode("fullscreen")).toBe(true);
+		expect(events.length).toBe(countAfterUnsub);
+
+		const postSwitchEvents: HostModeSnapshot["reason"][] = [];
+		runtime.onModeChange((snapshot) => {
+			postSwitchEvents.push(snapshot.reason);
+		});
+		await harness.reload();
+		expect(postSwitchEvents).toContain("dispose");
+
+		const reloadedRuntime = getActiveHostRuntime()!;
+		expect(reloadedRuntime).not.toBe(runtime);
+		expect(reloadedRuntime.isFullscreen).toBe(true);
+		expect(getActiveViewportGeometry(reloadedRuntime.tui)?.boxRect.y).toBe(3);
+
+		const reloadEvents: HostModeSnapshot["reason"][] = [];
+		const unsubReloaded = reloadedRuntime.onModeChange((snapshot) => {
+			reloadEvents.push(snapshot.reason);
+		});
+		expect(await harness.setTuiMode("regular")).toBe(true);
+		expect(reloadEvents.filter((r) => r === "switchTuiMode")).toHaveLength(1);
+		unsubReloaded();
+	});
+
+	it("preserves the anchored reading line across Ctrl+O, Ctrl+T, Tool Density group folding, and Silent Mode toggles even when Silent Mode was never toggled", async () => {
+		const cwd = createProjectDir();
+		writeFileSync(
+			join(cwd, "alpha.txt"),
+			Array.from({ length: 18 }, (_, idx) => `alpha-file-row-${idx + 1}`).join("\n"),
+			"utf8",
+		);
+		writeFileSync(
+			join(cwd, "beta.txt"),
+			Array.from({ length: 18 }, (_, idx) => `beta-file-row-${idx + 1}`).join("\n"),
+			"utf8",
+		);
+
+		const longThinking = Array.from({ length: 12 }, (_, idx) => `thinking-detail-${idx + 1}`).join("\n");
+		const anchorTail = [
+			...Array.from({ length: 6 }, (_, idx) => `lead-paragraph-${idx + 1}`),
+			"ANCHOR_SENTINEL_ROW_A: keep this exact reading line stable",
+			"ANCHOR_SENTINEL_ROW_B: second line of anchor pair",
+			...Array.from({ length: 24 }, (_, idx) => `trailing-paragraph-${idx + 1}`),
+		].join("\n");
+
+		harness = await createInteractiveHarness({
+			cwd,
+			theme: "dark",
+			width: 108,
+			height: 22,
+			responses: [
+				fauxAssistantMessage(buildMultiLineText("PreludeTurn", 16)),
+				fauxAssistantMessage(
+					[
+						fauxThinking(longThinking),
+						fauxToolCall("read", { path: "alpha.txt" }),
+						fauxToolCall("read", { path: "beta.txt" }),
+					],
+					{ stopReason: "toolUse" },
+				),
+				fauxAssistantMessage(anchorTail),
+			],
+		});
+
+		await harness.submitInput("Earlier turn to keep transcript tall in Silent Mode");
+		await harness.submitInput("Inspect alpha and beta with anchor tail");
+		expect(typeof preserveViewportAnchor).toBe("function");
+		expect(findAnchorTop(["a", "x", "y"], 1, 2, ["a", "b", "c", "x", "y"])).toBe(3);
+
+		const scroll = getActiveHostRuntime()!.scroll!;
+
+		let anchorRow = -1;
+		for (let top = 1; top <= 80; top += 1) {
+			scroll.scrollTo(top, { disableFollow: true });
+			const sc = harness.screen();
+			const hit = sc.findText("ANCHOR_SENTINEL_ROW_A");
+			if (hit && hit.row >= 8 && hit.row <= 12 && !sc.findText("lead-paragraph-1")) {
+				anchorRow = hit.row;
+				break;
+			}
+		}
+		expect(anchorRow).toBeGreaterThanOrEqual(8);
+		expect(scroll.isFollowingEnd).toBe(false);
+
+		const topBeforeThinking = scroll.scrollTop;
+		await harness.pressKey("\x14");
+		const afterThinkingHit = harness.screen().findText("ANCHOR_SENTINEL_ROW_A");
+		expect(afterThinkingHit).toBeDefined();
+		expect(afterThinkingHit!.row).toBe(anchorRow);
+		expect(scroll.scrollTop).not.toBe(topBeforeThinking);
+
+		await harness.pressKey("\x14");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(anchorRow);
+
+		const topBeforeTools = scroll.scrollTop;
+		await harness.pressKey("\x0f");
+		const afterToolsHit = harness.screen().findText("ANCHOR_SENTINEL_ROW_A");
+		expect(afterToolsHit).toBeDefined();
+		expect(afterToolsHit!.row).toBe(anchorRow);
+		expect(scroll.scrollTop).toBeGreaterThan(topBeforeTools);
+
+		await harness.pressKey("\x0f");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(anchorRow);
+
+		let groupRow = -1;
+		for (let top = 0; top <= 60; top += 1) {
+			scroll.scrollTo(top, { disableFollow: true });
+			const gHit = harness.screen().findText("Explored 2 files");
+			if (gHit && gHit.row >= 7 && gHit.row <= 10) {
+				groupRow = gHit.row;
+				break;
+			}
+		}
+		expect(groupRow).toBeGreaterThanOrEqual(6);
+		const groupCol = harness.screen().findText("Explored 2 files")!.col;
+		await harness.mouseClick(groupCol + 2, groupRow);
+		expect(harness.screen().text()).toContain("Read alpha.txt");
+		expect(harness.screen().findText("Explored 2 files")?.row).toBe(groupRow);
+
+		let silentAnchorRow = -1;
+		for (let top = 1; top <= 80; top += 1) {
+			scroll.scrollTo(top, { disableFollow: true });
+			const sc = harness.screen();
+			const hit = sc.findText("ANCHOR_SENTINEL_ROW_A");
+			if (hit && hit.row >= 8 && hit.row <= 12 && !sc.findText("lead-paragraph-1")) {
+				silentAnchorRow = hit.row;
+				break;
+			}
+		}
+		expect(silentAnchorRow).toBeGreaterThanOrEqual(8);
+		const topBeforeSilent = scroll.scrollTop;
+		await harness.submitInput("/silent on");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(silentAnchorRow);
+		expect(scroll.scrollTop).toBeLessThan(topBeforeSilent);
+
+		await harness.submitInput("/silent off");
+		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(silentAnchorRow);
 	});
 });

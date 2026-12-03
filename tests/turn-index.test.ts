@@ -4,12 +4,19 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Container, type Component } from "@earendil-works/pi-tui";
-import { getOutlineSettings } from "../src/features/outline-rail/index.ts";
-import type { OutlineRailComponent } from "../src/features/outline-rail/rail-view.ts";
-import { getStickyConfig } from "../src/features/sticky-prompt/index.ts";
+import { resetOutlineSettings } from "../src/features/outline-rail/index.ts";
+import { resetStickyConfig } from "../src/features/sticky-prompt/index.ts";
+import {
+	getActiveViewportGeometry,
+	type ActiveOutlineRailGeometry,
+} from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
-import { TranscriptTurnIndex } from "../src/shared/turn-index.ts";
+import { createTurnSession } from "../src/shared/turn-session.ts";
+import {
+	collectStructuralUserMetrics,
+	createTurnViewport,
+} from "../src/shared/turn-viewport.ts";
 import { reconstructTurnPromptText } from "../src/features/prompt-chips/index.ts";
 import {
 	createInteractiveHarness,
@@ -39,12 +46,12 @@ function findFirstMountedUserCard(root: Component | undefined): UserMessageCompo
 	return undefined;
 }
 
-function getRailGeometry(): NonNullable<OutlineRailComponent["geometry"]> {
-	const rail = getActiveHostRuntime()?.viewportSlots?.rightRail as OutlineRailComponent | undefined;
-	if (!rail?.geometry) {
+function getRailGeometry(): ActiveOutlineRailGeometry {
+	const rail = getActiveViewportGeometry()?.rail;
+	if (!rail) {
 		throw new Error("Expected OutlineRail geometry to be computed in fullscreen viewport");
 	}
-	return rail.geometry;
+	return rail;
 }
 
 describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real InteractiveMode)", () => {
@@ -52,12 +59,8 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 
 	afterEach(async () => {
 		vi.restoreAllMocks();
-		const stickyCfg = getStickyConfig();
-		stickyCfg.enabled = true;
-		stickyCfg.showTimestamp = true;
-		stickyCfg.showNavigation = false;
-		stickyCfg.mode = "auto";
-		getOutlineSettings().enabled = true;
+		resetStickyConfig();
+		resetOutlineSettings();
 
 		if (harness) {
 			await harness.dispose();
@@ -546,8 +549,10 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 
 		const rt = getActiveHostRuntime()!;
 		const scroll = rt.scroll!;
-		const turns = (rt.viewportSlots?.topSlot as unknown as { turnIndex: { getTurns: (w?: number) => Array<{ start: number; end: number; height: number; mounted: boolean }> } }).turnIndex.getTurns(110);
-		const mounted = turns.filter((t) => t.mounted);
+		const mounted = collectStructuralUserMetrics(
+			scroll.children[0]!,
+			scroll.getContentWidth(110),
+		);
 		expect(mounted).toHaveLength(2);
 		const second = mounted[1]!;
 		expect(second.height).toBe(9);
@@ -623,25 +628,27 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 			await harness.waitForIdle();
 
 			const rt = getActiveHostRuntime()!;
-			const preHydrationIndex = new TranscriptTurnIndex({
-				shell: {
-					tui: rt.tui,
-					scroll: rt.scroll!,
-					theme: () => rt.theme(),
-					keybindings: rt.keybindings!,
-					requestRender: () => rt.requestRender(),
-				},
+			const preHydrationSession = createTurnSession({
 				getBranch: () => [],
+				getChatRoot: () => rt.chatContainer,
 				reconstructPrompt: reconstructTurnPromptText,
 				cwd: tmpCwd,
 			});
+			const preHydrationViewport = createTurnViewport({
+				session: preHydrationSession,
+				scroll: rt.scroll!,
+				getViewportWidth: () => rt.tui.terminal?.columns ?? 110,
+				requestRender: () => rt.requestRender(),
+			});
 
-			const mountedTurns = preHydrationIndex.getTurns(110);
+			const mountedTurns = preHydrationViewport.getTurns(110);
 			expect(mountedTurns).toHaveLength(1);
 			expect(mountedTurns[0]!.skills.map((s) => s.name)).toEqual(["mounted-skill"]);
+			expect(mountedTurns[0]!.userBodyText).toBe("inspect mounted turn");
 			expect(mountedTurns[0]!.reconstructedPrompt).toBe("/mounted-skill · inspect mounted turn");
 			expect(mountedTurns[0]!.previewText).toBe("/mounted-skill · inspect mounted turn");
 			expect(mountedTurns[0]!.title).toBe("/mounted-skill · inspect mounted turn");
+			preHydrationSession.dispose();
 		} finally {
 			rmSync(tmpCwd, { recursive: true, force: true });
 		}

@@ -8,7 +8,7 @@ import {
 	PI_UI_OWNER_ID,
 } from "../src/features/slot-arbitration/index.ts";
 import {
-	installHostComponentMargins,
+	installHostMargins,
 	isHostComposerSlotOwned,
 } from "../src/shared/host-margins.ts";
 
@@ -132,20 +132,20 @@ describe("Slot Arbitration pure core contracts", () => {
 		try {
 			expect(isHostComposerSlotOwned()).toBe(true);
 
-			installHostComponentMargins({ isComposerSlotOwned: () => owned });
+			installHostMargins({ isComposerSlotOwned: () => owned });
 			expect(isHostComposerSlotOwned()).toBe(true);
 
 			owned = false;
 			expect(isHostComposerSlotOwned()).toBe(false);
 
 			/* A subsequent no-options call (e.g., from installMidTurnQueueUi) must not clobber the predicate. */
-			installHostComponentMargins();
+			installHostMargins();
 			expect(isHostComposerSlotOwned()).toBe(false);
 
 			owned = true;
 			expect(isHostComposerSlotOwned()).toBe(true);
 		} finally {
-			installHostComponentMargins({ isComposerSlotOwned: () => true });
+			installHostMargins({ isComposerSlotOwned: () => true });
 		}
 	});
 });

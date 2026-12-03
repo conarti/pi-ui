@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { getActiveViewportGeometry } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import {
 	captureTerminalScreen,
@@ -83,10 +84,11 @@ describe("headless terminal screen buffer snapshot", () => {
 		expect(targetPos!.row).toBeGreaterThanOrEqual(6);
 
 		const headerRows = 3;
-		const railGeo = getActiveHostRuntime()?.viewportSlots?.rightRail?.geometry!;
-		expect(railGeo).toBeDefined();
-		const railScreenUp = headerRows + railGeo.upY;
-		const railScreenDown = headerRows + railGeo.downY;
+		const railGeo = getActiveViewportGeometry()?.rail;
+		expect(railGeo?.upY).toBeDefined();
+		expect(railGeo?.downY).toBeDefined();
+		const railScreenUp = headerRows + railGeo!.upY!;
+		const railScreenDown = headerRows + railGeo!.downY!;
 		await harness.mouseDrag(
 			targetPos!.col,
 			Math.min(targetPos!.row, railScreenUp),

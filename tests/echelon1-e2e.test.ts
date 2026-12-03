@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-a
 import { afterEach, describe, expect, it } from "vitest";
 import { clearRecordedThinkingTimings } from "../src/features/transcript/thinking-block.ts";
 import { stopAllAnimations } from "../src/shared/animation-scheduler.ts";
+import { getActiveViewportGeometry } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import { loadPiUiUserConfig } from "../src/shared/pi-ui-config.ts";
 import {
@@ -228,7 +229,7 @@ describe("Echelon 1 full cross-surface real-InteractiveMode E2E verification", (
 		expect(await harness.setTuiMode("fullscreen")).toBe(true);
 		await flushUi(harness);
 		expect(getActiveHostRuntime()?.isFullscreen).toBe(true);
-		expect(getActiveHostRuntime()?.viewportSlots?.rightRail).toBeDefined();
+		expect(getActiveViewportGeometry()?.rail).toBeDefined();
 		expect(CYRILLIC_RE.test(harness.screen().text())).toBe(false);
 
 		/* Два подряд /reload — проверяем идемпотентность хуков, шорткатов и рендеринга */

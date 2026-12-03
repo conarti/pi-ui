@@ -12,8 +12,8 @@ import {
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { fgRgb, isLightTheme, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";

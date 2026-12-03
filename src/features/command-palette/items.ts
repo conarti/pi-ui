@@ -14,14 +14,14 @@ import {
 	runAppAction,
 } from "../../shared/ui-action-bridge.ts";
 import { showContextInspector } from "../context-inspector/index.ts";
-import { getOutlineSettings } from "../outline-rail/index.ts";
+import { getOutlineSettings, updateOutlineSettings } from "../outline-rail/index.ts";
 import { setSessionMode, showPlanApproval } from "../plan-approval/index.ts";
 import {
 	isPromptSuggestionsEnabled,
 	setPromptSuggestionsEnabled,
 } from "../prompt-suggestion/index.ts";
 import { showSlotArbitrationModal } from "../slot-arbitration/index.ts";
-import { getStickyConfig } from "../sticky-prompt/index.ts";
+import { getStickyConfig, updateStickyConfig } from "../sticky-prompt/index.ts";
 import { notifyLiveToolDensityChange } from "../tool-calls/index.ts";
 
 export interface PaletteItem {
@@ -164,10 +164,10 @@ function buildInterfaceAndCoreSettingItems(
 			hint: "/sticky",
 			keywords: "sticky header prompt top",
 			run: () => {
-				stickyCfg.enabled = !stickyCfg.enabled;
+				const next = updateStickyConfig({ enabled: !getStickyConfig().enabled });
 				requestRender();
 				ctx.ui.notify(
-					t("sticky.toggled", { state: stickyCfg.enabled ? t("state.on") : t("state.off") }),
+					t("sticky.toggled", { state: next.enabled ? t("state.on") : t("state.off") }),
 					"info",
 				);
 			},
@@ -182,11 +182,10 @@ function buildInterfaceAndCoreSettingItems(
 			hint: "Ctrl+Alt+O",
 			keywords: "outline rail navigation turns",
 			run: () => {
-				outlineCfg.enabled = !outlineCfg.enabled;
-				requestRender();
+				const next = updateOutlineSettings({ enabled: !getOutlineSettings().enabled });
 				ctx.ui.notify(
 					t("outline.toggled", {
-						state: outlineCfg.enabled ? t("state.shown") : t("state.hidden"),
+						state: next.enabled ? t("state.shown") : t("state.hidden"),
 					}),
 					"info",
 				);

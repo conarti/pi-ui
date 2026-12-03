@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { computeOuterCanvasMargin } from "../../shared/fullscreen-layout.ts";
+import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { CLASSIC_RESULT_PREFIX } from "./classic-rows.ts";

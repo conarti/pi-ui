@@ -1,39 +1,68 @@
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import {
-	compositeTuiLine,
-	getPngDimensions,
-	sliceByColumn,
-	stripTerminalSequences,
-	visibleWidth,
-	type Component,
-	type ScrollView,
-	type TUI,
-	type TuiMouseEvent,
-	type TuiMouseEventResult,
+import type {
+	Component,
+	ScrollView,
+	TUI,
+	TuiMouseEvent,
+	TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { getThemeSurfacePalette, themeFgRgb } from "./ansi.ts";
+import {
+	getActiveHostRuntime,
+	type HostModeSnapshot,
+	type HostRuntimeHandle,
+} from "./host-runtime.ts";
 import {
 	findScrollViewLayoutBox,
 	getRenderedOverlayLayouts,
 	isCoveredByRenderedOverlay,
+	unwrapHostTui,
 	type LayoutBoxNode,
 	type LayoutRect,
 } from "./host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
+import type { TurnSession } from "./turn-session.ts";
+import { createTurnViewport, type TurnViewport } from "./turn-viewport.ts";
+import {
+	captureViewportAnchor,
+	getViewportRegistry,
+	installFullscreenViewportHooks,
+	isObjectRecord,
+	isRelayoutKey,
+	type CompositorHookTarget,
+} from "./viewport-alt-screen-hooks.ts";
+import {
+	compositeRailLineOverBase,
+	compositeScrollArrowLines,
+	compositeStickyLines,
+	createChromeMouseEvent,
+	decodeButtonName,
+	isCoveredByScrollToEndIndicator,
+	isPointInRect,
+	maskChromeSelectionLines,
+	maskOverlaySelectionLines,
+	type AltScreenHookTarget,
+	type RawSgrMouse,
+} from "./viewport-line-ops.ts";
 
-export const OUTER_CANVAS_MARGIN = 2;
-
-export function computeOuterCanvasMargin(width: number): number {
-	/* При двух полях рамке Composer всё ещё нужно девять колонок. */
-	return width >= 13 ? OUTER_CANVAS_MARGIN : 0;
-}
-
-export interface FullscreenShellContext {
+export interface FullscreenViewportContext {
 	tui: TUI;
 	theme: () => Theme;
 	keybindings: KeybindingsManager;
 	scroll: ScrollView;
+	turns: TurnViewport;
 	requestRender: () => void;
+}
+
+export interface MountFullscreenViewportOptions {
+	readonly turnSession: TurnSession;
+}
+
+export interface StickyOverlayTurnSpan {
+	readonly id: string;
+	readonly index: number;
+	readonly start: number;
+	readonly end: number;
+	readonly height: number;
 }
 
 export interface StickyOverlayRender {
@@ -41,6 +70,25 @@ export interface StickyOverlayRender {
 	readonly visibleLines: readonly string[];
 	readonly fullHeight: number;
 	readonly pushOffset: number;
+	readonly mode?: "auto" | "always";
+	readonly activeTurn?: StickyOverlayTurnSpan;
+}
+
+export interface OutlineRailBounds {
+	readonly upY: number;
+	readonly ticksY: number;
+	readonly downY: number;
+	readonly windowStart: number;
+	readonly windowEnd: number;
+	readonly activeFrom?: number;
+	readonly active?: number;
+	readonly upTarget?: number;
+	readonly downTarget?: number;
+}
+
+export interface OutlineRailFrame {
+	readonly lines: readonly string[];
+	readonly bounds?: OutlineRailBounds;
 }
 
 export interface MountedViewportSlots {
@@ -54,21 +102,13 @@ export interface MountedViewportSlots {
 		handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
 		dispose?(): void;
 	};
-	rightRail?: Component & {
-		basisWidth: number;
-		geometry?: { readonly upY: number; readonly downY: number };
+	rightRail?: {
 		isVisible: (viewport: { width: number; height: number }) => boolean;
-		render(width: number, explicitHeight?: number, minTop?: number): string[];
+		renderRailFrame(width: number, explicitHeight?: number, minTop?: number): OutlineRailFrame;
 		handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined;
 		clearHover?(): void;
 		dispose?(): void;
 	};
-}
-
-export interface StickyPushOffset {
-	readonly pushOffset: number;
-	readonly visibleHeight: number;
-	readonly distanceToNext: number;
 }
 
 export interface CompositedFrameGeometry {
@@ -88,299 +128,71 @@ export interface CompositedFrameGeometry {
 	};
 }
 
-interface RawSgrMouse {
-	readonly button: number;
-	readonly x: number;
-	readonly y: number;
-	readonly release: boolean;
+export interface ActiveStickyGeometry {
+	readonly rect: LayoutRect;
+	readonly visibleHeight: number;
+	readonly fullHeight: number;
+	readonly pushOffset: number;
+	readonly mode?: "auto" | "always";
+	readonly activeTurn?: StickyOverlayTurnSpan;
+}
+
+export interface ActiveOutlineRailGeometry extends OutlineRailBounds {
+	readonly rect: LayoutRect;
+	readonly originY: number;
+}
+
+export interface ActiveViewportGeometry extends CompositedFrameGeometry {
+	readonly sticky?: ActiveStickyGeometry;
+	readonly rail?: ActiveOutlineRailGeometry;
 }
 
 const RAIL_COLUMNS = 2;
-const KITTY_IMAGE_SEQ_RE = /\x1b_G[^\x1b]*\x1b\\/g;
-const ITERM2_IMAGE_SEQ_RE = /(?:\x1b\[\d+A)?\x1b\]1337;File=[^\x07]*\x07/g;
+const LEGACY_OUTLINE_GUTTER = Symbol.for("pi-outline.gutter");
 
-export function computeStickyPushOffset(
-	stickyHeight: number,
-	scrollTop: number,
-	nextTurnStart: number | undefined,
-): StickyPushOffset {
-	const safeHeight = Math.max(0, Math.floor(stickyHeight));
-	if (safeHeight === 0) {
-		return {
-			pushOffset: 0,
-			visibleHeight: 0,
-			distanceToNext: nextTurnStart !== undefined ? nextTurnStart - scrollTop : Number.POSITIVE_INFINITY,
-		};
-	}
-	if (nextTurnStart === undefined) {
-		return {
-			pushOffset: 0,
-			visibleHeight: safeHeight,
-			distanceToNext: Number.POSITIVE_INFINITY,
-		};
-	}
-	const distanceToNext = nextTurnStart - scrollTop;
-	if (distanceToNext >= safeHeight) {
-		return {
-			pushOffset: 0,
-			visibleHeight: safeHeight,
-			distanceToNext,
-		};
-	}
-	const pushOffset = Math.max(0, Math.min(safeHeight, safeHeight - distanceToNext));
-	return {
-		pushOffset,
-		visibleHeight: safeHeight - pushOffset,
-		distanceToNext,
-	};
+function getViewportState() {
+	return getViewportRegistry<ViewportChromeCompositor>();
 }
 
-const GRAPH_SEG = new Intl.Segmenter("en", { granularity: "grapheme" });
-
-export function computeTranscriptContentWidth(
-	viewportWidth: number,
-	_railVisible: boolean,
-	fallbackGetContentWidth: (width: number) => number = (w) => w,
-): number {
-	const safeWidth = Math.max(1, Math.floor(viewportWidth));
-	return Math.max(1, fallbackGetContentWidth(safeWidth));
-}
-
-export function extractActiveBgSgrAtColumn(line: string, targetCol: number): string {
-	if (!line.includes("\x1b[")) return "";
-	let activeBg = "";
-	let col = 0;
-	let i = 0;
-
-	while (i < line.length) {
-		if (line.charCodeAt(i) === 0x1b) {
-			const next = line[i + 1];
-			if (next === "[") {
-				const csi = /^\x1b\[([0-9;:?<=>]*)([A-Za-z])/.exec(line.slice(i));
-				if (csi) {
-					const raw = csi[1] ?? "";
-					if (csi[2] === "m" && !/^[?<=>]/.test(raw)) {
-						const tokens = raw.length === 0 ? ["0"] : raw.split(";");
-						let k = 0;
-						while (k < tokens.length) {
-							const tok = tokens[k] ?? "";
-							if (tok.includes(":")) {
-								const sub = tok.split(":").map((s) => (s === "" ? 0 : Number(s)));
-								const lead = sub[0] ?? 0;
-								if (lead === 0 || lead === 49) {
-									activeBg = "";
-								} else if (lead === 48 && sub[1] === 5 && sub[2] !== undefined) {
-									activeBg = `\x1b[48;5;${sub[2]}m`;
-								} else if (lead === 48 && sub[1] === 2) {
-									const baseIdx = sub.length >= 6 ? 3 : 2;
-									if (
-										sub[baseIdx] !== undefined &&
-										sub[baseIdx + 1] !== undefined &&
-										sub[baseIdx + 2] !== undefined
-									) {
-										activeBg = `\x1b[48;2;${sub[baseIdx]};${sub[baseIdx + 1]};${sub[baseIdx + 2]}m`;
-									}
-								}
-								k += 1;
-								continue;
-							}
-							const c = tok === "" ? 0 : Number(tok);
-							if (c === 0 || c === 49) {
-								activeBg = "";
-								k += 1;
-							} else if ((c >= 40 && c <= 47) || (c >= 100 && c <= 107)) {
-								activeBg = `\x1b[${c}m`;
-								k += 1;
-							} else if (c === 38 || c === 48 || c === 58) {
-								const mode = tokens[k + 1] !== undefined ? Number(tokens[k + 1]) : -1;
-								if (mode === 5 && tokens[k + 2] !== undefined) {
-									if (c === 48) {
-										activeBg = `\x1b[48;5;${Number(tokens[k + 2])}m`;
-									}
-									k += 3;
-								} else if (
-									mode === 2 &&
-									tokens[k + 2] !== undefined &&
-									tokens[k + 3] !== undefined &&
-									tokens[k + 4] !== undefined
-								) {
-									if (c === 48) {
-										activeBg = `\x1b[48;2;${Number(tokens[k + 2])};${Number(tokens[k + 3])};${Number(tokens[k + 4])}m`;
-									}
-									k += 5;
-								} else {
-									k += 1;
-								}
-							} else {
-								k += 1;
-							}
-						}
-					}
-					i += csi[0].length;
-					continue;
-				}
-			} else if (next === "]") {
-				const osc = /^\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/.exec(line.slice(i));
-				if (osc) {
-					i += osc[0].length;
-					continue;
-				}
-			} else if (next === "_") {
-				const apc = /^\x1b_[^\x1b]*\x1b\\/.exec(line.slice(i));
-				if (apc) {
-					i += apc[0].length;
-					continue;
-				}
-			}
-			i += Math.min(2, line.length - i);
-			continue;
+function healLegacyTranscriptPatches(scroll: ScrollView): void {
+	const legacyGutter: unknown = Reflect.get(scroll, LEGACY_OUTLINE_GUTTER);
+	if (isObjectRecord(legacyGutter)) {
+		if (typeof legacyGutter.getContentWidth === "function") {
+			Reflect.set(scroll, "getContentWidth", legacyGutter.getContentWidth);
 		}
-
-		if (col >= targetCol) break;
-
-		const nextEsc = line.indexOf("\x1b", i);
-		const plainSlice = nextEsc === -1 ? line.slice(i) : line.slice(i, nextEsc);
-		for (const seg of GRAPH_SEG.segment(plainSlice)) {
-			if (col >= targetCol) {
-				i += seg.index;
-				return activeBg;
-			}
-			col += visibleWidth(seg.segment);
-		}
-		i = nextEsc === -1 ? line.length : nextEsc;
+		Reflect.deleteProperty(scroll, LEGACY_OUTLINE_GUTTER);
 	}
-
-	return activeBg;
-}
-
-export function stripInlineImageSequences(line: string): string {
-	return line.replace(KITTY_IMAGE_SEQ_RE, "").replace(ITERM2_IMAGE_SEQ_RE, "");
-}
-
-export function cropKittyLineBelowSticky(
-	line: string,
-	coveredRows: number,
-	maxVisibleRows: number,
-): string | undefined {
-	if (coveredRows <= 0 || maxVisibleRows <= 0 || !line.includes("\x1b_G")) {
-		return undefined;
+	if (scroll.scrollbar === "hidden") {
+		scroll.setScrollbar("auto");
 	}
-	const match = /\x1b_G([^;]*);/.exec(line);
-	if (!match) return undefined;
-
-	const controlsRaw = match[1] ?? "";
-	const rowsMatch = /(?:^|,)r=(\d+)(?:,|$)/.exec(controlsRaw);
-	const currentRows = rowsMatch ? Number.parseInt(rowsMatch[1]!, 10) : 0;
-	if (currentRows <= coveredRows) {
-		return undefined;
-	}
-
-	const uncoveredRows = Math.min(maxVisibleRows, currentRows - coveredRows);
-	if (uncoveredRows <= 0) {
-		return undefined;
-	}
-
-	const yMatch = /(?:^|,)y=(\d+)(?:,|$)/.exec(controlsRaw);
-	const hMatch = /(?:^|,)h=(\d+)(?:,|$)/.exec(controlsRaw);
-	let curY = yMatch ? Number.parseInt(yMatch[1]!, 10) : 0;
-	let curH = hMatch ? Number.parseInt(hMatch[1]!, 10) : undefined;
-
-	if (curH === undefined) {
-		const payloadStart = match.index + match[0].length;
-		const payloadEnd = line.indexOf("\x1b\\", payloadStart);
-		if (payloadEnd > payloadStart) {
-			const headerSlice = line.slice(payloadStart, Math.min(payloadEnd, payloadStart + 64));
-			const dims = getPngDimensions(headerSlice);
-			if (dims && dims.heightPx > 0) {
-				curY = 0;
-				curH = dims.heightPx;
-			}
-		}
-	}
-
-	const controls = controlsRaw.split(",").filter((c) => c.length > 0 && !/^[yhr]=/.test(c));
-	if (curH !== undefined && curH > 0) {
-		const nextY = curY + Math.floor((curH * coveredRows) / currentRows);
-		const nextEnd = curY + Math.ceil((curH * (coveredRows + uncoveredRows)) / currentRows);
-		const nextH = Math.max(1, Math.min(curY + curH, nextEnd) - nextY);
-		controls.push(`y=${nextY}`, `h=${nextH}`);
-	}
-	controls.push(`r=${uncoveredRows}`);
-
-	return `${line.slice(0, match.index)}\x1b_G${controls.join(",")};${line.slice(match.index + match[0].length)}`;
-}
-
-function stripItermUpwardBleed(line: string, rowOffsetFromStickyBottom: number): string {
-	const itermIdx = line.indexOf("\x1b]1337;File=");
-	if (itermIdx === -1) return line;
-	const moveUpMatch = /\x1b\[(\d+)A$/.exec(line.slice(0, itermIdx));
-	const moveUpRows = moveUpMatch ? Number.parseInt(moveUpMatch[1]!, 10) : 0;
-	return moveUpRows > rowOffsetFromStickyBottom ? stripInlineImageSequences(line) : line;
-}
-
-function decodeButtonName(button: number): "left" | "middle" | "right" | "none" {
-	switch (button & 3) {
-		case 0:
-			return "left";
-		case 1:
-			return "middle";
-		case 2:
-			return "right";
-		default:
-			return "none";
-	}
-}
-
-function createChromeMouseEvent(
-	type: TuiMouseEvent["type"],
-	button: TuiMouseEvent["button"],
-	x: number,
-	y: number,
-	screenX: number,
-	screenY: number,
-	width: number,
-	height: number,
-	rawButton: number,
-): TuiMouseEvent {
-	return {
-		type,
-		button,
-		x,
-		y,
-		screenX,
-		screenY,
-		width,
-		height,
-		shift: (rawButton & 4) !== 0,
-		alt: (rawButton & 8) !== 0,
-		ctrl: (rawButton & 16) !== 0,
-		...(type === "click" ? { clickCount: 1 } : {}),
-	};
-}
-
-function isCoveredByScrollToEndIndicator(self: any, screenX: number, screenY: number): boolean {
-	const rect = self?.scrollToEndIndicatorRect;
-	if (!rect) return false;
-	return (
-		screenY === rect.row &&
-		screenX >= rect.column &&
-		screenX < rect.column + rect.width
-	);
 }
 
 /**
- * Накладывает Sticky Prompt, Outline Rail (`width - 2 .. width - 1`) и центрированные индикаторы прокрутки
- * поверх полноширинного ScrollView со скрытым нативным скроллбаром и фиксированным Header (ADR 0002).
+ * Captures the currently anchored reading line of the fullscreen `ScrollView` before a transcript
+ * relayout (such as `Silent Mode`, `Tool Density` folding, or expand/thinking shortcuts) so the next
+ * rendered frame restores scroll position without a visual jump.
  */
-export class ViewportChromeCompositor {
-	private readonly origGetContentWidth: (width: number) => number;
+export function preserveViewportAnchor<T = void>(
+	mutate?: () => T,
+	options?: { readonly tui?: TUI },
+): T | undefined {
+	installFullscreenViewportHooks();
+	captureViewportAnchor(options?.tui);
+	return mutate ? mutate() : undefined;
+}
+
+/**
+ * Composites Sticky Prompt, Outline Rail (`width - 2 .. width - 1`), and centered scroll indicators
+ * over the full-width ScrollView with hidden native scrollbar and pinned Header (ADR-0002).
+ */
+class ViewportChromeCompositor implements CompositorHookTarget {
 	private readonly detachPinnedHeader: (() => void) | undefined;
-	private lastGeometry: CompositedFrameGeometry | undefined;
+	private lastGeometry: ActiveViewportGeometry | undefined;
 	private activePress: { zone: "rail" | "sticky" | "bottomArrow"; x: number; y: number } | undefined;
 	private bottomArrowHovered = false;
 	private scrollbarHiddenByCompositor = false;
 	private disposed = false;
-	applyingSelection = false;
+	private applyingSelection = false;
 
 	get scrollRef(): ScrollView {
 		return this.scroll;
@@ -393,7 +205,6 @@ export class ViewportChromeCompositor {
 		layoutRoot?: unknown,
 		private readonly getTheme?: () => Theme,
 	) {
-		this.origGetContentWidth = scroll.getContentWidth.bind(scroll);
 		this.detachPinnedHeader = this.mountPinnedHeaderIntoLayout(layoutRoot);
 		if (this.scroll.scrollbar !== "hidden") {
 			this.scroll.setScrollbar("hidden");
@@ -430,7 +241,7 @@ export class ViewportChromeCompositor {
 			});
 		}
 
-		/* Подавляем дублирующий headerContainer внутри ScrollView.documentContainer, пока активен pinnedHeader */
+		/* Suppress the duplicate headerContainer inside ScrollView.documentContainer while pinnedHeader is active */
 		const docContainer = this.scroll.children?.[0] as { children?: Component[] } | undefined;
 		const headerContainer = docContainer?.children?.[0] as
 			| (Component & { render: (width: number) => string[] })
@@ -464,6 +275,120 @@ export class ViewportChromeCompositor {
 		};
 	}
 
+	private compositeStickyOverlay(
+		screen: string[],
+		boxRect: LayoutRect,
+		stickyWidth: number,
+		totalWidth: number,
+	): {
+		result?: string[];
+		stickyRect?: CompositedFrameGeometry["stickyRect"];
+		sticky?: ActiveStickyGeometry;
+	} {
+		const topSlot = this.slots.topSlot;
+		if (!topSlot) return {};
+
+		const stickyRender: StickyOverlayRender = topSlot.renderStickyOverlay
+			? topSlot.renderStickyOverlay(stickyWidth, boxRect.width)
+			: (() => {
+					const raw = topSlot.render(stickyWidth);
+					return { lines: raw, visibleLines: raw, fullHeight: raw.length, pushOffset: 0 };
+				})();
+
+		const visibleCount = Math.min(stickyRender.visibleLines.length, boxRect.height);
+		if (visibleCount <= 0) return {};
+
+		const rect: LayoutRect = {
+			x: boxRect.x,
+			y: boxRect.y,
+			width: stickyWidth,
+			height: visibleCount,
+		};
+		return {
+			result: compositeStickyLines({
+				screen,
+				visibleLines: stickyRender.visibleLines,
+				boxRect,
+				stickyWidth,
+				totalWidth,
+			}),
+			stickyRect: {
+				...rect,
+				pushOffset: stickyRender.pushOffset,
+				fullHeight: stickyRender.fullHeight,
+			},
+			sticky: {
+				rect,
+				visibleHeight: visibleCount,
+				fullHeight: stickyRender.fullHeight,
+				pushOffset: stickyRender.pushOffset,
+				mode: stickyRender.mode,
+				activeTurn: stickyRender.activeTurn,
+			},
+		};
+	}
+
+	private compositeRailOverlay(
+		baseScreen: string[],
+		existingResult: string[] | undefined,
+		boxRect: LayoutRect,
+		stickyCoveredRows: number,
+		totalWidth: number,
+	): {
+		result: string[] | undefined;
+		railRect?: CompositedFrameGeometry["railRect"];
+		railBounds?: OutlineRailBounds;
+	} {
+		const rightRail = this.slots.rightRail;
+		const railVisible = Boolean(
+			rightRail?.isVisible({ width: boxRect.width, height: boxRect.height }) &&
+				boxRect.width >= RAIL_COLUMNS + 1,
+		);
+		if (!railVisible || !rightRail) {
+			rightRail?.clearHover?.();
+			return { result: existingResult };
+		}
+
+		const railStartCol = boxRect.x + boxRect.width - RAIL_COLUMNS;
+		const { lines: railLines, bounds: railBounds } = rightRail.renderRailFrame(
+			RAIL_COLUMNS,
+			boxRect.height,
+			stickyCoveredRows,
+		);
+		if (railLines.length === 0 || !railBounds) {
+			return { result: existingResult };
+		}
+
+		const maxRowIdx = Math.min(railLines.length, boxRect.height) - 1;
+		const startIdx = Math.max(0, railBounds.upY);
+		const endIdx = Math.min(maxRowIdx, railBounds.downY);
+		if (endIdx < startIdx) return { result: existingResult };
+
+		const result = existingResult ?? [...baseScreen];
+		for (let i = startIdx; i <= endIdx; i++) {
+			const row = boxRect.y + i;
+			if (row < 0 || row >= result.length) continue;
+			result[row] = compositeRailLineOverBase(
+				result[row] ?? "",
+				railLines[i]!,
+				railStartCol,
+				RAIL_COLUMNS,
+				totalWidth,
+			);
+		}
+		return {
+			result,
+			railRect: {
+				x: railStartCol,
+				y: boxRect.y + startIdx,
+				width: RAIL_COLUMNS,
+				height: endIdx - startIdx + 1,
+				originY: boxRect.y,
+			},
+			railBounds,
+		};
+	}
+
 	compositeFrame(screen: string[], layout: { root?: LayoutBoxNode } | undefined, totalWidth: number): string[] {
 		if (this.disposed) {
 			this.lastGeometry = undefined;
@@ -482,230 +407,53 @@ export class ViewportChromeCompositor {
 		}
 
 		const boxRect = box.rect;
-		const railVisible = Boolean(
-			this.slots.rightRail?.isVisible({ width: boxRect.width, height: boxRect.height }) &&
-				boxRect.width >= RAIL_COLUMNS + 1,
+		const stickyWidth = Math.max(1, this.scroll.getContentWidth(Math.max(1, Math.floor(boxRect.width))));
+		const stickyPass = this.compositeStickyOverlay(screen, boxRect, stickyWidth, totalWidth);
+		const railPass = this.compositeRailOverlay(
+			screen,
+			stickyPass.result,
+			boxRect,
+			stickyPass.stickyRect?.height ?? 0,
+			totalWidth,
 		);
-
-		const stickyLayoutWidth = computeTranscriptContentWidth(
-			boxRect.width,
-			railVisible,
-			this.origGetContentWidth,
-		);
-		const stickyWidth = stickyLayoutWidth;
-
-		let result: string[] | undefined;
-		let stickyRect: CompositedFrameGeometry["stickyRect"];
-
-		if (this.slots.topSlot) {
-			const stickyRender: StickyOverlayRender = this.slots.topSlot.renderStickyOverlay
-				? this.slots.topSlot.renderStickyOverlay(stickyLayoutWidth, boxRect.width)
-				: (() => {
-						const raw = this.slots.topSlot!.render(stickyLayoutWidth);
-						return { lines: raw, visibleLines: raw, fullHeight: raw.length, pushOffset: 0 };
-					})();
-
-			const visibleCount = Math.min(stickyRender.visibleLines.length, boxRect.height);
-			if (visibleCount > 0) {
-				result = [...screen];
-				const boxBottom = Math.min(result.length, boxRect.y + boxRect.height);
-				const stickyBottom = boxRect.y + visibleCount;
-				let relocatedKittyLine: string | undefined;
-
-				for (let i = 0; i < visibleCount; i++) {
-					const row = boxRect.y + i;
-					if (row < 0 || row >= result.length) continue;
-					const origRow = result[row] ?? "";
-					if (stickyBottom < boxBottom && origRow.includes("\x1b_G")) {
-						const cropped = cropKittyLineBelowSticky(
-							origRow,
-							stickyBottom - row,
-							boxBottom - stickyBottom,
-						);
-						if (cropped) relocatedKittyLine = cropped;
-					}
-					const sanitized = stripInlineImageSequences(origRow);
-					result[row] = compositeTuiLine(
-						sanitized,
-						stickyRender.visibleLines[i]!,
-						boxRect.x,
-						stickyWidth,
-						totalWidth,
-					);
-				}
-
-				if (relocatedKittyLine && stickyBottom >= 0 && stickyBottom < boxBottom) {
-					const targetLine = result[stickyBottom] ?? "";
-					if (
-						!targetLine.includes("\x1b_G") &&
-						!targetLine.includes("\x1b]1337;File=") &&
-						stripTerminalSequences(sliceByColumn(targetLine, boxRect.x, stickyWidth, true)).trim() === ""
-					) {
-						result[stickyBottom] = relocatedKittyLine;
-					}
-				}
-
-				for (let row = stickyBottom; row < boxBottom; row++) {
-					const line = result[row];
-					if (line && line.includes("\x1b]1337;File=")) {
-						result[row] = stripItermUpwardBleed(line, row - stickyBottom);
-					}
-				}
-				stickyRect = {
-					x: boxRect.x,
-					y: boxRect.y,
-					width: stickyWidth,
-					height: visibleCount,
-					pushOffset: stickyRender.pushOffset,
-					fullHeight: stickyRender.fullHeight,
-				};
-			}
-		}
-
-		let railRect: CompositedFrameGeometry["railRect"];
-		if (railVisible && this.slots.rightRail) {
-			const railStartCol = boxRect.x + boxRect.width - RAIL_COLUMNS;
-			const stickyCoveredRows = stickyRect?.height ?? 0;
-			const railLines = this.slots.rightRail.render(
-				RAIL_COLUMNS,
-				boxRect.height,
-				stickyCoveredRows,
-			);
-			const railGeo = this.slots.rightRail.geometry;
-			if (railLines.length > 0 && (!this.slots.rightRail.geometry || railGeo)) {
-				const maxRowIdx = Math.min(railLines.length, boxRect.height) - 1;
-				const startIdx = railGeo ? Math.max(0, railGeo.upY) : 0;
-				const endIdx = railGeo ? Math.min(maxRowIdx, railGeo.downY) : maxRowIdx;
-				if (endIdx >= startIdx) {
-					if (!result) result = [...screen];
-					for (let i = startIdx; i <= endIdx; i++) {
-						const row = boxRect.y + i;
-						if (row < 0 || row >= result.length) continue;
-						const baseRow = result[row] ?? "";
-						const isImgRow = baseRow.includes("\x1b_G") || baseRow.includes("\x1b]1337;File=");
-						const rawRailLine = railLines[i]!;
-						const plainRail = stripTerminalSequences(rawRailLine);
-						const leadingBlank = plainRail.startsWith(" ") && plainRail.length >= 2;
-						const targetCol = leadingBlank ? railStartCol + 1 : railStartCol;
-						const targetWidth = leadingBlank ? RAIL_COLUMNS - 1 : RAIL_COLUMNS;
-						const trimmedRail = leadingBlank
-							? sliceByColumn(rawRailLine, 1, targetWidth, true)
-							: rawRailLine;
-						const applyRailBg = (seg: string, bg: string): string =>
-							bg
-								? `${bg}${seg.replace(/\x1b\[(?:0|49)m/g, (m) => `${m}${bg}`)}`
-								: `\x1b[49m${seg}`;
-						const bgStart = !isImgRow ? extractActiveBgSgrAtColumn(baseRow, targetCol) : "";
-						const bgSecond =
-							!isImgRow && !leadingBlank
-								? extractActiveBgSgrAtColumn(baseRow, targetCol + 1)
-								: bgStart;
-						/* pi-tui extractSegments не сбрасывает хвостовой SGR без символа после него перед beforePad */
-						const safeBaseRow =
-							!isImgRow && baseRow.includes("\x1b[") && visibleWidth(baseRow) < targetCol
-								? `${baseRow}${bgStart ? `\x1b[0m${bgStart}` : "\x1b[0m"} `
-								: baseRow;
-						const railOverlay =
-							bgStart === bgSecond
-								? bgStart
-									? applyRailBg(trimmedRail, bgStart)
-									: trimmedRail
-								: `${applyRailBg(sliceByColumn(rawRailLine, 0, 1, true), bgStart)}${applyRailBg(sliceByColumn(rawRailLine, 1, 1, true), bgSecond)}`;
-						result[row] = compositeTuiLine(
-							safeBaseRow,
-							railOverlay,
-							targetCol,
-							targetWidth,
-							totalWidth,
-						);
-					}
-					railRect = {
-						x: railStartCol,
-						y: boxRect.y + startIdx,
-						width: RAIL_COLUMNS,
-						height: endIdx - startIdx + 1,
-						originY: boxRect.y,
-					};
-				}
-			}
-		} else {
-			this.slots.rightRail?.clearHover?.();
-		}
-
-		/* Центрированные индикаторы прокрутки ▲ (сверху) и кликабельный ▼ (снизу) поверх кадра */
-		const contentHeight = Number(
-			(this.scroll as unknown as { contentHeight?: number }).contentHeight ?? 0,
-		);
-		const scrollTop = this.scroll.scrollTop ?? 0;
-		const arrowCol = boxRect.x + Math.floor((boxRect.width - 1) / 2);
-		const bottomRow = boxRect.y + boxRect.height - 1;
-		const theme = this.getTheme?.();
-		const palette = theme ? getThemeSurfacePalette(theme) : undefined;
-
-		if (boxRect.width >= 16 && boxRect.height >= 4 && scrollTop > 0) {
-			const topArrowRow = stickyRect
-				? stickyRect.pushOffset === 0
-					? stickyRect.y + stickyRect.height
-					: -1
-				: boxRect.y;
-			if (
-				topArrowRow >= boxRect.y &&
-				topArrowRow < bottomRow &&
-				topArrowRow < (result ?? screen).length
-			) {
-				const baseRow = (result ?? screen)[topArrowRow] ?? "";
-				const isImgRow = baseRow.includes("\x1b_G") || baseRow.includes("\x1b]1337;File=");
-				if (!isImgRow) {
-					if (!result) result = [...screen];
-					const bgAtArrow = extractActiveBgSgrAtColumn(baseRow, arrowCol);
-					const upGlyph = theme
-						? `${bgAtArrow || "\x1b[49m"}${theme.fg("dim", "▲")}`
-						: `${bgAtArrow || "\x1b[49m"}\x1b[38;2;104;118;142m▲\x1b[39m`;
-					result[topArrowRow] = compositeTuiLine(baseRow, upGlyph, arrowCol, 1, totalWidth);
-				}
-			}
-		}
-
-		let bottomArrowHit: CompositedFrameGeometry["bottomArrowHit"];
-		const notAtBottom =
-			contentHeight > boxRect.height && scrollTop < contentHeight - boxRect.height;
-		if (boxRect.width >= 16 && boxRect.height >= 4 && notAtBottom) {
-			if (bottomRow >= 0 && bottomRow < (result ?? screen).length) {
-				const baseRow = (result ?? screen)[bottomRow] ?? "";
-				const isImgRow = baseRow.includes("\x1b_G") || baseRow.includes("\x1b]1337;File=");
-				if (!isImgRow) {
-					if (!result) result = [...screen];
-					const bgAtArrow = extractActiveBgSgrAtColumn(baseRow, arrowCol);
-					const downGlyph =
-						this.bottomArrowHovered && theme && palette
-							? `${bgAtArrow || "\x1b[49m"}${themeFgRgb(theme, palette.accentBright, "▼")}`
-							: theme
-								? `${bgAtArrow || "\x1b[49m"}${theme.fg("muted", "▼")}`
-								: `${bgAtArrow || "\x1b[49m"}\x1b[38;2;104;118;142m▼\x1b[39m`;
-					result[bottomRow] = compositeTuiLine(baseRow, downGlyph, arrowCol, 1, totalWidth);
-					bottomArrowHit = {
-						x: arrowCol,
-						y: bottomRow,
-						xStart: Math.max(boxRect.x, arrowCol - 1),
-						xEnd: Math.min(boxRect.x + boxRect.width - 1, arrowCol + 1),
-					};
-				}
-			}
-		} else {
+		const rawContentHeight: unknown = Reflect.get(this.scroll, "contentHeight");
+		const arrowPass = compositeScrollArrowLines({
+			baseScreen: screen,
+			existingResult: railPass.result,
+			boxRect,
+			stickyRect: stickyPass.stickyRect,
+			scrollTop: this.scroll.scrollTop ?? 0,
+			contentHeight: typeof rawContentHeight === "number" ? rawContentHeight : 0,
+			bottomArrowHovered: this.bottomArrowHovered,
+			theme: this.getTheme?.(),
+			totalWidth,
+		});
+		if (!arrowPass.notAtBottom) {
 			this.bottomArrowHovered = false;
 		}
 
+		const { stickyRect, sticky } = stickyPass;
+		const { railRect, railBounds } = railPass;
 		this.lastGeometry = {
 			boxRect,
 			stickyRect,
 			railRect,
-			bottomArrowHit,
+			bottomArrowHit: arrowPass.bottomArrowHit,
+			sticky,
+			rail:
+				railRect && railBounds
+					? {
+							rect: { x: railRect.x, y: railRect.y, width: railRect.width, height: railRect.height },
+							originY: railRect.originY,
+							...railBounds,
+						}
+					: undefined,
 		};
 
-		return result ?? screen;
+		return arrowPass.result ?? screen;
 	}
 
-	getLastGeometry(): CompositedFrameGeometry | undefined {
+	getLastGeometry(): ActiveViewportGeometry | undefined {
 		return this.disposed ? undefined : this.lastGeometry;
 	}
 
@@ -731,7 +479,38 @@ export class ViewportChromeCompositor {
 		return columns;
 	}
 
-	isChromeHit(self: any, screenX: number, screenY: number): boolean {
+	applySelectionWithMask(
+		self: AltScreenHookTarget,
+		preSelection: string[],
+		runOriginal: () => string[],
+	): string[] {
+		const selectionBounds = self.getSelectionBounds?.();
+		const isPrimaryScrollSelection = selectionBounds?.start?.scrollView === this.scroll;
+		this.applyingSelection = isPrimaryScrollSelection;
+		try {
+			const postSelection = runOriginal();
+			if (this.disposed || postSelection === preSelection || !this.lastGeometry) {
+				return postSelection;
+			}
+			const width = Math.max(1, Number(self.terminal?.columns ?? 80));
+			if (isPrimaryScrollSelection) {
+				return maskOverlaySelectionLines(preSelection, postSelection, getRenderedOverlayLayouts(self), width);
+			}
+			return maskChromeSelectionLines({
+				preSelection,
+				postSelection,
+				boxRect: this.lastGeometry.boxRect,
+				stickyRect: this.lastGeometry.stickyRect,
+				railRect: this.lastGeometry.railRect,
+				railColumns: RAIL_COLUMNS,
+				totalWidth: width,
+			});
+		} finally {
+			this.applyingSelection = false;
+		}
+	}
+
+	isChromeHit(self: AltScreenHookTarget, screenX: number, screenY: number): boolean {
 		if (this.disposed || !this.lastGeometry) return false;
 		if (hasBlockingModalOverlay(self) || isCoveredByRenderedOverlay(self, screenX, screenY)) {
 			return false;
@@ -745,129 +524,121 @@ export class ViewportChromeCompositor {
 		) {
 			return true;
 		}
-		if (
-			railRect &&
-			screenX >= railRect.x &&
-			screenX < railRect.x + railRect.width &&
-			screenY >= railRect.y &&
-			screenY < railRect.y + railRect.height
-		) {
+		return isPointInRect(railRect, screenX, screenY) || isPointInRect(stickyRect, screenX, screenY);
+	}
+
+	private dispatchSlotMoveOrPress(options: {
+		readonly self: AltScreenHookTarget;
+		readonly zone: "rail" | "sticky";
+		readonly slot: { handleMouse?(event: TuiMouseEvent): TuiMouseEventResult | undefined } | undefined;
+		readonly type: TuiMouseEvent["type"];
+		readonly buttonName: TuiMouseEvent["button"];
+		readonly localX: number;
+		readonly localY: number;
+		readonly raw: RawSgrMouse;
+		readonly width: number;
+		readonly height: number;
+	}): boolean {
+		const { self, zone, slot, type, buttonName, localX, localY, raw, width, height } = options;
+		if (type === "move") {
+			const res = slot?.handleMouse?.(
+				createChromeMouseEvent({ type: "move", button: "none", localX, localY, raw, width, height }),
+			);
+			if (res?.render) self.requestRender?.();
 			return true;
 		}
-		if (
-			stickyRect &&
-			screenX >= stickyRect.x &&
-			screenX < stickyRect.x + stickyRect.width &&
-			screenY >= stickyRect.y &&
-			screenY < stickyRect.y + stickyRect.height
-		) {
+		if (type === "press" && buttonName === "left") {
+			self.clearTextSelection?.();
+			this.activePress = { zone, x: raw.x, y: raw.y };
+			slot?.handleMouse?.(
+				createChromeMouseEvent({ type: "press", button: "left", localX, localY, raw, width, height }),
+			);
 			return true;
 		}
 		return false;
 	}
 
-	maskSelection(
-		self: any,
-		preSelection: string[],
-		postSelection: string[],
-		totalWidth: number,
-		isPrimaryScrollSelection = false,
-	): string[] {
-		if (
-			this.disposed ||
-			postSelection === preSelection ||
-			!this.lastGeometry
-		) {
-			return postSelection;
-		}
-
-		const overlayLayouts = getRenderedOverlayLayouts(self);
-
-		if (isPrimaryScrollSelection) {
-			if (overlayLayouts.length === 0) return postSelection;
-			let out: string[] | undefined;
-			for (let row = 0; row < postSelection.length; row++) {
-				const preLine = preSelection[row];
-				const postLine = postSelection[row];
-				if (preLine === undefined || postLine === undefined || preLine === postLine) continue;
-				let line = postLine;
-				let patched = false;
-				for (const ov of overlayLayouts) {
-					if (!ov || ov.width <= 0 || row < ov.row || row >= ov.row + ov.height) continue;
-					const col = Math.max(0, ov.col);
-					const span = Math.min(ov.width, totalWidth - col);
-					if (span <= 0) continue;
-					line = compositeTuiLine(
-						line,
-						sliceByColumn(preLine, col, span, true),
-						col,
-						span,
-						totalWidth,
-					);
-					patched = true;
-				}
-				if (patched) {
-					if (!out) out = [...postSelection];
-					out[row] = line;
-				}
+	private handleActivePressRelease(
+		self: AltScreenHookTarget,
+		press: { zone: "rail" | "sticky" | "bottomArrow"; x: number; y: number },
+		raw: RawSgrMouse,
+	): void {
+		const geo = this.lastGeometry;
+		if (!geo) return;
+		const { railRect, stickyRect, bottomArrowHit } = geo;
+		if (press.zone === "bottomArrow" && bottomArrowHit) {
+			if (raw.y === bottomArrowHit.y && raw.x >= bottomArrowHit.xStart && raw.x <= bottomArrowHit.xEnd) {
+				this.bottomArrowHovered = false;
+				this.scroll.scrollToEnd();
+				self.requestRender?.();
 			}
-			return out ?? postSelection;
+			return;
 		}
-
-		const { boxRect, stickyRect, railRect } = this.lastGeometry;
-		if (!stickyRect && !railRect) return postSelection;
-
-		let out: string[] | undefined;
-		const startRow = Math.max(0, boxRect.y);
-		const endRow = Math.min(postSelection.length, boxRect.y + boxRect.height);
-
-		for (let row = startRow; row < endRow; row++) {
-			const preLine = preSelection[row];
-			const postLine = postSelection[row];
-			if (preLine === undefined || postLine === undefined || preLine === postLine) continue;
-
-			const inSticky =
-				stickyRect !== undefined &&
-				row >= stickyRect.y &&
-				row < stickyRect.y + stickyRect.height;
-
-			if (inSticky && stickyRect) {
-				if (!out) out = [...postSelection];
-				if (stickyRect.width >= boxRect.width) {
-					out[row] = preLine;
-				} else {
-					out[row] = compositeTuiLine(
-						postLine,
-						sliceByColumn(preLine, stickyRect.x, stickyRect.width, true),
-						stickyRect.x,
-						stickyRect.width,
-						totalWidth,
-					);
-				}
-				continue;
+		if (press.zone === "rail" && railRect && this.slots.rightRail?.handleMouse) {
+			if (raw.x >= railRect.x && raw.x < railRect.x + railRect.width && raw.y === press.y) {
+				const res = this.slots.rightRail.handleMouse(
+					createChromeMouseEvent({
+						type: "click",
+						button: "left",
+						localX: raw.x - railRect.x,
+						localY: raw.y - railRect.originY,
+						raw,
+						width: railRect.width,
+						height: geo.boxRect.height,
+					}),
+				);
+				if (res?.render !== false) self.requestRender?.();
 			}
-
-			if (railRect && row >= railRect.y && row < railRect.y + railRect.height) {
-				if (!out) out = [...postSelection];
-				const span = Math.min(RAIL_COLUMNS, totalWidth - railRect.x);
-				if (span > 0) {
-					out[row] = compositeTuiLine(
-						postLine,
-						sliceByColumn(preLine, railRect.x, span, true),
-						railRect.x,
-						span,
-						totalWidth,
-					);
-				}
-			}
+			return;
 		}
-
-		return out ?? postSelection;
+		if (press.zone === "sticky" && stickyRect && this.slots.topSlot?.handleMouse && isPointInRect(stickyRect, raw.x, raw.y)) {
+			const res = this.slots.topSlot.handleMouse(
+				createChromeMouseEvent({
+					type: "click",
+					button: "left",
+					localX: raw.x - stickyRect.x,
+					localY: raw.y - stickyRect.y,
+					raw,
+					width: stickyRect.width,
+					height: stickyRect.height,
+				}),
+			);
+			if (res?.render !== false) self.requestRender?.();
+		}
 	}
 
-	handleMouseEvent(self: any, raw: RawSgrMouse): boolean {
-		if (this.disposed || !this.lastGeometry) return false;
+	private handleBottomArrowMouse(
+		self: AltScreenHookTarget,
+		type: TuiMouseEvent["type"],
+		buttonName: TuiMouseEvent["button"],
+		raw: RawSgrMouse,
+	): boolean | undefined {
+		const hit = this.lastGeometry?.bottomArrowHit;
+		const onArrow = Boolean(hit && raw.y === hit.y && raw.x >= hit.xStart && raw.x <= hit.xEnd);
+		if (onArrow) {
+			if (type === "move") {
+				if (!this.bottomArrowHovered) {
+					this.bottomArrowHovered = true;
+					self.requestRender?.();
+				}
+				return true;
+			}
+			if (type === "press" && buttonName === "left") {
+				self.clearTextSelection?.();
+				this.activePress = { zone: "bottomArrow", x: raw.x, y: raw.y };
+				return true;
+			}
+			return false;
+		}
+		if (this.bottomArrowHovered && type === "move") {
+			this.bottomArrowHovered = false;
+			self.requestRender?.();
+		}
+		return undefined;
+	}
 
+	handleMouseEvent(self: AltScreenHookTarget, raw: RawSgrMouse): boolean {
+		if (this.disposed || !this.lastGeometry) return false;
 		if (hasBlockingModalOverlay(self)) {
 			this.activePress = undefined;
 			return false;
@@ -894,62 +665,7 @@ export class ViewportChromeCompositor {
 			} else if (type === "release") {
 				const press = this.activePress;
 				this.activePress = undefined;
-				const { railRect, stickyRect, bottomArrowHit } = this.lastGeometry;
-				if (press.zone === "bottomArrow" && bottomArrowHit) {
-					if (
-						raw.y === bottomArrowHit.y &&
-						raw.x >= bottomArrowHit.xStart &&
-						raw.x <= bottomArrowHit.xEnd
-					) {
-						this.bottomArrowHovered = false;
-						this.scroll.scrollToEnd();
-						self.requestRender?.();
-					}
-				} else if (press.zone === "rail" && railRect && this.slots.rightRail?.handleMouse) {
-					if (
-						raw.x >= railRect.x &&
-						raw.x < railRect.x + railRect.width &&
-						raw.y === press.y
-					) {
-						const res = this.slots.rightRail.handleMouse(
-							createChromeMouseEvent(
-								"click",
-								"left",
-								raw.x - railRect.x,
-								raw.y - railRect.originY,
-								raw.x,
-								raw.y,
-								railRect.width,
-								this.lastGeometry.boxRect.height,
-								raw.button,
-							),
-						);
-						if (res?.render !== false) self.requestRender?.();
-					}
-				} else if (press.zone === "sticky" && stickyRect && this.slots.topSlot?.handleMouse) {
-					if (
-						raw.x >= stickyRect.x &&
-						raw.x < stickyRect.x + stickyRect.width &&
-						raw.y >= stickyRect.y &&
-						raw.y < stickyRect.y + stickyRect.height
-					) {
-						const localY = raw.y - stickyRect.y + stickyRect.pushOffset;
-						const res = this.slots.topSlot.handleMouse(
-							createChromeMouseEvent(
-								"click",
-								"left",
-								raw.x - stickyRect.x,
-								localY,
-								raw.x,
-								raw.y,
-								stickyRect.width,
-								stickyRect.fullHeight,
-								raw.button,
-							),
-						);
-						if (res?.render !== false) self.requestRender?.();
-					}
-				}
+				this.handleActivePressRelease(self, press, raw);
 				return true;
 			}
 		}
@@ -962,125 +678,42 @@ export class ViewportChromeCompositor {
 			return false;
 		}
 
-		const { railRect, stickyRect, bottomArrowHit } = this.lastGeometry;
-		const onBottomArrow = Boolean(
-			bottomArrowHit &&
-				raw.y === bottomArrowHit.y &&
-				raw.x >= bottomArrowHit.xStart &&
-				raw.x <= bottomArrowHit.xEnd,
-		);
-		if (onBottomArrow && bottomArrowHit) {
-			if (type === "move") {
-				if (!this.bottomArrowHovered) {
-					this.bottomArrowHovered = true;
-					self.requestRender?.();
-				}
-				return true;
-			}
-			if (type === "press" && buttonName === "left") {
-				self.clearTextSelection?.();
-				this.activePress = { zone: "bottomArrow", x: raw.x, y: raw.y };
-				return true;
-			}
-			return false;
-		} else if (this.bottomArrowHovered && type === "move") {
-			this.bottomArrowHovered = false;
-			self.requestRender?.();
-		}
+		const arrowResult = this.handleBottomArrowMouse(self, type, buttonName, raw);
+		if (arrowResult !== undefined) return arrowResult;
 
-		if (
-			railRect &&
-			raw.x >= railRect.x &&
-			raw.x < railRect.x + railRect.width &&
-			raw.y >= railRect.y &&
-			raw.y < railRect.y + railRect.height
-		) {
-			if (type === "move") {
-				const res = this.slots.rightRail?.handleMouse?.(
-					createChromeMouseEvent(
-						"move",
-						"none",
-						raw.x - railRect.x,
-						raw.y - railRect.originY,
-						raw.x,
-						raw.y,
-						railRect.width,
-						this.lastGeometry.boxRect.height,
-						raw.button,
-					),
-				);
-				if (res?.render) self.requestRender?.();
-				return true;
-			}
-			if (type === "press" && buttonName === "left") {
-				self.clearTextSelection?.();
-				this.activePress = { zone: "rail", x: raw.x, y: raw.y };
-				this.slots.rightRail?.handleMouse?.(
-					createChromeMouseEvent(
-						"press",
-						"left",
-						raw.x - railRect.x,
-						raw.y - railRect.originY,
-						raw.x,
-						raw.y,
-						railRect.width,
-						this.lastGeometry.boxRect.height,
-						raw.button,
-					),
-				);
-				return true;
-			}
-			return false;
+		const { railRect, stickyRect, boxRect } = this.lastGeometry;
+		if (isPointInRect(railRect, raw.x, raw.y) && railRect) {
+			return this.dispatchSlotMoveOrPress({
+				self,
+				zone: "rail",
+				slot: this.slots.rightRail,
+				type,
+				buttonName,
+				localX: raw.x - railRect.x,
+				localY: raw.y - railRect.originY,
+				raw,
+				width: railRect.width,
+				height: boxRect.height,
+			});
 		}
 
 		if (isCoveredByScrollToEndIndicator(self, raw.x, raw.y)) {
 			return false;
 		}
 
-		if (
-			stickyRect &&
-			raw.x >= stickyRect.x &&
-			raw.x < stickyRect.x + stickyRect.width &&
-			raw.y >= stickyRect.y &&
-			raw.y < stickyRect.y + stickyRect.height
-		) {
-			const localY = raw.y - stickyRect.y + stickyRect.pushOffset;
-			if (type === "move") {
-				const res = this.slots.topSlot?.handleMouse?.(
-					createChromeMouseEvent(
-						"move",
-						"none",
-						raw.x - stickyRect.x,
-						localY,
-						raw.x,
-						raw.y,
-						stickyRect.width,
-						stickyRect.fullHeight,
-						raw.button,
-					),
-				);
-				if (res?.render) self.requestRender?.();
-				return true;
-			}
-			if (type === "press" && buttonName === "left") {
-				self.clearTextSelection?.();
-				this.activePress = { zone: "sticky", x: raw.x, y: raw.y };
-				this.slots.topSlot?.handleMouse?.(
-					createChromeMouseEvent(
-						"press",
-						"left",
-						raw.x - stickyRect.x,
-						localY,
-						raw.x,
-						raw.y,
-						stickyRect.width,
-						stickyRect.fullHeight,
-						raw.button,
-					),
-				);
-				return true;
-			}
-			return false;
+		if (isPointInRect(stickyRect, raw.x, raw.y) && stickyRect) {
+			return this.dispatchSlotMoveOrPress({
+				self,
+				zone: "sticky",
+				slot: this.slots.topSlot,
+				type,
+				buttonName,
+				localX: raw.x - stickyRect.x,
+				localY: raw.y - stickyRect.y,
+				raw,
+				width: stickyRect.width,
+				height: stickyRect.height,
+			});
 		}
 
 		return false;
@@ -1099,9 +732,126 @@ export class ViewportChromeCompositor {
 				this.scroll.setScrollbar("auto");
 			}
 		}
-		(this.scroll as any).getContentWidth = this.origGetContentWidth;
 		this.scroll.invalidate();
 		this.slots.topSlot?.dispose?.();
 		this.slots.rightRail?.dispose?.();
 	}
+}
+
+function resolveCompositor(tui?: TUI): ViewportChromeCompositor | undefined {
+	const targetTui = tui ?? getActiveHostRuntime()?.tui;
+	if (!targetTui) return undefined;
+	const raw = unwrapHostTui(targetTui);
+	if (!isObjectRecord(raw)) return undefined;
+	return getViewportState().compositors.get(raw);
+}
+
+export function getActiveViewportGeometry(tui?: TUI): ActiveViewportGeometry | undefined {
+	return resolveCompositor(tui)?.getLastGeometry();
+}
+
+export function mountFullscreenViewport(
+	runtime: HostRuntimeHandle | undefined,
+	buildSlots: (viewport: FullscreenViewportContext) => MountedViewportSlots,
+	options: MountFullscreenViewportOptions,
+): (() => void) | undefined {
+	if (!runtime || !runtime.keybindings) return undefined;
+	const keybindings = runtime.keybindings;
+
+	installFullscreenViewportHooks();
+
+	let activeCompositor: ViewportChromeCompositor | undefined;
+	let activeTurnViewport: TurnViewport | undefined;
+	let mountedRenderer: object | undefined;
+	let disposed = false;
+
+	const unsubscribeRelayoutKeys =
+		runtime.ctx.mode === "tui" && runtime.ctx.hasUI
+			? runtime.ctx.ui.onTerminalInput((data) => {
+					if (isRelayoutKey(data)) {
+						captureViewportAnchor(runtime.tui);
+					}
+					return undefined;
+				})
+			: undefined;
+
+	const detachCompositor = () => {
+		const compositor = activeCompositor;
+		const turnViewport = activeTurnViewport;
+		const prevRenderer = mountedRenderer;
+		activeCompositor = undefined;
+		activeTurnViewport = undefined;
+		mountedRenderer = undefined;
+		const state = getViewportState();
+		state.pendingAnchor = undefined;
+		if (!compositor) {
+			turnViewport?.dispose();
+			return;
+		}
+		if (prevRenderer && state.compositors.get(prevRenderer) === compositor) {
+			state.compositors.delete(prevRenderer);
+		}
+		const liveRenderer = unwrapHostTui(runtime.tui);
+		if (state.compositors.get(liveRenderer) === compositor) {
+			state.compositors.delete(liveRenderer);
+		}
+		compositor.dispose();
+		turnViewport?.dispose();
+	};
+
+	const syncFromSnapshot = (snapshot: HostModeSnapshot) => {
+		if (disposed || snapshot.disposed || !snapshot.isFullscreen || !snapshot.scroll || !snapshot.layoutRoot) {
+			detachCompositor();
+			return;
+		}
+		if (
+			activeCompositor &&
+			mountedRenderer === snapshot.renderer &&
+			activeCompositor.scrollRef === snapshot.scroll
+		) {
+			return;
+		}
+
+		healLegacyTranscriptPatches(snapshot.scroll);
+		detachCompositor();
+
+		const turns = createTurnViewport({
+			session: options.turnSession,
+			scroll: snapshot.scroll,
+			getViewportWidth: () => runtime.tui.terminal?.columns ?? 80,
+			requestRender: () => runtime.requestRender(),
+		});
+		activeTurnViewport = turns;
+
+		const slots = buildSlots({
+			tui: runtime.tui,
+			theme: runtime.theme,
+			keybindings,
+			scroll: snapshot.scroll,
+			turns,
+			requestRender: () => runtime.requestRender(),
+		});
+		const compositor = new ViewportChromeCompositor(
+			runtime.tui,
+			snapshot.scroll,
+			slots,
+			snapshot.layoutRoot,
+			runtime.theme,
+		);
+		activeCompositor = compositor;
+		mountedRenderer = snapshot.renderer;
+		getViewportState().compositors.set(snapshot.renderer, compositor);
+		runtime.requestRender();
+	};
+
+	const unsubscribeMode = runtime.onModeChange(syncFromSnapshot);
+
+	return () => {
+		if (disposed) return;
+		disposed = true;
+		unsubscribeRelayoutKeys?.();
+		unsubscribeMode();
+		detachCompositor();
+		runtime.requestRender();
+	};
 }
