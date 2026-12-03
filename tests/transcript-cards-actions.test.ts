@@ -761,4 +761,114 @@ describe("Link [text](url) and file path:line [Open] [Copy] Hover Popups", () =>
 		expect(previewBodyReenabled).toBeDefined();
 		expect(harness.screen().rowText(previewBodyReenabled.row - 1)).toContain("26 Nov, 16:27");
 	});
+
+	it.skipIf(process.platform === "win32")(
+		"keeps fullscreen alt-screen running when opening a file link with a GUI $EDITOR like 'code --wait'",
+		async () => {
+			const dir = allocateTempDir("pi-ui-gui-editor-");
+			const fakeCode = join(dir, "code");
+			const receivedArgsPath = join(dir, "args.txt");
+			const targetPath = join(dir, "sample.ts");
+			writeFileSync(targetPath, "export const demo = 1;\n");
+			writeFileSync(
+				fakeCode,
+				`#!/bin/sh\nprintf '%s\\n' "$@" > ${JSON.stringify(receivedArgsPath)}\nsleep 0.4\n`,
+				{ mode: 0o755 },
+			);
+			const visual = process.env.VISUAL;
+			const editor = process.env.EDITOR;
+			try {
+				delete process.env.VISUAL;
+				process.env.EDITOR = `"${fakeCode}" --wait`;
+				let openDone: ReturnType<typeof defaultHostExternalOpener.openPath> | undefined;
+				harness = await createInteractiveHarness({
+					externalOpener: {
+						...defaultHostExternalOpener,
+						openPath: (...args) => {
+							openDone = defaultHostExternalOpener.openPath(...args);
+							return openDone;
+						},
+					},
+					responses: [fauxAssistantMessage(`Inspect \`${targetPath}:12:3\`.`)],
+				});
+				await harness.submitInput("Show file");
+				const hit = harness.screen().findText("sample.ts:12:3")!;
+				await harness.mouseClick(hit.col + 2, hit.row);
+				const openBtn = harness.screen().findText("[Open]")!;
+				const writesBefore = harness.terminal.writes.length;
+				await harness.mouseClick(openBtn.col + 2, openBtn.row);
+				expect(await openDone).toEqual({ ok: true });
+
+				const writes = harness.terminal.writes.slice(writesBefore);
+				expect(harness.terminal.started).toBe(true);
+				expect(writes.some((chunk) => chunk.includes("\x1b[?1049l"))).toBe(false);
+				await waitForCondition(() => {
+					try {
+						return readFileSync(receivedArgsPath, "utf8").trim().length > 0;
+					} catch {
+						return false;
+					}
+				});
+				const passedArgs = readFileSync(receivedArgsPath, "utf8").trim().split("\n");
+				expect(passedArgs).toEqual(["-g", `${targetPath}:12:3`]);
+
+				await harness.typeText("still alive");
+				expect(harness.screen().text()).toContain("still alive");
+			} finally {
+				if (visual === undefined) delete process.env.VISUAL;
+				else process.env.VISUAL = visual;
+				if (editor === undefined) delete process.env.EDITOR;
+				else process.env.EDITOR = editor;
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"suspends fullscreen alt-screen with preserveScreen when opening a file in a terminal $EDITOR",
+		async () => {
+			const dir = allocateTempDir("pi-ui-tty-editor-");
+			const fakeNvim = join(dir, "nvim");
+			const targetPath = join(dir, "sample.ts");
+			writeFileSync(targetPath, "export const demo = 1;\n");
+			writeFileSync(fakeNvim, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+			const visual = process.env.VISUAL;
+			const editor = process.env.EDITOR;
+			try {
+				delete process.env.VISUAL;
+				process.env.EDITOR = `"${fakeNvim}"`;
+				let openDone: ReturnType<typeof defaultHostExternalOpener.openPath> | undefined;
+				harness = await createInteractiveHarness({
+					externalOpener: {
+						...defaultHostExternalOpener,
+						openPath: (...args) => {
+							openDone = defaultHostExternalOpener.openPath(...args);
+							return openDone;
+						},
+					},
+					responses: [fauxAssistantMessage(`Inspect \`${targetPath}:7\`.`)],
+				});
+				await harness.submitInput("Show file");
+				const hit = harness.screen().findText("sample.ts:7")!;
+				await harness.mouseClick(hit.col + 2, hit.row);
+				const openBtn = harness.screen().findText("[Open]")!;
+				const writesBefore = harness.terminal.writes.length;
+				await harness.mouseClick(openBtn.col + 2, openBtn.row);
+				expect(await openDone).toEqual({ ok: true });
+
+				const exitAltWrite = harness.terminal.writes
+					.slice(writesBefore)
+					.find((chunk) => chunk.includes("\x1b[?1049l"));
+				expect(exitAltWrite).toBeDefined();
+				expect(exitAltWrite).not.toContain("\r\n");
+				expect(harness.terminal.started).toBe(true);
+				await harness.typeText("resumed");
+				expect(harness.screen().text()).toContain("resumed");
+			} finally {
+				if (visual === undefined) delete process.env.VISUAL;
+				else process.env.VISUAL = visual;
+				if (editor === undefined) delete process.env.EDITOR;
+				else process.env.EDITOR = editor;
+			}
+		},
+	);
 });

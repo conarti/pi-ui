@@ -341,6 +341,33 @@ describe("link-targets (hidden URLs, file path:line[:col], and editor command bu
 		});
 		expect(buildEditorOpenCommand("", "/repo/a.ts", { line: 10 })).toBeUndefined();
 	});
+
+	it("strips blocking wait flags for GUI editors while keeping terminal editor flags intact", () => {
+		expect(buildEditorOpenCommand("code --wait", "/repo/a.ts", { line: 42, column: 3 })).toEqual({
+			command: "code",
+			args: ["-g", "/repo/a.ts:42:3"],
+		});
+		expect(buildEditorOpenCommand("cursor -w --reuse-window", "/repo/a.ts", { line: 7 })).toEqual({
+			command: "cursor",
+			args: ["--reuse-window", "-g", "/repo/a.ts:7"],
+		});
+		expect(buildEditorOpenCommand("zed --wait", "/repo/a.ts", { line: 10 })).toEqual({
+			command: "zed",
+			args: ["/repo/a.ts:10"],
+		});
+		expect(buildEditorOpenCommand("subl -w", "/repo/a.ts", { line: 10 })).toEqual({
+			command: "subl",
+			args: ["/repo/a.ts:10"],
+		});
+		expect(buildEditorOpenCommand("open -W -a Cursor", "/repo/a.ts")).toEqual({
+			command: "open",
+			args: ["-a", "Cursor", "/repo/a.ts"],
+		});
+		expect(buildEditorOpenCommand("nvim -u NONE", "/repo/a.ts", { line: 5 })).toEqual({
+			command: "nvim",
+			args: ["-u", "NONE", "+5", "/repo/a.ts"],
+		});
+	});
 });
 
 describe("transcript pure thinking & markdown action seams", () => {

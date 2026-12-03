@@ -141,7 +141,7 @@ registerHostTerminalBridge({
 		const runtime = getRuntimeSlot().active;
 		const tui = runtime?.tui;
 		try {
-			tui?.stop();
+			tui?.stop(runtime?.isFullscreen ? { preserveScreen: true } : undefined);
 			return await run();
 		} finally {
 			if (tui && getRuntimeSlot().active === runtime) {

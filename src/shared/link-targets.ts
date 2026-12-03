@@ -224,9 +224,58 @@ export function findFilePathSpansInLine(
 	return spans;
 }
 
-const GOTO_FLAG_EDITORS = new Set(["code", "code-insiders", "cursor", "windsurf", "codium"]);
-const COLON_LINE_EDITORS = new Set(["zed", "subl", "sublime", "hx", "helix", "goland", "webstorm", "idea"]);
+const GOTO_FLAG_EDITORS = new Set([
+	"code",
+	"code-insiders",
+	"cursor",
+	"windsurf",
+	"codium",
+	"vscodium",
+	"antigravity",
+	"agy",
+]);
+const COLON_LINE_GUI_EDITORS = [
+	"zed",
+	"subl",
+	"sublime",
+	"sublime_text",
+	"goland",
+	"webstorm",
+	"idea",
+	"pycharm",
+	"phpstorm",
+	"rubymine",
+	"clion",
+	"rider",
+	"datagrip",
+	"fleet",
+	"rustrover",
+] as const;
+const COLON_LINE_EDITORS = new Set<string>([...COLON_LINE_GUI_EDITORS, "hx", "helix"]);
 const PLUS_LINE_EDITORS = new Set(["vim", "nvim", "vi", "nano", "micro", "emacs", "emacsclient", "joe", "kate"]);
+const GUI_EDITORS = new Set<string>([
+	...GOTO_FLAG_EDITORS,
+	...COLON_LINE_GUI_EDITORS,
+	"kate",
+	"gedit",
+	"gnome-text-editor",
+	"bbedit",
+	"mate",
+	"nova",
+	"cot",
+	"atom",
+	"open",
+	"xdg-open",
+]);
+const GUI_WAIT_FLAGS = new Set(["-w", "--wait", "-W", "--wait-apps", "--wait=true", "--wait=1"]);
+
+function normalizeEditorExecutableName(command: string): string {
+	return basename(command).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+}
+
+export function isGuiEditorCommand(command: string): boolean {
+	return GUI_EDITORS.has(normalizeEditorExecutableName(command));
+}
 
 export function buildEditorOpenCommand(
 	editorEnv: string | undefined,
@@ -242,8 +291,10 @@ export function buildEditorOpenCommand(
 	if (!tokens || tokens.length === 0) return undefined;
 
 	const command = tokens[0]!;
-	const presetArgs = tokens.slice(1);
-	const exeName = basename(command).replace(/\.(?:exe|cmd|bat)$/i, "").toLowerCase();
+	const exeName = normalizeEditorExecutableName(command);
+	const presetArgs = GUI_EDITORS.has(exeName)
+		? tokens.slice(1).filter((arg) => !GUI_WAIT_FLAGS.has(arg))
+		: tokens.slice(1);
 	const line = options?.line !== undefined && options.line > 0 ? Math.floor(options.line) : undefined;
 	const column =
 		options?.column !== undefined && options.column > 0 ? Math.floor(options.column) : undefined;

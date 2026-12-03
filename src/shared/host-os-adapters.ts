@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { convertToPng } from "@earendil-works/pi-coding-agent";
 import { getNativeClipboard } from "@earendil-works/pi-tui";
 import { getGlobalSlot } from "./global-slot.ts";
-import { buildEditorOpenCommand } from "./link-targets.ts";
+import { buildEditorOpenCommand, isGuiEditorCommand } from "./link-targets.ts";
 
 export interface ClipboardImagePayload {
 	readonly bytes: Uint8Array;
@@ -250,6 +250,33 @@ function execOpenTarget(target: string): Promise<ExternalOpenResult> {
 	});
 }
 
+function spawnDetachedGuiEditor(
+	command: string,
+	args: readonly string[],
+): Promise<ExternalOpenResult> {
+	return new Promise<ExternalOpenResult>((resolve) => {
+		let settled = false;
+		const settle = (result: ExternalOpenResult) => {
+			if (settled) return;
+			settled = true;
+			resolve(result);
+		};
+		try {
+			const child = spawn(command, args, {
+				stdio: "ignore",
+				detached: process.platform !== "win32",
+			});
+			child.on("error", (error) => settle({ ok: false, error: error.message }));
+			child.once("spawn", () => {
+				child.unref();
+				settle({ ok: true });
+			});
+		} catch (error) {
+			settle({ ok: false, error: error instanceof Error ? error.message : String(error) });
+		}
+	});
+}
+
 function spawnTerminalEditor(
 	command: string,
 	args: readonly string[],
@@ -316,7 +343,9 @@ export const defaultHostExternalOpener: HostExternalOpener = {
 			options,
 		);
 		if (editorCmd) {
-			return await runTerminalEditor(editorCmd.command, editorCmd.args);
+			return isGuiEditorCommand(editorCmd.command)
+				? await spawnDetachedGuiEditor(editorCmd.command, editorCmd.args)
+				: await runTerminalEditor(editorCmd.command, editorCmd.args);
 		}
 		return await execOpenTarget(trimmed);
 	},
