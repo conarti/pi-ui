@@ -1448,6 +1448,20 @@ export async function createInteractiveHarness(
 			return prev.slice(-height);
 		},
 		screen(width?: number, height?: number): TerminalScreenSnapshot {
+			const tui = internals.ui as TUI & {
+				mode?: string;
+				stopped?: boolean;
+				altScreenActive?: boolean;
+			};
+			if (
+				!disposed &&
+				tui.mode !== "regular" &&
+				(!terminal.started || tui.stopped || tui.altScreenActive === false)
+			) {
+				throw new Error(
+					`[FrameInvariant] Fullscreen TUI is not active when capturing screen (terminal.started=${String(terminal.started)}, stopped=${String(tui.stopped)}, altScreenActive=${String(tui.altScreenActive)})`,
+				);
+			}
 			return captureTerminalScreen(harness, width, height);
 		},
 		async dispose(): Promise<void> {

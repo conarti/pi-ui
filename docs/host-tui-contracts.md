@@ -19,6 +19,10 @@ Verified runtime behaviors in `@earendil-works/pi-tui` and `@earendil-works/pi-c
    - `/reload` emits `session_shutdown({ reason: "reload" })`, reloads extensions, and emits `session_start({ reason: "reload" })` while keeping `this.renderer`, `this.ui`, `this.transcriptScrollView`, and `this.fullscreenLayoutRoot` intact.
    - Prototype patches installed through `hookMethod` hot-swap their handler functions in place without stacking wrappers, and `disposeActiveHostRuntime()` detaches the prior `ViewportChromeCompositor` before the reloaded extension mounts a fresh one.
 
+4. **Terminal suspend/resume (`tui.stop` / `tui.start`) & external editors**:
+   - In `fullscreen` mode (`TuiAltScreen.afterTerminalStop`), calling `tui.stop()` without `{ preserveScreen: true }` exits alt-screen (`\x1b[?1049l`) and dumps an un-scrolled `layoutRoot` fragment onto the main screen; in `regular` mode (`TuiMainScreen.beforeTerminalStop`), `{ preserveScreen: true }` skips moving the cursor below `previousLines`. Pass `tui.stop(runtime.isFullscreen ? { preserveScreen: true } : undefined)` in `withSuspendedTerminal` (`src/shared/host-runtime.ts`).
+   - Only genuine terminal editors (`vim`, `nvim`, `nano`, `hx`, etc.) share the TTY via `withSuspendedTerminal`; known GUI editors (`code`, `cursor`, `zed`, `subl`, JetBrains IDEs, etc.) must strip blocking wait flags (`--wait`, `-w`, `-W`) and spawn detached with `stdio: "ignore"` (`src/shared/link-targets.ts`, `src/shared/host-os-adapters.ts`) so Pi never leaves alt-screen or blocks while a GUI tab remains open.
+
 ## Viewport Compositing, Wheel Routing & Selection Render Order
 
 1. **`TuiAltScreen.doRender()` order & symmetric margin grid**:
@@ -99,4 +103,5 @@ Verified runtime behaviors in `@earendil-works/pi-tui` and `@earendil-works/pi-c
 
 - **Real-host acquisition & test seam**:
   - `acquireHostRuntime(ctx)` acquires the live host TUI exclusively through Pi's `ctx.ui.custom` contract (no `setHostRuntimeAdapter` test-adapter seam in production code); injectable OS process-edge ports (`HostClipboardProvider`, `HostExternalOpener`) live in `src/shared/host-os-adapters.ts`.
-  - UI and extension integration tests boot real `InteractiveMode` + `createAgentSessionRuntime` + `registerFauxProvider` + `VirtualTerminal` (`tests/harness/interactive-harness.ts`) so `this.ui` `Proxy` wrapping, `createChatViewport` hierarchy, `ExtensionRunner` reserved-shortcut filtering, `switchTuiMode`, and `/reload` execute identically to live Pi.
+  - UI and extension integration tests boot real `InteractiveMode` + `createAgentSessionRuntime` + `registerFauxProvider` + `VirtualTerminal` (`tests/harness/interactive-harness.ts`, `tuiMode: "fullscreen" | "regular"`) so `this.ui` `Proxy` wrapping, `createChatViewport` hierarchy, `ExtensionRunner` reserved-shortcut filtering, `switchTuiMode`, and `/reload` execute identically to live Pi.
+  - When inspecting installed host sources, resolve `@earendil-works/pi-tui` directly via `node scripts/resolve-host-pi.mjs --print-tui-dir` and exclude minified chunks (`--glob '!bundle/**'`) when grepping `@earendil-works/pi-coding-agent/dist/`.

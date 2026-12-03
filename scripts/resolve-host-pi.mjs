@@ -193,6 +193,8 @@ if (isMain) {
 		const { codingAgentDir, packages } = resolveHostPiPeers();
 		if (arg === "--print-dir") {
 			console.log(codingAgentDir);
+		} else if (arg === "--print-tui-dir") {
+			console.log(packages["@earendil-works/pi-tui"]);
 		} else {
 			console.log(JSON.stringify({ expectedVersion: EXPECTED_PI_HOST_VERSION, installedVersion: readHostPiVersion(codingAgentDir), packages }, null, 2));
 		}

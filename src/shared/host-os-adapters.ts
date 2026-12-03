@@ -93,7 +93,11 @@ export function getHostClipboardProvider(): HostClipboardProvider | undefined {
 }
 
 export function setHostExternalOpener(opener: HostExternalOpener | undefined): void {
-	getAdaptersSlot().externalOpener = opener;
+	const slot = getAdaptersSlot();
+	slot.externalOpener = opener;
+	if (opener === undefined) {
+		slot.externalEditorRunning = false;
+	}
 }
 
 export function getHostExternalOpener(): HostExternalOpener | undefined {
