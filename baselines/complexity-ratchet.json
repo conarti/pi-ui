@@ -19,9 +19,6 @@
 	"src/features/chrome/composer-atomic-nav.ts": {
 		"maxCyrillicComments": 5
 	},
-	"src/features/chrome/composer-draft-core.ts": {
-		"maxCyrillicComments": 9
-	},
 	"src/features/chrome/composer-popovers.ts": {
 		"maxCyrillicComments": 1
 	},
@@ -44,9 +41,7 @@
 		"maxCyrillicComments": 3
 	},
 	"src/features/command-palette/index.ts": {
-		"maxLines": 782,
-		"complexity": 24,
-		"maxLinesPerFunction": 612,
+		"maxLinesPerFunction": 174,
 		"maxCyrillicComments": 1
 	},
 	"src/features/context-inspector/inspector-modal.ts": {
@@ -79,7 +74,7 @@
 		"maxCyrillicComments": 3
 	},
 	"src/features/prompt-chips/preview-popup.ts": {
-		"maxCyrillicComments": 3
+		"maxCyrillicComments": 1
 	},
 	"src/features/prompt-chips/registry.ts": {
 		"maxCyrillicComments": 1
@@ -91,7 +86,7 @@
 		"maxCyrillicComments": 1
 	},
 	"src/features/prompt-suggestion/index.ts": {
-		"maxLinesPerFunction": 194,
+		"maxLinesPerFunction": 174,
 		"maxCyrillicComments": 2
 	},
 	"src/features/quotes/host-selection.ts": {
@@ -101,7 +96,7 @@
 		"maxCyrillicComments": 2
 	},
 	"src/features/quotes/selection-popup.ts": {
-		"maxCyrillicComments": 4
+		"maxCyrillicComments": 1
 	},
 	"src/features/silent-mode/activity.ts": {
 		"maxCyrillicComments": 1
@@ -117,11 +112,6 @@
 	},
 	"src/features/silent-mode/working-progress.ts": {
 		"maxCyrillicComments": 1
-	},
-	"src/features/slot-arbitration/index.ts": {
-		"maxLinesPerFunction": 292,
-		"complexity": 21,
-		"maxCyrillicComments": 2
 	},
 	"src/features/subagent/batch-card.ts": {
 		"maxCyrillicComments": 2
@@ -233,9 +223,6 @@
 		"maxLines": 781,
 		"complexity": 26
 	},
-	"src/shared/global-slot.ts": {
-		"maxCyrillicComments": 1
-	},
 	"src/shared/i18n.ts": {
 		"maxCyrillicComments": 3
 	},
@@ -256,17 +243,15 @@
 	"src/shared/modal-card.ts": {
 		"maxLinesPerFunction": 167,
 		"complexity": 33,
-		"maxDoubleCasts": 2,
-		"maxCyrillicComments": 6
+		"maxDoubleCasts": 2
 	},
 	"src/shared/pi-ui-config.ts": {
 		"maxParams": 6,
-		"complexity": 23,
-		"maxCyrillicComments": 8
+		"complexity": 23
 	},
 	"src/shared/runtime-hooks.ts": {
 		"allowLegacyExplicitAny": true,
-		"maxCyrillicComments": 4
+		"maxCyrillicComments": 2
 	},
 	"src/shared/selection-copy.ts": {
 		"complexity": 53,
@@ -275,8 +260,7 @@
 		"maxCyrillicComments": 13
 	},
 	"src/shared/session-workflow.ts": {
-		"allowLegacyExplicitAny": true,
-		"maxCyrillicComments": 3
+		"maxCyrillicComments": 1
 	},
 	"src/shared/shell-analysis.ts": {
 		"maxLines": 829,
