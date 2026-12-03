@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { getMarkdownTheme, initTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { Container, Text } from "@earendil-works/pi-tui";
+import { collectStructuralUserMetrics } from "../src/shared/turn-viewport.ts";
 import {
 	computeTurnNavigationSnapshot,
 	selectStickyTurn,
@@ -141,5 +144,44 @@ describe("TurnViewport pure navigation math", () => {
 		expect(snap.referenceTurn?.id).toBe("u3");
 		expect(snap.prevTurn).toBeUndefined();
 		expect(snap.nextTurn?.id).toBe("u4");
+	});
+
+	it("anchors structural turn coordinates to parent rendered partHeight when a sibling container suppresses or trims output", () => {
+		initTheme();
+		const mdTheme = getMarkdownTheme();
+		const doc = new Container();
+		const header = new Container();
+		header.addChild(new Text("Header line 1\nHeader line 2\nHeader line 3", 0, 0));
+		const chat = new Container();
+		const user1 = new UserMessageComponent("Prompt one", mdTheme);
+		const filler = new Text("line1\nline2\nline3\nline4", 0, 0);
+		const user2 = new UserMessageComponent("Prompt two", mdTheme);
+		chat.addChild(user1);
+		chat.addChild(filler);
+		chat.addChild(user2);
+		doc.addChild(header);
+		doc.addChild(chat);
+
+		/* Populate header.childLines before suppressing its render output, mirroring pinnedHeader */
+		doc.render(80);
+		header.render = () => [];
+		const renderedEmpty = doc.render(80);
+
+		const metricsAfterSuppress = collectStructuralUserMetrics(doc, 80);
+		expect(metricsAfterSuppress).toHaveLength(2);
+		expect(metricsAfterSuppress[0]?.start).toBe(0);
+		expect(metricsAfterSuppress[1]?.start).toBe(
+			renderedEmpty.length - metricsAfterSuppress[1]!.height,
+		);
+
+		/* Also anchor cursor when a sibling container renders a trimmed non-zero line count */
+		header.render = () => ["Single compact banner"];
+		const renderedTrimmed = doc.render(80);
+		const metricsAfterTrim = collectStructuralUserMetrics(doc, 80);
+		expect(metricsAfterTrim).toHaveLength(2);
+		expect(metricsAfterTrim[0]?.start).toBe(1);
+		expect(metricsAfterTrim[1]?.start).toBe(
+			renderedTrimmed.length - metricsAfterTrim[1]!.height,
+		);
 	});
 });

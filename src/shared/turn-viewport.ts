@@ -119,10 +119,16 @@ function countLayoutUserComponents(layout: ContainerChildLinesLayout): number {
 function resolveFreshContainerLayout(
 	node: Container,
 	width: number,
+	expectedHeight?: number,
 ): { readonly layout?: ContainerChildLinesLayout; readonly fallbackHeight: number } {
 	const expectedUsers = countMountedUserComponents(node);
 	let layout = getContainerChildLines(node);
-	if (!layout || layout.width !== width || countLayoutUserComponents(layout) !== expectedUsers) {
+	if (
+		!layout ||
+		layout.width !== width ||
+		countLayoutUserComponents(layout) !== expectedUsers ||
+		(expectedHeight !== undefined && layout.lines.length !== expectedHeight)
+	) {
 		const rendered = node.render(width);
 		layout = getContainerChildLines(node);
 		if (!layout || layout.width !== width) {
@@ -140,7 +146,7 @@ export function collectStructuralUserMetrics(doc: Component, width: number): Mou
 	const metrics: MountedUserMetric[] = [];
 	let cursor = 0;
 
-	const visit = (node: Component | undefined): void => {
+	const visit = (node: Component | undefined, expectedHeight?: number): void => {
 		if (!node) return;
 		if (isTurnComponent(node)) {
 			const height = node.render(width).length;
@@ -154,7 +160,7 @@ export function collectStructuralUserMetrics(doc: Component, width: number): Mou
 			cursor += node.render(width).length;
 			return;
 		}
-		const { layout, fallbackHeight } = resolveFreshContainerLayout(node, width);
+		const { layout, fallbackHeight } = resolveFreshContainerLayout(node, width, expectedHeight);
 		if (!layout) {
 			cursor += fallbackHeight;
 			return;
@@ -162,23 +168,24 @@ export function collectStructuralUserMetrics(doc: Component, width: number): Mou
 		for (let idx = 0; idx < layout.children.length; idx += 1) {
 			const child = layout.children[idx]!;
 			const partHeight = layout.parts[idx]?.length ?? 0;
+			if (partHeight <= 0) continue;
 			if (isTurnComponent(child)) {
-				if (partHeight > 0) {
-					const precedingSkillTag =
-						child instanceof UserMessageComponent
-							? findPrecedingSkillBlockTag(layout.children, idx)
-							: undefined;
-					metrics.push({
-						component: child,
-						start: cursor,
-						end: cursor + partHeight,
-						height: partHeight,
-						precedingSkillTag,
-					});
-					cursor += partHeight;
-				}
+				const precedingSkillTag =
+					child instanceof UserMessageComponent
+						? findPrecedingSkillBlockTag(layout.children, idx)
+						: undefined;
+				metrics.push({
+					component: child,
+					start: cursor,
+					end: cursor + partHeight,
+					height: partHeight,
+					precedingSkillTag,
+				});
+				cursor += partHeight;
 			} else if (isWalkableTurnContainer(child)) {
-				visit(child);
+				const childStart = cursor;
+				visit(child, partHeight);
+				cursor = childStart + partHeight;
 			} else {
 				cursor += partHeight;
 			}
