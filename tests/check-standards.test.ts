@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { formatNewCloneDiagnostics } from "../scripts/check-duplication.mjs";
 import {
 	checkBaselineAndAllowlistInvariants,
@@ -57,6 +57,23 @@ function runCommitlint(message: string): { status: number | null; output: string
 }
 
 describe("static analysis and repository guardrails", () => {
+	let prevAllowTestEdits: string | undefined;
+	let prevAllowHarnessEdits: string | undefined;
+
+	beforeEach(() => {
+		prevAllowTestEdits = process.env.ALLOW_TEST_EDITS;
+		prevAllowHarnessEdits = process.env.ALLOW_HARNESS_EDITS;
+		delete process.env.ALLOW_TEST_EDITS;
+		delete process.env.ALLOW_HARNESS_EDITS;
+	});
+
+	afterEach(() => {
+		if (prevAllowTestEdits === undefined) delete process.env.ALLOW_TEST_EDITS;
+		else process.env.ALLOW_TEST_EDITS = prevAllowTestEdits;
+		if (prevAllowHarnessEdits === undefined) delete process.env.ALLOW_HARNESS_EDITS;
+		else process.env.ALLOW_HARNESS_EDITS = prevAllowHarnessEdits;
+	});
+
 	it("enforces AST, comment, anti-mock, and architectural boundary rules via oxlint", () => {
 		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-oxlint-guard-"));
 		const singleSlashComment = `${"/"}/ single-line comment prohibited`;

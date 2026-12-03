@@ -1187,58 +1187,62 @@ describe("Viewport chrome & refined user prompt cards (real InteractiveMode)", (
 		expect(getActiveViewportGeometry(runtime.tui)?.sticky).toBeUndefined();
 	});
 
-	it("keeps Turn start rows and Sticky Prompt push/handoff aligned after suppressed headerContainer caches prior childLines", async () => {
-		const t1 = new Date(2026, 3, 19, 10, 15).getTime();
-		const t2 = new Date(2026, 3, 19, 10, 16).getTime();
-		harness = await createInteractiveHarness({
-			theme: "dark",
-			width: 96,
-			height: 24,
-			settings: { quietStartup: false },
-			initialEntries: [
-				makeUserEntry("u1", null, "First prompt aligned after header suppression", t1),
-				makeAssistantEntry("a1", "u1", buildLines("header-align-r1", 25), t1 + 1000),
-				makeUserEntry("u2", "a1", "Second prompt aligned after header suppression", t2),
-				makeAssistantEntry("a2", "u2", buildLines("header-align-r2", 25), t2 + 1000),
-			],
-		});
+	it.each([false, "header"] as const)(
+		"keeps Turn start rows and Sticky Prompt push/handoff aligned after suppressed headerContainer caches prior childLines (quietStartup=%s)",
+		async (quietStartup) => {
+			const t1 = new Date(2026, 3, 19, 10, 15).getTime();
+			const t2 = new Date(2026, 3, 19, 10, 16).getTime();
+			harness = await createInteractiveHarness({
+				theme: "dark",
+				width: 96,
+				height: 24,
+				settings: { quietStartup },
+				initialEntries: [
+					makeUserEntry("u1", null, "First prompt aligned after header suppression", t1),
+					makeAssistantEntry("a1", "u1", buildLines("header-align-r1", 25), t1 + 1000),
+					makeUserEntry("u2", "a1", "Second prompt aligned after header suppression", t2),
+					makeAssistantEntry("a2", "u2", buildLines("header-align-r2", 25), t2 + 1000),
+				],
+			});
 
-		const runtime = getActiveHostRuntime()!;
-		const scroll = runtime.scroll!;
-		await harness.resize(96, 7);
-		harness.flushFrame();
-		await harness.resize(96, 24);
-		harness.flushFrame();
+			const runtime = getActiveHostRuntime()!;
+			const scroll = runtime.scroll!;
+			await harness.resize(96, 7);
+			harness.flushFrame();
+			await harness.resize(96, 24);
+			harness.flushFrame();
 
-		const width = scroll.getContentWidth(96);
-		const doc = scroll.children[0]!;
-		const docLines = doc.render(width).map((line) => stripTerminalSequences(line));
-		const metrics = collectStructuralUserMetrics(doc, width);
+			const width = scroll.getContentWidth(96);
+			const doc = scroll.children[0]!;
+			const docLines = doc.render(width).map((line) => stripTerminalSequences(line));
+			const metrics = collectStructuralUserMetrics(doc, width);
 
-		const actualT1 =
-			docLines.findIndex((line) => line.includes("First prompt aligned after header suppression")) -
-			1;
-		const actualT2 =
-			docLines.findIndex((line) =>
-				line.includes("Second prompt aligned after header suppression"),
-			) - 1;
+			const actualT1 =
+				docLines.findIndex((line) =>
+					line.includes("First prompt aligned after header suppression"),
+				) - 1;
+			const actualT2 =
+				docLines.findIndex((line) =>
+					line.includes("Second prompt aligned after header suppression"),
+				) - 1;
 
-		expect(metrics[0]?.start).toBe(actualT1);
-		expect(metrics[1]?.start).toBe(actualT2);
+			expect(metrics[0]?.start).toBe(actualT1);
+			expect(metrics[1]?.start).toBe(actualT2);
 
-		scroll.scrollTo(actualT2 - 3, { disableFollow: true });
-		harness.flushFrame();
-		const pushGeo = getActiveViewportGeometry(runtime.tui)?.sticky;
-		expect(pushGeo?.activeTurn?.index).toBe(0);
-		expect(pushGeo?.pushOffset).toBe(1);
-		expect(pushGeo?.visibleHeight).toBe(2);
+			scroll.scrollTo(actualT2 - 3, { disableFollow: true });
+			harness.flushFrame();
+			const pushGeo = getActiveViewportGeometry(runtime.tui)?.sticky;
+			expect(pushGeo?.activeTurn?.index).toBe(0);
+			expect(pushGeo?.pushOffset).toBe(1);
+			expect(pushGeo?.visibleHeight).toBe(2);
 
-		scroll.scrollTo(actualT2 + 1, { disableFollow: true });
-		harness.flushFrame();
-		const nextGeo = getActiveViewportGeometry(runtime.tui)?.sticky;
-		expect(nextGeo?.activeTurn?.index).toBe(1);
-		expect(nextGeo?.pushOffset).toBe(0);
-	});
+			scroll.scrollTo(actualT2 + 1, { disableFollow: true });
+			harness.flushFrame();
+			const nextGeo = getActiveViewportGeometry(runtime.tui)?.sticky;
+			expect(nextGeo?.activeTurn?.index).toBe(1);
+			expect(nextGeo?.pushOffset).toBe(0);
+		},
+	);
 
 	it("pushes Sticky Prompt rigidly with full vpad=1 padding and a 1-row canvas gap without vertical compression", async () => {
 		const t1 = new Date(2026, 3, 19, 10, 15).getTime();
