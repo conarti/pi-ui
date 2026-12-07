@@ -13,6 +13,7 @@ import {
 	type RgbTuple,
 } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
+import { renderSanitizedMarkdownLines } from "../../shared/markdown-render.ts";
 import {
 	formatUsageSegments,
 	type SubagentDetails,
@@ -254,6 +255,54 @@ export function pushWrappedRailLines(
 	if (opts.maxLines !== undefined && wrapped.length > opts.maxLines) {
 		out.push(`${rail}${opts.paint("…")}`);
 	}
+}
+
+export function pushMarkdownRailLines(
+	out: string[],
+	text: string,
+	rail: string,
+	opts: { readonly avail: number; readonly pal: CardPalette; readonly maxLines?: number },
+): void {
+	const rendered = renderSanitizedMarkdownLines(text, opts.avail, opts.pal.theme, {
+		color: (s) => themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, s),
+	});
+	if (rendered.length === 0) return;
+
+	const truncated = opts.maxLines !== undefined && rendered.length > opts.maxLines;
+	const sliced = truncated ? rendered.slice(0, opts.maxLines) : rendered;
+	let visibleCount = sliced.length;
+	if (truncated) {
+		while (visibleCount > 1 && stripTerminalSequences(sliced[visibleCount - 1] ?? "").trim().length === 0) {
+			visibleCount -= 1;
+		}
+	}
+	for (let i = 0; i < visibleCount; i += 1) {
+		out.push(`${rail}${sliced[i] ?? ""}`);
+	}
+	if (truncated) {
+		out.push(`${rail}${themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, "…")}`);
+	}
+}
+
+export function formatMarkdownInlinePreview(
+	text: string,
+	avail: number,
+	pal: CardPalette,
+): string {
+	const safeAvail = Math.max(1, avail);
+	const rendered = renderSanitizedMarkdownLines(text, safeAvail, pal.theme, {
+		color: (s) => themeFgRgb(pal.theme, pal.bodyRgb, s),
+	});
+	const nonEmpty = rendered.filter((line) => stripTerminalSequences(line).trim().length > 0);
+	const first = nonEmpty[0];
+	if (!first) return "";
+	if (nonEmpty.length > 1) {
+		if (visibleWidth(first) >= safeAvail) {
+			return truncateToWidth(first, safeAvail, "…");
+		}
+		return `${first}${themeFgRgb(pal.theme, pal.bodyRgb, "…")}`;
+	}
+	return visibleWidth(first) > safeAvail ? truncateToWidth(first, safeAvail, "…") : first;
 }
 
 export function pushErrorSectionLines(

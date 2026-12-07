@@ -1,11 +1,7 @@
-import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
-import {
-	Markdown,
-	stripTerminalSequences,
-	visibleWidth,
-	type MarkdownTheme,
-} from "@earendil-works/pi-tui";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { Markdown, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { isLightTheme, themeFgRgb, type RgbTuple } from "./ansi.ts";
+import { buildBoundMarkdownTheme } from "./markdown-render.ts";
 
 export interface PopupMarkdownOptions {
 	readonly quoteRail?: boolean;
@@ -41,27 +37,6 @@ export function hasMarkdownFormatting(text: string): boolean {
  */
 export function measurePopupLineNaturalWidth(line: string): number {
 	return visibleWidth(stripTerminalSequences(line).replace(/ +$/u, ""));
-}
-
-function buildBoundMarkdownTheme(theme: Theme): MarkdownTheme {
-	const fg = (token: Parameters<Theme["fg"]>[0]) => (s: string) => theme.fg(token, s);
-	return {
-		heading: fg("mdHeading"),
-		link: fg("mdLink"),
-		linkUrl: fg("mdLinkUrl"),
-		code: fg("mdCode"),
-		codeBlock: fg("mdCodeBlock"),
-		codeBlockBorder: fg("mdCodeBlockBorder"),
-		quote: fg("mdQuote"),
-		quoteBorder: fg("mdQuoteBorder"),
-		hr: fg("mdHr"),
-		listBullet: fg("mdListBullet"),
-		bold: (s) => theme.bold(s),
-		italic: (s) => theme.italic(s),
-		underline: (s) => theme.underline(s),
-		strikethrough: (s) => theme.strikethrough(s),
-		highlightCode: getMarkdownTheme().highlightCode,
-	};
 }
 
 function formatRenderedMarkdownLines(

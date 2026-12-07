@@ -1,4 +1,4 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import {
 	createSubagentCallComponent,
@@ -2398,6 +2398,183 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(batchPromotedPlain).toContain("[Stop]");
 
 		resetBackgroundRunsForSessionBoundary();
+	});
+});
+
+describe("Subagent card Markdown rendering", () => {
+	it("renders Markdown for both task and finalOutput in single card preview and expanded views", async () => {
+		const { dark, light } = await loadPackageThemes();
+		const details: SubagentRunDetails = {
+			roleLabel: "explorer",
+			resolvedModel: "gemini-4-hydrogen",
+			resolvedThinking: "low",
+			cwd: "/tmp/project",
+			maxTurns: 25,
+			planMode: false,
+			task: "## Audit **core** `src/index.ts`\n\n- Check **exports** and `registerTool`\n- Verify \x1b[31minjected\x1b[0m escapes",
+			status: "completed",
+			steps: [],
+			turns: 1,
+			toolCalls: 1,
+			elapsedMs: 900,
+			usage: createEmptySubagentUsage(),
+			finalOutput: [
+				"## Summary",
+				"",
+				"Found **clean** wiring in `src/index.ts`.",
+				"",
+				"- Item one",
+				"- Item two",
+				"",
+				"```ts",
+				"const ok = true;",
+				"```",
+			].join("\n"),
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 110,
+		};
+
+		const collapsedState: SubagentCardState = {};
+		const collapsedCall = createSubagentCallComponent(
+			{ task: details.task, agent: "explorer" },
+			dark,
+			collapsedState,
+		);
+		const collapsedRes = createSubagentResultComponent(
+			details,
+			{ expanded: false, isPartial: false },
+			dark,
+			collapsedState,
+		);
+		const collapsedCallLines = collapsedCall.render(80);
+		const collapsedResLines = collapsedRes.render(80);
+		expect(collapsedRes.render(80)).toBe(collapsedResLines);
+
+		const collapsedAll = [...collapsedCallLines, ...collapsedResLines];
+		for (const line of collapsedAll) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(80);
+		}
+
+		const collapsedTaskLine = collapsedCallLines[1] ?? "";
+		const collapsedTaskPlain = stripTerminalSequences(collapsedTaskLine);
+		expect(collapsedTaskPlain).toContain("Audit core src/index.ts");
+		expect(collapsedTaskPlain).not.toContain("##");
+		expect(collapsedTaskPlain).not.toContain("**");
+		expect(collapsedTaskPlain).not.toContain("`src/index.ts`");
+		expect(collapsedTaskLine).toContain(dark.fg("mdCode", "src/index.ts"));
+
+		const collapsedBodyPlain = collapsedResLines.map((l) => stripTerminalSequences(l)).join("\n");
+		expect(collapsedBodyPlain).toContain("Summary");
+		expect(collapsedBodyPlain).not.toContain("## Summary");
+		expect(collapsedBodyPlain).toContain("Found clean wiring in src/index.ts.");
+		expect(collapsedBodyPlain).not.toContain("**clean**");
+		expect(collapsedBodyPlain).toContain("…");
+		expect(collapsedResLines.join("\n")).toContain(dark.fg("mdHeading", dark.bold("Summary")));
+		expect(collapsedResLines.join("\n")).toContain(dark.fg("mdCode", "src/index.ts"));
+
+		const expandedState: SubagentCardState = {};
+		const expandedRes = createSubagentResultComponent(
+			details,
+			{ expanded: true, isPartial: false },
+			light,
+			expandedState,
+		);
+		const expandedLines = expandedRes.render(80);
+		for (const line of expandedLines) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(80);
+		}
+		const expandedRaw = expandedLines.join("\n");
+		const expandedPlain = expandedLines.map((l) => stripTerminalSequences(l)).join("\n");
+		expect(expandedPlain).toContain("Audit core src/index.ts");
+		expect(expandedPlain).toContain("Check exports and registerTool");
+		expect(expandedPlain).toContain("Verify injected escapes");
+		expect(expandedPlain).not.toContain("## Audit");
+		expect(expandedPlain).not.toContain("**exports**");
+		expect(expandedPlain).toContain("const ok = true;");
+		expect(expandedRaw).not.toContain("\x1b[31m");
+		expect(expandedRaw).toContain(light.fg("mdCode", "registerTool"));
+		expect(expandedRaw).toContain(light.fg("mdHeading", light.bold("Summary")));
+	});
+
+	it("renders Markdown for task and finalOutput in batch cards and background notifications", async () => {
+		const { dark } = await loadPackageThemes();
+		const batchDetails: SubagentBatchDetails = {
+			mode: "batch",
+			status: "completed",
+			planMode: false,
+			background: true,
+			runId: "bg-md-1",
+			elapsedMs: 1200,
+			usage: createEmptySubagentUsage(),
+			tasks: [
+				{
+					index: 0,
+					roleLabel: "explorer",
+					resolvedModel: "gemini-4-hydrogen",
+					resolvedThinking: "low",
+					cwd: "/tmp/project",
+					maxTurns: 25,
+					planMode: false,
+					task: "## Inspect `src/shared/`\n\nCheck **exports** carefully.",
+					status: "completed",
+					steps: [],
+					turns: 1,
+					toolCalls: 1,
+					elapsedMs: 600,
+					usage: createEmptySubagentUsage(),
+					finalOutput: "## Findings\n\nAll **helpers** in `markdown-render.ts` are clean.",
+					stoppedAtMaxTurns: false,
+					totalOutputChars: 62,
+				},
+			],
+		};
+
+		const batchState: SubagentCardState = {};
+		const collapsedBatch = createSubagentResultComponent(
+			batchDetails,
+			{ expanded: false, isPartial: false },
+			dark,
+			batchState,
+		);
+		const collapsedBatchLines = collapsedBatch.render(100);
+		for (const line of collapsedBatchLines) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(100);
+		}
+		const collapsedBatchRaw = collapsedBatchLines.join("\n");
+		const collapsedBatchPlain = collapsedBatchLines.map((l) => stripTerminalSequences(l)).join("\n");
+		expect(collapsedBatchPlain).toContain("Findings");
+		expect(collapsedBatchPlain).not.toContain("## Findings");
+		expect(collapsedBatchRaw).toContain(dark.fg("mdHeading", dark.bold("Findings")));
+
+		const expandedBatch = createSubagentResultComponent(
+			batchDetails,
+			{ expanded: true, isPartial: false },
+			dark,
+			batchState,
+		);
+		const expandedBatchLines = expandedBatch.render(100);
+		for (const line of expandedBatchLines) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(100);
+		}
+		const expandedBatchRaw = expandedBatchLines.join("\n");
+		const expandedBatchPlain = expandedBatchLines.map((l) => stripTerminalSequences(l)).join("\n");
+		expect(expandedBatchPlain).toContain("Inspect src/shared/");
+		expect(expandedBatchPlain).toContain("Check exports carefully.");
+		expect(expandedBatchPlain).not.toContain("## Inspect");
+		expect(expandedBatchPlain).not.toContain("**exports**");
+		expect(expandedBatchPlain).toContain("All helpers in markdown-render.ts are clean.");
+		expect(expandedBatchPlain).not.toContain("**helpers**");
+		expect(expandedBatchRaw).toContain(dark.fg("mdCode", "src/shared/"));
+		expect(expandedBatchRaw).toContain(dark.fg("mdCode", "markdown-render.ts"));
+
+		const notifCollapsed = createSubagentNotificationComponent(
+			{ content: "fallback", details: batchDetails },
+			{ expanded: false },
+			dark,
+		);
+		const notifLines = notifCollapsed.render(100);
+		expect(notifLines.map((l) => stripTerminalSequences(l)).join("\n")).not.toContain("## Findings");
+		expect(notifLines.join("\n")).toContain(dark.fg("mdHeading", dark.bold("Findings")));
 	});
 });
 

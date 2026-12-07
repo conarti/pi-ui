@@ -1,6 +1,5 @@
 import type { Theme, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import {
-	stripTerminalSequences,
 	truncateToWidth,
 	visibleWidth,
 	type Component,
@@ -20,11 +19,13 @@ import {
 	appendFooterBody,
 	appendRunTelemetrySegments,
 	formatBackgroundBadge,
+	formatMarkdownInlinePreview,
 	formatModelBadge,
 	formatStatusGlyph,
 	formatStatusLabel,
 	formatStepLine,
 	pushErrorSectionLines,
+	pushMarkdownRailLines,
 	pushPersistedOutputNotice,
 	pushWrappedRailLines,
 	resolveCardPalette,
@@ -159,7 +160,7 @@ function resolveHeaderMeta(
 			thinking: details.resolvedThinking,
 			planMode: details.planMode,
 			background: details.background === true || args.run_in_background === true,
-			taskText: details.task.replace(/\s+/gu, " ").trim(),
+			taskText: details.task.trim(),
 		};
 	}
 	return {
@@ -169,7 +170,7 @@ function resolveHeaderMeta(
 		thinking: args.thinking?.trim(),
 		planMode: false,
 		background: args.run_in_background === true,
-		taskText: (args.task ?? "").replace(/\s+/gu, " ").trim(),
+		taskText: (args.task ?? "").trim(),
 	};
 }
 
@@ -213,8 +214,8 @@ function buildHeaderLines(
 
 	const rail = `${themeFgRgb(pal.theme, pal.railRgb, "│")} `;
 	const avail = Math.max(1, safeWidth - visibleWidth(rail));
-	const taskPreview = truncateToWidth(stripTerminalSequences(meta.taskText), avail, "…");
-	return [header, `${rail}${themeFgRgb(pal.theme, pal.dimRgb, taskPreview)}`];
+	const taskPreview = formatMarkdownInlinePreview(meta.taskText, avail, pal);
+	return taskPreview ? [header, `${rail}${taskPreview}`] : [header];
 }
 
 type SingleBodyOptions = SubagentFooterRenderOptions;
@@ -259,9 +260,9 @@ function pushOutputLinesOrPlaceholder(
 	opts: { readonly avail: number; readonly pal: CardPalette; readonly maxLines?: number },
 ): void {
 	if (finalOutput.trim()) {
-		pushWrappedRailLines(out, finalOutput, rail, {
+		pushMarkdownRailLines(out, finalOutput, rail, {
 			avail: opts.avail,
-			paint: (line) => themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, line),
+			pal: opts.pal,
 			maxLines: opts.maxLines,
 		});
 	} else {
@@ -302,9 +303,9 @@ function buildExpandedBodyLines(
 		opts.pal.theme.bold(themeFgRgb(opts.pal.theme, opts.pal.titleRgb, label));
 
 	out.push(`${opts.rail}${sectionTitle(t("subagent.section.task"))}`);
-	pushWrappedRailLines(out, details.task, opts.rail, {
+	pushMarkdownRailLines(out, details.task, opts.rail, {
 		avail: opts.avail,
-		paint: (line) => themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, line),
+		pal: opts.pal,
 	});
 
 	if (details.steps.length > 0) {

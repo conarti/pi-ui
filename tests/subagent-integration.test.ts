@@ -171,6 +171,23 @@ if (scenario === "max-turns") {
 			emit({ type: "turn_end" });
 		}
 	}, 15);
+} else if (scenario === "markdown") {
+	emit({
+		type: "message_end",
+		message: {
+			role: "assistant",
+			model: "gemini-4-hydrogen",
+			stopReason: "stop",
+			content: [
+				{
+					type: "text",
+					text: "## Summary\\n\\nFound **clean** code in \`src/index.ts\`.\\n\\n\`\`\`ts\\nconst ready = true;\\n\`\`\`",
+				},
+			],
+			usage: usage(420, 140, 0.003),
+		},
+	});
+	emit({ type: "turn_end" });
 } else {
 	process.exit(0);
 }
@@ -647,6 +664,62 @@ describe("Subagent integration — InteractiveMode + capability-isolated subproc
 
 		const toggledScreen = harness.screen();
 		expect(toggledScreen.text()).toContain("Ctrl+O or click to expand");
+	});
+
+	it("renders Markdown for subagent task and output in both collapsed preview and Ctrl+O expanded views", async () => {
+		const fixtureDir = mkdtempSync(join(tmpdir(), "pi-subagent-markdown-"));
+		tempDirs.push(fixtureDir);
+		const mockScript = createMockPiChildScript(fixtureDir);
+
+		setSubagentProcessLauncher({
+			spawn(req: SubagentSpawnRequest) {
+				return spawn(process.execPath, [mockScript, ...req.args], {
+					cwd: req.cwd,
+					env: {
+						...req.env,
+						MOCK_PI_SCENARIO: "markdown",
+					},
+					shell: false,
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+
+		const harness = await createInteractiveHarness({
+			cwd: fixtureDir,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						agent: "explorer",
+						task: "## Audit **core** `src/index.ts`\n\n- Check **exports**",
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Done inspecting.")]),
+			],
+		});
+		disposables.push(harness);
+
+		await harness.prompt("Audit core entrypoints");
+		await harness.flush();
+
+		const collapsedText = harness.screen().text();
+		expect(collapsedText).toContain("Audit core src/index.ts");
+		expect(collapsedText).not.toContain("## Audit");
+		expect(collapsedText).not.toContain("**core**");
+		expect(collapsedText).toContain("Summary");
+		expect(collapsedText).not.toContain("## Summary");
+		expect(collapsedText).toContain("Found clean code in src/index.ts.");
+		expect(collapsedText).not.toContain("**clean**");
+
+		await harness.pressKey("\x0f");
+		await harness.flush();
+
+		const expandedText = harness.screen().text();
+		expect(expandedText).toContain("Audit core src/index.ts");
+		expect(expandedText).toContain("Check exports");
+		expect(expandedText).not.toContain("**exports**");
+		expect(expandedText).toContain("Found clean code in src/index.ts.");
+		expect(expandedText).toContain("const ready = true;");
 	});
 });
 
