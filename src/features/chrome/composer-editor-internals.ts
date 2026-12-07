@@ -59,6 +59,7 @@ export interface ComposerUndoBridge {
 	resetAcceptedSuggestionUndo(): void;
 	onModelCommand(): void;
 	onThinkingCommand(): void;
+	onMidTurnSubmitFallback?(trimmedText: string): boolean;
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
@@ -448,6 +449,9 @@ export function installComposerChipHooks(
 				editor.addToHistory?.(trimmed);
 				editor.setText("");
 				bridge.onThinkingCommand();
+				return;
+			}
+			if (trimmed.length > 0 && bridge.onMidTurnSubmitFallback?.(trimmed)) {
 				return;
 			}
 			hostOnSubmit?.(text);

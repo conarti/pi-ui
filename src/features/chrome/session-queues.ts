@@ -41,6 +41,7 @@ interface HostInteractiveEditorSurface {
 export interface HostInteractiveModeQueueSurface {
 	session: {
 		isStreaming: boolean;
+		isCompacting?: boolean;
 		agent?: HostAgentQueues;
 		abort(): Promise<void>;
 		prompt(
@@ -65,6 +66,8 @@ export interface HostInteractiveModeQueueSurface {
 	pendingBashComponents?: Component[];
 	editor?: HostInteractiveEditorSurface;
 	renderWidgets?(): void;
+	isExtensionCommand?(text: string): boolean;
+	queueCompactionMessage?(text: string, mode: QueuedItemKind): void;
 	getAllQueuedMessages(): { steering: string[]; followUp: string[] };
 	clearAllQueues(): { steering: string[]; followUp: string[] };
 	updatePendingMessagesDisplay(): void;
@@ -202,6 +205,47 @@ export function takeHostQueuedItem(
 	const [removed] = target.splice(index, 1);
 	mode.clearAllQueues();
 	return { removed: removed!, remaining };
+}
+
+/**
+ * Queues already-submitted mid-turn text into the host `followUp` channel (or executes extension
+ * commands immediately), preventing `Editor.submitValue()` fallbacks from silently steering.
+ */
+export function enqueueSubmittedMidTurnFollowUp(
+	text: string,
+	addToHistory?: (entry: string) => void,
+): boolean {
+	const mode = getActiveInteractiveMode();
+	if (!mode) return false;
+	const reportError = (error: unknown): void => {
+		if (getActiveInteractiveMode() !== mode) return;
+		getActiveHostRuntime()?.ctx.ui.notify(
+			error instanceof Error ? error.message : String(error),
+			"error",
+		);
+	};
+	if (mode.session.isCompacting) {
+		if (mode.isExtensionCommand?.(text)) {
+			addToHistory?.(text);
+			void mode.session.prompt(text).catch(reportError);
+			return true;
+		}
+		if (mode.queueCompactionMessage) {
+			mode.queueCompactionMessage(text, "followUp");
+			return true;
+		}
+		return false;
+	}
+	if (!mode.session.isStreaming) return false;
+	addToHistory?.(text);
+	void mode.session
+		.prompt(text, { streamingBehavior: "followUp" })
+		.then(() => {
+			if (getActiveInteractiveMode() !== mode) return;
+			mode.updatePendingMessagesDisplay();
+			mode.ui.requestRender();
+		}, reportError);
+	return true;
 }
 
 export async function executeHostSendNow(

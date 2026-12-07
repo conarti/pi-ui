@@ -13,7 +13,15 @@ import {
 	type RgbTuple,
 } from "../../shared/ansi.ts";
 import { getActiveComposerEditor } from "../../shared/composer-port.ts";
-import type { ChromeComposerAccess } from "./composer-draft-core.ts";
+import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
+import {
+	classifyComposerEnterChord,
+	isHostBashCommand,
+	isHostBuiltinInteractiveCommand,
+	resolveComposerEnterDecision,
+	type ChromeComposerAccess,
+	type ComposerMidTurnDecision,
+} from "./composer-draft-core.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import {
 	computeOuterCanvasMargin,
@@ -24,6 +32,7 @@ import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { getFocusedHostComponent } from "../../shared/host-tui-tree.ts";
 import {
 	captureActiveInteractiveMode,
+	enqueueSubmittedMidTurnFollowUp,
 	executeHostSendNow,
 	getActiveHostQueuedEntries,
 	getActiveInteractiveMode,
@@ -65,6 +74,86 @@ export function getActiveQueuedEntries(): QueuedMessageEntry[] {
 
 export function hasQueuedMidTurnMessages(): boolean {
 	return getActiveQueuedEntries().length > 0;
+}
+
+export interface ComposerMidTurnInputHost {
+	isSessionIdle(): boolean;
+	isShowingAutocomplete(): boolean;
+	matchesKeybinding(data: string, action: string): boolean;
+	getExpandedText?(): string;
+	getText(): string;
+}
+
+/**
+ * Resolves a Composer keypress against mid-turn autocomplete confirmation and `Enter` /
+ * `Alt+Enter` / `Ctrl+Enter` routing, keeping custom submit/newline keybindings aligned.
+ */
+export function resolveComposerMidTurnInput(params: {
+	readonly host: ComposerMidTurnInputHost;
+	readonly data: string;
+	readonly hasBlockingModal: boolean;
+	readonly confirmAutocomplete: () => "none" | "applied" | "submit";
+	readonly lastQueuedAt: number;
+}): { readonly kind: "autocomplete-applied" } | { readonly kind: "decision"; readonly decision: ComposerMidTurnDecision } {
+	const { host, data, hasBlockingModal, confirmAutocomplete, lastQueuedAt } = params;
+	const isSessionIdle = host.isSessionIdle();
+	const chord = classifyComposerEnterChord(data, {
+		isSubmitKey: host.matchesKeybinding(data, "tui.input.submit"),
+		isNewLineKey: host.matchesKeybinding(data, "tui.input.newLine"),
+	});
+	let showingAutocomplete = host.isShowingAutocomplete();
+	if (!hasBlockingModal && !isSessionIdle && showingAutocomplete) {
+		const isConfirmChord =
+			chord.kind === "alt-enter" ||
+			chord.kind === "plain-enter" ||
+			host.matchesKeybinding(data, "tui.select.confirm");
+		if (isConfirmChord) {
+			if (confirmAutocomplete() === "applied") {
+				return { kind: "autocomplete-applied" };
+			}
+			showingAutocomplete = false;
+		}
+	}
+	return {
+		kind: "decision",
+		decision: resolveComposerEnterDecision({
+			chord,
+			isShowingAutocomplete: showingAutocomplete,
+			hasBlockingModal,
+			isSessionIdle,
+			expandedText: (host.getExpandedText?.() ?? host.getText()).trim(),
+			hasQueuedMessages: hasQueuedMidTurnMessages(),
+			msSinceLastQueue: Date.now() - lastQueuedAt,
+			midTurnEnterBehavior: loadPiUiUserConfig().midTurnEnter,
+		}),
+	};
+}
+
+/**
+ * Guards `editor.onSubmit` fallbacks (for example `shouldSubmitOnBackslashEnter`) so busy-turn
+ * submissions in `queue` mode route to `followUp` instead of silently leaking into `steer`.
+ */
+export function tryRouteMidTurnSubmitToFollowUp(params: {
+	readonly trimmedText: string;
+	readonly explicitSteer: boolean;
+	readonly isSessionIdle: boolean;
+	readonly addToHistory: (entry: string) => void;
+	readonly onQueued: () => void;
+}): boolean {
+	if (
+		params.explicitSteer ||
+		params.isSessionIdle ||
+		loadPiUiUserConfig().midTurnEnter !== "queue" ||
+		isHostBuiltinInteractiveCommand(params.trimmedText) ||
+		isHostBashCommand(params.trimmedText)
+	) {
+		return false;
+	}
+	if (!enqueueSubmittedMidTurnFollowUp(params.trimmedText, params.addToHistory)) {
+		return false;
+	}
+	params.onQueued();
+	return true;
 }
 
 function restoreQueuedPayloadToDraft(item: QueuedPayload, cwd: string): string {

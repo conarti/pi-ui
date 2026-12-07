@@ -20,7 +20,6 @@ import * as port from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import {
 	isSlotOwnedByPiUi,
@@ -43,8 +42,10 @@ import { closeActiveComposerPopover, openComposerPopover } from "./composer-popo
 import {
 	hasQueuedMidTurnMessages,
 	installMidTurnQueueUi,
+	resolveComposerMidTurnInput,
 	sendNowDraftMidTurn,
 	sendNowTopQueuedMidTurnItem,
+	tryRouteMidTurnSubmitToFollowUp,
 } from "./mid-turn-queue.ts";
 import { bindComposerWorkingIndicator } from "./working-indicator.ts";
 
@@ -87,6 +88,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 	private transientHintTimer: ReturnType<typeof setTimeout> | undefined;
 	private lastEmptyEscAt = 0;
 	private lastQueuedAt = 0;
+	private explicitSteerInFlight = false;
 	private pendingPasteStartPrefix = "";
 
 	constructor(
@@ -114,6 +116,11 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 			resetAcceptedSuggestionUndo: () => { this.acceptedSuggestionUndoArmed = false; },
 			onModelCommand: () => openComposerPopover(this.deps.pi, this.deps.ctx, "model"),
 			onThinkingCommand: () => openComposerPopover(this.deps.pi, this.deps.ctx, "thinking"),
+			onMidTurnSubmitFallback: (trimmedText) =>
+				tryRouteMidTurnSubmitToFollowUp({
+					trimmedText, explicitSteer: this.explicitSteerInFlight, isSessionIdle: this.isSessionIdle(),
+					addToHistory: (entry) => this.addToHistory(entry), onQueued: () => { this.lastQueuedAt = Date.now(); },
+				}),
 		});
 	}
 
@@ -344,6 +351,11 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		}
 	}
 
+	private submitExplicitSteer(text: string): void {
+		this.explicitSteerInFlight = true;
+		try { this.onSubmit?.(text); } finally { this.explicitSteerInFlight = false; }
+	}
+
 	triggerMidTurnAction(action: "queue" | "steer" | "send-now"): void {
 		const expanded = (this.getExpandedText?.() ?? this.getText()).trim();
 		if (action === "send-now") {
@@ -354,7 +366,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		if (expanded.length === 0) return;
 		this.lastQueuedAt = Date.now();
 		if (action === "queue") runAppAction("app.message.followUp");
-		else this.onSubmit?.(expanded);
+		else this.submitExplicitSteer(expanded);
 	}
 
 	private handleEscapeKey(): void {
@@ -460,7 +472,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 			case "send-now-draft": void sendNowDraftMidTurn(decision.expanded, this); return true;
 			case "send-now-queued": void sendNowTopQueuedMidTurnItem(); return true;
 			case "queue-followup": this.lastQueuedAt = Date.now(); runAppAction("app.message.followUp"); return true;
-			case "submit-steer": this.lastQueuedAt = Date.now(); this.onSubmit?.(decision.expanded); return true;
+			case "submit-steer": this.lastQueuedAt = Date.now(); this.submitExplicitSteer(decision.expanded); return true;
 			case "submit-idle": super.handleInput("\r"); this.emitPointerOrCursorChange("clear-pointer"); return true;
 			case "insert-newline": ei.callBaseEditorHandleInput(this, "\n"); this.emitPointerOrCursorChange("clear-pointer"); return true;
 			case "passthrough": return false;
@@ -470,11 +482,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 	override handleInput(rawData: string): void {
 		this.manualScrollActive = false;
 		const inPaste = ei.isEditorInPaste(this);
-		const reassembled = core.reassemblePasteStartPrefix(
-			rawData,
-			inPaste,
-			this.pendingPasteStartPrefix,
-		);
+		const reassembled = core.reassemblePasteStartPrefix(rawData, inPaste, this.pendingPasteStartPrefix);
 		this.pendingPasteStartPrefix = reassembled.nextPendingPrefix;
 		const data = reassembled.data;
 		if (!inPaste && data.length === 0) return;
@@ -483,28 +491,20 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 			ei.handleComposerInPasteInput(this, data, () => this.emitPointerOrCursorChange("clear-pointer"));
 			return;
 		}
-		if (this.handleComposerShortcuts(data) || port.dispatchComposerInterceptInput(data, this)) {
-			return;
-		}
+		if (this.handleComposerShortcuts(data) || port.dispatchComposerInterceptInput(data, this)) return;
 		if (this.tryHandleChipDelete(data)) return;
-
 		if (data.includes("\x1b[200~")) {
 			ei.callBaseEditorHandleInput(this, data);
 			this.emitPointerOrCursorChange("clear-pointer");
 			return;
 		}
 
-		const enterDecision = core.resolveComposerEnterDecision({
-			chord: core.classifyComposerEnterChord(data),
-			isShowingAutocomplete: this.isShowingAutocomplete(),
-			hasBlockingModal: hasBlockingModalOverlay(this.tui),
-			isSessionIdle: this.isSessionIdle(),
-			expandedText: (this.getExpandedText?.() ?? this.getText()).trim(),
-			hasQueuedMessages: hasQueuedMidTurnMessages(),
-			msSinceLastQueue: Date.now() - this.lastQueuedAt,
-			midTurnEnterBehavior: loadPiUiUserConfig().midTurnEnter,
+		const midTurn = resolveComposerMidTurnInput({
+			host: this, data, hasBlockingModal: hasBlockingModalOverlay(this.tui),
+			confirmAutocomplete: () => this.confirmAutocomplete(), lastQueuedAt: this.lastQueuedAt,
 		});
-		if (this.applyEnterDecision(enterDecision)) return;
+		if (midTurn.kind === "autocomplete-applied") { this.emitPointerOrCursorChange("clear-pointer"); return; }
+		if (this.applyEnterDecision(midTurn.decision)) return;
 
 		const savedShortcut = this.onExtensionShortcut;
 		this.onExtensionShortcut = undefined;

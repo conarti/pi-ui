@@ -343,12 +343,80 @@ function isShiftEnterData(data: string): boolean {
 	);
 }
 
+const HOST_EXACT_BUILTIN_SLASH_COMMANDS = new Set([
+	"/settings",
+	"/scoped-models",
+	"/share",
+	"/copy",
+	"/session",
+	"/changelog",
+	"/hotkeys",
+	"/fork",
+	"/clone",
+	"/tree",
+	"/trust",
+	"/logout",
+	"/new",
+	"/reload",
+	"/debug",
+	"/arminsayshi",
+	"/dementedelves",
+	"/resume",
+	"/quit",
+]);
+
+const HOST_ARG_BUILTIN_SLASH_COMMANDS = new Set([
+	"/model",
+	"/thinking",
+	"/export",
+	"/import",
+	"/bug",
+	"/name",
+	"/login",
+	"/compact",
+]);
+
 /**
- * Classifies terminal `Enter` key chords with modifiers.
+ * Returns `true` only for host `InteractiveMode` built-in slash commands handled directly in
+ * `defaultEditor.onSubmit` (excluding skills `/skill:*`, prompt templates, extension commands,
+ * and slash-prefixed paths/comments, which must route through `followUp` when queueing).
  */
-export function classifyComposerEnterChord(data: string): ComposerEnterChord {
+export function isHostBuiltinInteractiveCommand(trimmedText: string): boolean {
+	if (!trimmedText.startsWith("/")) return false;
+	const spaceIdx = trimmedText.indexOf(" ");
+	if (spaceIdx === -1) {
+		return (
+			HOST_EXACT_BUILTIN_SLASH_COMMANDS.has(trimmedText) ||
+			HOST_ARG_BUILTIN_SLASH_COMMANDS.has(trimmedText)
+		);
+	}
+	return HOST_ARG_BUILTIN_SLASH_COMMANDS.has(trimmedText.slice(0, spaceIdx));
+}
+
+/**
+ * Returns `true` for `!cmd` / `!!cmd` interactive bash commands handled directly in `onSubmit`.
+ */
+export function isHostBashCommand(trimmedText: string): boolean {
+	if (!trimmedText.startsWith("!")) return false;
+	const command = trimmedText.startsWith("!!") ? trimmedText.slice(2).trim() : trimmedText.slice(1).trim();
+	return command.length > 0;
+}
+
+/**
+ * Classifies terminal `Enter` key chords with modifiers, respecting custom `tui.input.submit`
+ * and `tui.input.newLine` keybindings when provided.
+ */
+export function classifyComposerEnterChord(
+	data: string,
+	options?: {
+		readonly isSubmitKey?: boolean;
+		readonly isNewLineKey?: boolean;
+	},
+): ComposerEnterChord {
 	if (isCtrlEnterData(data)) return { kind: "ctrl-enter" };
 	if (isAltEnterData(data)) return { kind: "alt-enter" };
+	if (options?.isNewLineKey && !options?.isSubmitKey) return { kind: "shift-enter" };
+	if (options?.isSubmitKey) return { kind: "plain-enter" };
 	if (isShiftEnterData(data)) return { kind: "shift-enter" };
 	if (data === "\r" || matchesKey(data, "enter") || matchesKey(data, "return")) {
 		return { kind: "plain-enter" };
@@ -380,7 +448,7 @@ function resolveBusyTurnEnterDecision(params: {
 		if (expandedText.length === 0) {
 			return canSendQueued ? { kind: "send-now-queued" } : { kind: "noop" };
 		}
-		if (!expandedText.startsWith("/") && midTurnEnterBehavior === "queue") {
+		if (!isHostBuiltinInteractiveCommand(expandedText) && midTurnEnterBehavior === "queue") {
 			return { kind: "queue-followup" };
 		}
 	}
