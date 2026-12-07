@@ -288,7 +288,7 @@ export function confirmSkillAwareComposerAutocomplete(params: {
 	readonly editor: object;
 	readonly clearEditingSkillToken: () => void;
 	readonly notifyChange: () => void;
-	readonly confirmBase: () => "none" | "applied" | "submit";
+	readonly allowBaseConfirm?: boolean;
 }): "none" | "applied" | "submit" {
 	params.clearEditingSkillToken();
 	if (isSelectedAutocompleteItemSkill(params.editor)) {
@@ -296,7 +296,11 @@ export function confirmSkillAwareComposerAutocomplete(params: {
 		params.notifyChange();
 		return "applied";
 	}
-	return params.confirmBase();
+	if (!params.allowBaseConfirm) return "none";
+	const confirmFn: unknown = Reflect.get(Editor.prototype, "confirmAutocomplete");
+	if (typeof confirmFn !== "function") return "none";
+	const res: unknown = Reflect.apply(confirmFn, params.editor, []);
+	return res === "applied" || res === "submit" ? res : "none";
 }
 
 export function isTypingOrBackspaceForSkillToken(
