@@ -971,4 +971,139 @@ describe("Subagent background execution integration — run_in_background, live 
 		expect(syncDetails?.outputPath).toBeUndefined();
 		expect(contentText(syncResult!.content)).toContain("Background finding for slot 2");
 	});
+
+	it("repaints a running background card footer on the host screen without a progress event or output rewrite", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-clock-"));
+		tempDirs.push(dir);
+		const scriptPath = createBackgroundChildScript(dir);
+		const finishGate = join(dir, "finish.flag");
+		const startedFile = join(dir, "started.json");
+		setSubagentProcessLauncher({
+			spawn(request: SubagentSpawnRequest) {
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						BG_CHILD_MODE: "gated",
+						BG_CHILD_SLOT: "1",
+						BG_FINISH_GATE_FILE: finishGate,
+						BG_STARTED_FILE: startedFile,
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+		const harness = await createInteractiveHarness({
+			cwd: dir,
+			models: TEST_MODELS,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Hold the background card open",
+						agent: "explorer",
+						run_in_background: true,
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Launched.")]),
+			],
+		});
+		disposables.push(harness);
+		await harness.prompt("start detached explorer");
+		await waitForCondition(() => existsSync(startedFile), 4_000);
+		const durationBeforeStop = (text: string): string | undefined => {
+			const match = /· ([^·]+) · \[Stop\]/u.exec(text);
+			return match?.[1]?.trim();
+		};
+		let initialDuration = "";
+		await waitForCondition(() => {
+			harness.flushFrame(true);
+			const text = harness.screen().text();
+			const duration = durationBeforeStop(text);
+			if (!duration || !text.includes("read src/bg-target-1.ts")) return false;
+			initialDuration = duration;
+			return true;
+		}, 4_000);
+		const outputPath = (
+			harness.session.messages.find((message) => message.role === "toolResult")?.details as
+				| { outputPath?: string }
+				| undefined
+		)?.outputPath;
+		expect(outputPath && existsSync(outputPath)).toBe(true);
+		await waitForCondition(
+			() => outputPath !== undefined && readFileSync(outputPath, "utf8").includes("read src/bg-target-1.ts"),
+			4_000,
+		);
+		const outputBefore = outputPath ? readFileSync(outputPath, "utf8") : "";
+		await waitForCondition(() => {
+			const duration = durationBeforeStop(harness.screen().text());
+			return Boolean(duration && duration !== initialDuration);
+		}, 3_000);
+		if (outputPath && existsSync(outputPath)) {
+			expect(readFileSync(outputPath, "utf8")).toBe(outputBefore);
+		}
+		writeFileSync(finishGate, "done", "utf8");
+	});
+
+	it("keeps a settled background card footer on the host screen after the child finishes", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-bg-settled-clock-"));
+		tempDirs.push(dir);
+		const scriptPath = createBackgroundChildScript(dir);
+		const finishGate = join(dir, "finish.flag");
+		const startedFile = join(dir, "started.json");
+		setSubagentProcessLauncher({
+			spawn(request: SubagentSpawnRequest) {
+				return spawn(process.execPath, [scriptPath, ...request.args], {
+					cwd: request.cwd,
+					env: {
+						...request.env,
+						BG_CHILD_MODE: "gated",
+						BG_CHILD_SLOT: "1",
+						BG_FINISH_GATE_FILE: finishGate,
+						BG_STARTED_FILE: startedFile,
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			},
+		});
+		const harness = await createInteractiveHarness({
+			cwd: dir,
+			models: TEST_MODELS,
+			responses: [
+				fauxAssistantMessage([
+					fauxToolCall("subagent", {
+						task: "Finish and freeze the footer",
+						agent: "explorer",
+						run_in_background: true,
+					}),
+				]),
+				fauxAssistantMessage([fauxText("Launched.")]),
+			],
+		});
+		disposables.push(harness);
+		await harness.prompt("start detached explorer");
+		await waitForCondition(() => existsSync(startedFile), 4_000);
+		writeFileSync(finishGate, "done", "utf8");
+		const settledDuration = (): string | undefined => {
+			const line = harness
+				.screen()
+				.text()
+				.split("\n")
+				.find((row) => row.includes("Done") && row.includes("Ctrl+O"));
+			if (!line) return undefined;
+			return line.match(/\d+ms|\d+(?:\.\d+)?s|\d+m(?: \d+s)?/gu)?.at(-1);
+		};
+		let frozen = "";
+		await waitForCondition(() => {
+			harness.flushFrame(true);
+			const text = harness.screen().text();
+			const duration = settledDuration();
+			if (!duration || text.includes("[Stop]")) return false;
+			frozen = duration;
+			return true;
+		}, 5_000);
+		await new Promise<void>((resolve) => setTimeout(resolve, 1_500));
+		harness.flushFrame(true);
+		expect(settledDuration()).toBe(frozen);
+		expect(harness.screen().text()).not.toContain("[Stop]");
+	});
 });

@@ -42,6 +42,8 @@ export interface ComposerAtomicTokenStyleContext {
 export interface ComposerEditorPort extends Component, Focusable {
 	getTui(): TUI;
 	getText(): string;
+	getLines(): string[];
+	getCursor(): { line: number; col: number };
 	setText(text: string): void;
 	insertTextAtCursor(text: string): void;
 	insertChipTokenWithAutoSpaces(

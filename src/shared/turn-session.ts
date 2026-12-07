@@ -6,6 +6,7 @@ import {
 import { Container, Spacer, type Component } from "@earendil-works/pi-tui";
 import { getGlobalSlot } from "./global-slot.ts";
 import {
+	composeSkillPreviewText,
 	extractSkillInvocations,
 	formatTurnTime,
 	sanitizeTurnText,
@@ -210,11 +211,8 @@ function projectTurnFields(
 				: rawUserBody) || rawUserBody
 		: "";
 	const userBodyText = sanitizeTurnText(reconstructedBody).trim();
-	const shortTokens = hasSkills ? skillExtraction.skills.map((skill) => `/${skill.name}`).join(" ") : "";
 	const reconstructedPrompt = hasSkills
-		? userBodyText
-			? `${shortTokens} · ${userBodyText}`
-			: shortTokens
+		? composeSkillPreviewText(skillExtraction, userBodyText)
 		: userBodyText || prompt;
 	const previewText = hasSkills
 		? reconstructedPrompt

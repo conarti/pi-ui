@@ -1,6 +1,7 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import { stripFrontmatter, type Theme } from "@earendil-works/pi-coding-agent";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
+import { copyToClipboard, resolveActiveExternalOpener } from "../../shared/host-os-adapters.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import {
 	createClickedHoverPopup,
@@ -8,12 +9,17 @@ import {
 	formatPopupScrollStatus,
 	measureFramedHoverPopupSize,
 	renderPopupMarkdownLines,
+	type FramedHoverPopupAction,
 	type FramedHoverPopupRow,
 	type FramedHoverPopupSpec,
 } from "../../shared/hover-popup.ts";
 import { t } from "../../shared/i18n.ts";
 import type { ParsedSkillInvocation } from "../../shared/turn-skill-format.ts";
 import { loadSkillDocumentBody } from "./skill-document-loader.ts";
+
+export interface SkillPreviewPopupOptions {
+	readonly onRemove?: () => void;
+}
 
 function buildSkillContentRows(
 	skill: ParsedSkillInvocation,
@@ -38,15 +44,65 @@ function buildSkillContentRows(
 	return rows;
 }
 
+function buildSkillPopupActions(params: {
+	readonly skill: ParsedSkillInvocation;
+	readonly resolvedBody: string;
+	readonly onRemove?: () => void;
+	readonly onDismiss: () => void;
+}): FramedHoverPopupAction[] {
+	const { skill, resolvedBody, onRemove, onDismiss } = params;
+	const actions: FramedHoverPopupAction[] = [
+		{
+			id: "copy",
+			label: t("transcript.action.copy"),
+			tone: "accent",
+			hoverStyle: "badge",
+			onClick: () => {
+				const cleanBody = resolvedBody ? stripFrontmatter(resolvedBody).trim() : "";
+				copyToClipboard(cleanBody || `/${skill.name}`);
+				onDismiss();
+			},
+		},
+	];
+	if (skill.location) {
+		const targetPath = skill.location;
+		actions.push({
+			id: "open",
+			label: t("transcript.action.open"),
+			tone: "accent",
+			hoverStyle: "badge",
+			onClick: () => {
+				onDismiss();
+				void resolveActiveExternalOpener().openPath(targetPath);
+			},
+		});
+	}
+	if (onRemove) {
+		actions.push({
+			id: "remove",
+			label: t("transcript.action.remove"),
+			tone: "danger",
+			hoverStyle: "badge",
+			onClick: () => {
+				onDismiss();
+				onRemove();
+			},
+		});
+	}
+	return actions;
+}
+
 function buildSkillPopupSpec(params: {
 	readonly skill: ParsedSkillInvocation;
 	readonly resolvedBody: string;
+	readonly onRemove?: () => void;
+	readonly onDismiss: () => void;
 	readonly textWidth: number;
 	readonly termRows: number;
 	readonly theme: Theme;
 }): FramedHoverPopupSpec {
-	const { skill, resolvedBody, textWidth, termRows, theme } = params;
-	const maxBodyRows = Math.max(5, Math.min(14, termRows - 8));
+	const { skill, resolvedBody, onRemove, onDismiss, textWidth, termRows, theme } = params;
+	const maxBodyRows = Math.max(5, Math.min(14, termRows - 9));
 	const allRows = buildSkillContentRows(skill, resolvedBody, textWidth, theme);
 	return {
 		title: `✦ /${skill.name}`,
@@ -54,6 +110,7 @@ function buildSkillPopupSpec(params: {
 		rows: allRows,
 		maxVisibleContentRows:
 			allRows.length > maxBodyRows ? Math.max(1, maxBodyRows - 1) : maxBodyRows,
+		actions: buildSkillPopupActions({ skill, resolvedBody, onRemove, onDismiss }),
 		formatScrollStatus: (offset, remaining) =>
 			formatPopupScrollStatus(offset, remaining, {
 				formatMore: (count) =>
@@ -68,6 +125,7 @@ function buildSkillPopupSpec(params: {
 function createSkillPopupComponent(onDismiss: () => void) {
 	let currentSkill: ParsedSkillInvocation | undefined;
 	let currentResolvedBody = "";
+	let currentOnRemove: (() => void) | undefined;
 	const getTheme = () => getActiveGlobalTheme(getActiveHostRuntime()?.theme());
 	const card = createFramedHoverPopupComponent({
 		getTheme,
@@ -79,6 +137,8 @@ function createSkillPopupComponent(onDismiss: () => void) {
 			return buildSkillPopupSpec({
 				skill: currentSkill,
 				resolvedBody: currentResolvedBody,
+				onRemove: currentOnRemove,
+				onDismiss,
 				textWidth,
 				termRows,
 				theme: getTheme(),
@@ -87,22 +147,30 @@ function createSkillPopupComponent(onDismiss: () => void) {
 	});
 
 	return Object.assign(card, {
-		setSkill(skill: ParsedSkillInvocation, resolvedBody: string) {
+		setSkill(
+			skill: ParsedSkillInvocation,
+			resolvedBody: string,
+			options?: SkillPreviewPopupOptions,
+		) {
 			currentSkill = skill;
 			currentResolvedBody = resolvedBody;
+			currentOnRemove = options?.onRemove;
 			card.reset();
 		},
 		computeDimensions(termCols: number, termRows: number): { width: number; height: number } {
 			if (!currentSkill) return { width: 24, height: 3 };
 			const skill = currentSkill;
 			const resolvedBody = currentResolvedBody;
+			const onRemove = currentOnRemove;
 			return measureFramedHoverPopupSize({
-				minWidth: 24,
-				maxWidth: Math.max(24, Math.min(84, termCols - 6)),
+				minWidth: 28,
+				maxWidth: Math.max(28, Math.min(84, termCols - 6)),
 				buildSpec: (textWidth) =>
 					buildSkillPopupSpec({
 						skill,
 						resolvedBody,
+						onRemove,
+						onDismiss,
 						textWidth,
 						termRows,
 						theme: getTheme(),
@@ -127,13 +195,14 @@ export function toggleSkillPreviewPopup(
 	skill: ParsedSkillInvocation,
 	screenX: number,
 	screenY: number,
+	options?: SkillPreviewPopupOptions,
 ): void {
 	const resolvedBody = loadSkillDocumentBody(skill);
 	skillPopupSlot().toggle(
 		getActiveHostRuntime()?.tui,
-		`${skill.id}:${skill.location ?? ""}`,
+		`${skill.id}:${skill.location ?? ""}:${options?.onRemove ? "composer" : "readonly"}`,
 		screenX,
 		screenY,
-		(popup) => popup.setSkill(skill, resolvedBody),
+		(popup) => popup.setSkill(skill, resolvedBody, options),
 	);
 }

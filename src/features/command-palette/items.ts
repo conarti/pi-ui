@@ -1,5 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getActiveComposerEditor } from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
+import { getActiveSkillCatalog } from "../../shared/skill-tokens.ts";
 import {
 	loadPiUiUserConfig,
 	TIMESTAMP_DISPLAY_MODES,
@@ -549,14 +551,43 @@ function buildThemeAndSessionItems(ctx: ExtensionContext): PaletteItem[] {
 	];
 }
 
+function insertSkillFromCommandPalette(skillName: string, ctx: ExtensionContext): void {
+	const editor = getActiveComposerEditor();
+	const colliding = getActiveSkillCatalog().collidingCommandNames.has(skillName);
+	if (!editor) {
+		ctx.ui.setEditorText(`${colliding ? `/skill:${skillName}` : `/${skillName}`} `);
+		return;
+	}
+	const cursor = editor.getCursor();
+	const currentLine = editor.getLines()[cursor.line] ?? "";
+	const beforeCaret = currentLine.slice(0, cursor.col);
+	const atPositionZero = cursor.line === 0 && beforeCaret.trim().length === 0;
+	const logicalToken = atPositionZero && colliding ? `/skill:${skillName}` : `/${skillName}`;
+	editor.insertChipTokenWithAutoSpaces(logicalToken);
+}
+
 function buildExternalCommandItems(pi: ExtensionAPI, ctx: ExtensionContext): PaletteItem[] {
 	const out: PaletteItem[] = [];
 	for (const cmd of pi.getCommands()) {
 		if (OWNED_PALETTE_COMMANDS.has(cmd.name)) continue;
+		if (cmd.source === "skill") {
+			const skillName = cmd.name.startsWith("skill:") ? cmd.name.slice(6) : cmd.name;
+			out.push({
+				id: `cmd:${cmd.name}`,
+				group: t("palette.group.skill"),
+				icon: "⚡",
+				label: `/${skillName}${cmd.description ? ` — ${cmd.description}` : ""}`,
+				keywords: `${skillName} ${cmd.name} ${cmd.description ?? ""}`,
+				run: () => {
+					insertSkillFromCommandPalette(skillName, ctx);
+				},
+			});
+			continue;
+		}
 		out.push({
 			id: `cmd:${cmd.name}`,
-			group: cmd.source === "skill" ? t("palette.group.skill") : t("palette.group.command"),
-			icon: cmd.source === "skill" ? "⚡" : "›",
+			group: t("palette.group.command"),
+			icon: "›",
 			label: `/${cmd.name}${cmd.description ? ` — ${cmd.description}` : ""}`,
 			keywords: `${cmd.name} ${cmd.description ?? ""}`,
 			run: () => {

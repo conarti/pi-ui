@@ -1,6 +1,10 @@
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { extractSkillInvocations } from "../../shared/turn-skill-format.ts";
+import {
+	composeSkillPreviewText,
+	extractSkillInvocations,
+	splitLeadingSkillTagsPrefix,
+} from "../../shared/turn-skill-format.ts";
 import {
 	canonicalizePromptLookupText,
 	expandPromptChipSpans,
@@ -455,7 +459,8 @@ export class PromptChipRegistry {
 		inputText: string,
 		existingImages?: readonly ImageContent[],
 	): ExpandDraftResult {
-		const spans = findPromptChipSpans(inputText);
+		const { prefix: skillPrefix, remainder: bodyInput } = splitLeadingSkillTagsPrefix(inputText);
+		const spans = findPromptChipSpans(bodyInput);
 		if (spans.length === 0) {
 			return {
 				transformed: false,
@@ -464,13 +469,17 @@ export class PromptChipRegistry {
 			};
 		}
 
-		const trimmedInput = inputText.trim();
-		const stagedIdx = this.stagedDrafts.findLastIndex((s) => s.rawText === trimmedInput);
+		const trimmedInput = bodyInput.trim();
+		const normalizeSkillPrefixes = (value: string): string =>
+			value.replace(/(^|\s)\/skill:([^\s/]+)/gu, "$1/$2");
+		const stagedIdx = this.stagedDrafts.findLastIndex(
+			(s) => s.rawText === trimmedInput || normalizeSkillPrefixes(s.rawText) === trimmedInput,
+		);
 		const staged = stagedIdx !== -1 ? this.stagedDrafts.splice(stagedIdx, 1)[0] : undefined;
 		const lookupBindings = staged?.bindings ?? this.activeBindings;
 
 		const output = expandPromptChipSpans({
-			inputText,
+			inputText: bodyInput,
 			spans,
 			existingImages,
 			resolveForSpan: (span) => this.lookupKnownSpanEntry(span, lookupBindings),
@@ -488,10 +497,10 @@ export class PromptChipRegistry {
 			this.nextDraftNumber = 1;
 		}
 
-		const finalExpanded = output.expandedText.trim();
+		const finalExpandedBody = output.expandedText.trim();
 		const record: PersistedPromptChipsPayload = {
 			displayText: trimmedInput,
-			expandedText: finalExpanded,
+			expandedText: finalExpandedBody,
 			chips: output.serializedChips,
 		};
 		this.pendingPersistQueue.push(record);
@@ -499,8 +508,8 @@ export class PromptChipRegistry {
 		this.mutationVersion += 1;
 
 		const strippedDisplay = stripLeadingSkillSlashPrefix(trimmedInput).trim();
-		const strippedExpanded = stripLeadingSkillSlashPrefix(finalExpanded).trim();
-		if (strippedExpanded && strippedExpanded !== finalExpanded) {
+		const strippedExpanded = stripLeadingSkillSlashPrefix(finalExpandedBody).trim();
+		if (strippedExpanded && strippedExpanded !== finalExpandedBody) {
 			this.indexSubmittedPayload({
 				displayText: strippedDisplay,
 				expandedText: strippedExpanded,
@@ -510,7 +519,7 @@ export class PromptChipRegistry {
 
 		return {
 			transformed: true,
-			text: finalExpanded,
+			text: skillPrefix ? `${skillPrefix}${finalExpandedBody}` : finalExpandedBody,
 			images:
 				output.attachedImages.length > 0
 					? output.attachedImages
@@ -544,13 +553,17 @@ export class PromptChipRegistry {
 		hasSkills: boolean,
 		timestamp: number | string | undefined,
 	): PersistedPromptChipsPayload {
-		const normalized = hasSkills
-			? {
-					...base,
-					displayText: stripLeadingSkillSlashPrefix(base.displayText).trim(),
-					expandedText: clean,
-				}
-			: base;
+		const isDirectMatch =
+			base.expandedText === clean ||
+			canonicalizePromptLookupText(base.expandedText) === canonicalizePromptLookupText(clean);
+		const normalized =
+			hasSkills && !isDirectMatch
+				? {
+						...base,
+						displayText: stripLeadingSkillSlashPrefix(base.displayText).trim(),
+						expandedText: clean,
+					}
+				: base;
 		return timestamp !== undefined ? { ...normalized, timestamp } : normalized;
 	}
 
@@ -731,7 +744,6 @@ export function reconstructTurnPromptText(
 	registry.ensurePersistedEntriesHydrated(options?.entries);
 	const skillExtracted = extractSkillInvocations(rawPrompt, { cwd: options?.cwd });
 	if (skillExtracted.skills.length > 0) {
-		const shortTokens = skillExtracted.skills.map((s) => `/${s.name}`).join(" ");
 		const reconstructedBody = skillExtracted.userText
 			? registry
 					.reconstructSubmittedPrompt(
@@ -741,7 +753,7 @@ export function reconstructTurnPromptText(
 					)
 					.displayText.trim()
 			: "";
-		return reconstructedBody ? `${shortTokens} · ${reconstructedBody}` : shortTokens;
+		return composeSkillPreviewText(skillExtracted, reconstructedBody);
 	}
 	return registry.reconstructSubmittedPrompt(
 		rawPrompt,

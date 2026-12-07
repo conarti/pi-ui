@@ -1,8 +1,8 @@
 export {
 	getActiveComposerEditor,
-	mountComposer,
 	setActiveComposerEditor,
 } from "./composer.ts";
+export { mountComposer } from "./composer-mount.ts";
 export {
 	closeActiveComposerPopover,
 	openComposerPopover,

@@ -131,7 +131,11 @@ function buildCollapsedTaskRow(
 	return truncateToWidth(`${prefix}${summary}`, avail, "…");
 }
 
-function buildBatchFooterParts(details: SubagentBatchDetails, expanded: boolean): string[] {
+function buildBatchFooterParts(
+	details: SubagentBatchDetails,
+	expanded: boolean,
+	elapsedMs = details.elapsedMs,
+): string[] {
 	const counts = summarizeBatchTaskCounts(details.tasks);
 	const parts: string[] = [
 		t("subagent.batchProgress", { done: counts.done, total: details.tasks.length }),
@@ -140,7 +144,7 @@ function buildBatchFooterParts(details: SubagentBatchDetails, expanded: boolean)
 	if (counts.pending > 0) parts.push(t("subagent.batchPendingCount", { count: counts.pending }));
 	if (counts.failed > 0) parts.push(t("subagent.batchFailedCount", { count: counts.failed }));
 	if (counts.aborted > 0) parts.push(t("subagent.batchAbortedCount", { count: counts.aborted }));
-	parts.push(formatCompactDuration(details.elapsedMs));
+	parts.push(formatCompactDuration(elapsedMs));
 	parts.push(...formatUsageSegments(details.usage));
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
@@ -208,5 +212,5 @@ export function buildBatchBodyLines(
 		}
 	}
 	pushPersistedOutputNotice(out, details, opts.rail, opts.avail, opts.pal);
-	return appendFooterBody(out, buildBatchFooterParts(details, expanded), opts);
+	return appendFooterBody(out, buildBatchFooterParts(details, expanded, opts.elapsedMs), opts);
 }

@@ -644,10 +644,10 @@ describe("Transcript Turn Index (Sticky Prompt + Outline Rail in real Interactiv
 			const mountedTurns = preHydrationViewport.getTurns(110);
 			expect(mountedTurns).toHaveLength(1);
 			expect(mountedTurns[0]!.skills.map((s) => s.name)).toEqual(["mounted-skill"]);
-			expect(mountedTurns[0]!.userBodyText).toBe("inspect mounted turn");
-			expect(mountedTurns[0]!.reconstructedPrompt).toBe("/mounted-skill · inspect mounted turn");
-			expect(mountedTurns[0]!.previewText).toBe("/mounted-skill · inspect mounted turn");
-			expect(mountedTurns[0]!.title).toBe("/mounted-skill · inspect mounted turn");
+			expect(mountedTurns[0]!.userBodyText).toBe("/mounted-skill inspect mounted turn");
+			expect(mountedTurns[0]!.reconstructedPrompt).toBe("/mounted-skill inspect mounted turn");
+			expect(mountedTurns[0]!.previewText).toBe("/mounted-skill inspect mounted turn");
+			expect(mountedTurns[0]!.title).toBe("/mounted-skill inspect mounted turn");
 			preHydrationSession.dispose();
 		} finally {
 			rmSync(tmpCwd, { recursive: true, force: true });

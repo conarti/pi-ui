@@ -13,7 +13,15 @@ import {
 	computeAtomicWordBackwardStep,
 	computeAtomicWordForwardStep,
 	mergeAtomicTokenSegments,
+	type AtomicTokenSpan,
 } from "./composer-atomic-nav.ts";
+import {
+	findCrystallizedComposerSkillSpans,
+	mergeSortedAtomicTokenSpans,
+	resolveComposerSkillTokenName,
+	styleComposerSkillToken,
+	type EditingSkillTokenRange,
+} from "./composer-skill-chips.ts";
 import {
 	buildComposerVisualSlice,
 	decorateComposerVisualSliceWithAtomicTokens,
@@ -281,6 +289,33 @@ export function getEditorWorkingIndicatorProbe(editor: object): ComposerWorkingI
 	};
 }
 
+function readEditorEditingSkillToken(editor: object): EditingSkillTokenRange | undefined {
+	const getter = Reflect.get(editor, "getEditingSkillToken");
+	if (typeof getter !== "function") return undefined;
+	return Reflect.apply(getter, editor, []) as EditingSkillTokenRange | undefined;
+}
+
+export function findCombinedAtomicTokenSpans(
+	editor: ComposerEditorPort,
+	line: string,
+	lineIndex?: number,
+): readonly AtomicTokenSpan[] {
+	const promptSpans = getComposerHooks()?.findAtomicTokenSpans?.(line, editor);
+	const resolvedLineIndex =
+		lineIndex !== undefined
+			? lineIndex
+			: (() => {
+					const state = getEditorState(editor);
+					return state.lines[state.cursorLine] === line ? state.cursorLine : undefined;
+				})();
+	const skillSpans = findCrystallizedComposerSkillSpans(
+		line,
+		resolvedLineIndex,
+		readEditorEditingSkillToken(editor),
+	);
+	return mergeSortedAtomicTokenSpans(promptSpans, skillSpans);
+}
+
 function createAtomicWordMoveHandler(
 	editor: ComposerEditorPort,
 	direction: "backward" | "forward",
@@ -291,7 +326,7 @@ function createAtomicWordMoveHandler(
 		const state = getEditorState(editor);
 		const line = state.lines[state.cursorLine] ?? "";
 		const canScan = direction === "backward" ? state.cursorCol > 0 : state.cursorCol < line.length;
-		const spans = canScan ? getComposerHooks()?.findAtomicTokenSpans?.(line, editor) : undefined;
+		const spans = canScan ? findCombinedAtomicTokenSpans(editor, line, state.cursorLine) : undefined;
 		if (!spans || spans.length === 0) {
 			callBase(editor);
 			return;
@@ -322,8 +357,8 @@ function installWordNavHooks(editor: ComposerEditorPort): void {
 		"segment",
 		(text: string, mode: "grapheme" | "word"): Iterable<Intl.SegmentData> => {
 			const base = callBaseEditorSegment(editor, text, mode);
-			const spans = getComposerHooks()?.findAtomicTokenSpans?.(text, editor);
-			if (!spans || spans.length === 0) return base;
+			const spans = findCombinedAtomicTokenSpans(editor, text);
+			if (spans.length === 0) return base;
 			return mergeAtomicTokenSegments(base, spans, text);
 		},
 	);
@@ -581,19 +616,20 @@ export function tryDeleteAtomicChipWithSpaceCollapse(params: {
 }): boolean {
 	const { editor, direction, setPendingUndo, notifyChange } = params;
 	const hooks = getComposerHooks();
-	if (!hooks?.findAtomicTokenSpans) return false;
 	const state = getEditorState(editor);
 	const line = state.lines[state.cursorLine] ?? "";
+	const spans = findCombinedAtomicTokenSpans(editor, line, state.cursorLine);
+	if (spans.length === 0) return false;
 	const edit = computeAtomicChipSpaceCollapseDelete(
 		state.lines,
 		state.cursorLine,
 		state.cursorCol,
 		direction,
-		hooks.findAtomicTokenSpans(line, editor),
+		spans,
 	);
 	if (!edit) return false;
 
-	setPendingUndo({ hasValue: true, value: hooks.captureUndoState?.(editor) });
+	setPendingUndo({ hasValue: true, value: hooks?.captureUndoState?.(editor) });
 	try {
 		callEditorPushUndoSnapshot(editor);
 		state.lines = edit.nextLines;
@@ -685,9 +721,6 @@ export function decorateComposerBodyLine(params: {
 	readonly theme: Theme;
 }): string {
 	const hooks = getComposerHooks();
-	if (!hooks?.styleAtomicToken || !hooks.findAtomicTokenSpans) {
-		return params.rawLine;
-	}
 	const state = getEditorState(params.editor);
 	const slice = buildComposerVisualSlice(
 		state.lines,
@@ -696,14 +729,19 @@ export function decorateComposerBodyLine(params: {
 		params.visualLines,
 		params.visualIdx,
 	);
-	const styleAtomicToken = hooks.styleAtomicToken;
-	const findAtomicTokenSpans = hooks.findAtomicTokenSpans;
+	if (!slice) return params.rawLine;
+	const styleAtomicToken = hooks?.styleAtomicToken;
 	return decorateComposerVisualSliceWithAtomicTokens({
 		rawInner: params.rawLine,
 		slice,
-		findSpans: (logicalLine) => findAtomicTokenSpans(logicalLine, params.editor),
-		styleToken: ({ text, token, active }) =>
-			styleAtomicToken({ text, token, active, theme: params.theme }),
+		findSpans: (logicalLine) =>
+			findCombinedAtomicTokenSpans(params.editor, logicalLine, slice.logicalLineIndex),
+		styleToken: ({ text, token, active }) => {
+			if (resolveComposerSkillTokenName(token)) {
+				return styleComposerSkillToken({ text, token, theme: params.theme, active });
+			}
+			return styleAtomicToken ? styleAtomicToken({ text, token, active, theme: params.theme }) : text;
+		},
 	});
 }
 

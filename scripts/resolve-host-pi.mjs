@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const EXPECTED_PI_HOST_VERSION = "1.6.1";
+export const EXPECTED_PI_HOST_VERSION = "1.8.0";
 
 export const HOST_PEER_PACKAGES = [
 	"@earendil-works/pi-coding-agent",

@@ -222,6 +222,10 @@ type ToolMutationClassification =
 function classifyToolMutation(req: ToolCallPreflightRequest): ToolMutationClassification {
 	const { toolName, input, tools } = req;
 
+	if (toolName === "skill") {
+		return { mutating: false };
+	}
+
 	if (WRITE_TOOLS.has(toolName)) {
 		const targetPath = String(input?.path ?? "");
 		return {

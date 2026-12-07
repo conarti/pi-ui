@@ -109,8 +109,7 @@ describe.each(["regular", "fullscreen"] as const)(
 
 				expect(capturedFrames).toHaveLength(1);
 				expect(capturedFrames[0]!.branchUserCount).toBe(0);
-				expect(capturedFrames[0]!.screenText).toContain("/demo-skill");
-				expect(capturedFrames[0]!.screenText).toContain("/demo-skill · keep literal prefix");
+				expect(capturedFrames[0]!.screenText).toContain("/demo-skill   /demo-skill  · keep literal prefix");
 				expect(capturedFrames[0]!.screenText).toContain(capturedFrames[0]!.expectedTime);
 
 				const cards = findMountedUserCards(getActiveHostRuntime()?.chatContainer);
@@ -118,11 +117,11 @@ describe.each(["regular", "fullscreen"] as const)(
 				const resolved = resolveTurnForComponent(cards[0]!);
 				expect(resolved).toMatchObject({
 					ordinal: 1,
-					userBodyText: "/demo-skill · keep literal prefix",
+					userBodyText: "/demo-skill /demo-skill · keep literal prefix",
 				});
 				expect(resolved?.skills.map((s) => s.name)).toEqual(["demo-skill"]);
 
-				await harness.typeText("/skill:demo-skill");
+				await harness.typeText("/skill:demo-skill ");
 				await harness.submitDraft();
 				await harness.waitForIdle();
 

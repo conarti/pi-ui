@@ -10,6 +10,7 @@ import { themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	getLiveBackgroundCardDetails,
+	getRunningBackgroundElapsedMs,
 	isBackgroundRunStoppable,
 	stopBackgroundRunByUser,
 	subscribeBackgroundRun,
@@ -54,6 +55,7 @@ interface RenderCache {
 	readonly isPartial: boolean;
 	readonly isError: boolean;
 	readonly stoppable: boolean;
+	readonly footerElapsedMs: number | undefined;
 	readonly lines: readonly string[];
 	readonly stopHit?: SubagentStopHit;
 }
@@ -227,7 +229,11 @@ function appendSingleFooter(
 	opts: SingleBodyOptions,
 ): SubagentRenderedBody {
 	const parts: string[] = [formatStatusLabel(details.status)];
-	appendRunTelemetrySegments(parts, details, true);
+	appendRunTelemetrySegments(
+		parts,
+		opts.elapsedMs === undefined ? details : { ...details, elapsedMs: opts.elapsedMs },
+		true,
+	);
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
 	}
@@ -350,6 +356,25 @@ interface CacheKeySnapshot {
 	readonly isPartial: boolean;
 	readonly isError: boolean;
 	readonly stoppable: boolean;
+	readonly footerElapsedMs: number | undefined;
+}
+
+/**
+ * Holds a running footer on a whole second so 30 fps frames reuse the same `string[]` (ADR-0008).
+ */
+export function quantizeRunningFooterElapsed(elapsedMs: number): number {
+	const safe = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+	return Math.floor(safe / 1000) * 1000;
+}
+
+function resolveRunningFooterElapsed(
+	persisted: SubagentDetails | undefined,
+	details: SubagentDetails | undefined,
+	now = Date.now(),
+): number | undefined {
+	if (!isBackgroundLaunchDetails(persisted) || details?.status !== "running") return undefined;
+	const elapsedMs = getRunningBackgroundElapsedMs(details.runId, now) ?? details.elapsedMs;
+	return quantizeRunningFooterElapsed(elapsedMs);
 }
 
 function handleCardMouseEvent(
@@ -406,7 +431,8 @@ function createCachedCardComponent(
 				cache.expanded === key.expanded &&
 				cache.isPartial === key.isPartial &&
 				cache.isError === key.isError &&
-				cache.stoppable === key.stoppable
+				cache.stoppable === key.stoppable &&
+				cache.footerElapsedMs === key.footerElapsedMs
 			) {
 				return cache.lines as string[];
 			}
@@ -446,6 +472,7 @@ export function createSubagentCallComponent(
 				isPartial: state.isPartial === true,
 				isError: state.isError === true || effective?.status === "failed",
 				stoppable: false,
+				footerElapsedMs: undefined,
 			};
 		},
 		(width, pal) => ({ lines: buildHeaderLines(args, state, width, pal) }),
@@ -501,6 +528,7 @@ export function createSubagentResultComponent(
 				isPartial: options.isPartial,
 				isError: errFlag,
 				stoppable,
+				footerElapsedMs: resolveRunningFooterElapsed(persisted, details),
 			};
 		},
 		(width, pal, key) => {
@@ -524,6 +552,7 @@ export function createSubagentResultComponent(
 				avail,
 				pal,
 				stopRunId,
+				elapsedMs: key.footerElapsedMs,
 			});
 		},
 	);
@@ -563,6 +592,7 @@ export function createSubagentNotificationComponent(
 			isPartial: false,
 			isError: details?.status === "failed",
 			stoppable: false,
+			footerElapsedMs: undefined,
 		}),
 		(width, pal, key) => {
 			const safeWidth = Math.max(1, width);

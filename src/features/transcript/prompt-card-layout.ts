@@ -9,6 +9,7 @@ import {
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
+import { findInlineSkillTokenSpans } from "../../shared/skill-tokens.ts";
 import {
 	extractSkillInvocations,
 	renderStyledSkillChip,
@@ -280,6 +281,94 @@ function resolveCardSkillsAndBody(
 	return { skills: skillExtraction.skills, userText: skillExtraction.userText };
 }
 
+function interleaveInlineSkillChipsInBody(params: {
+	readonly formattedUserBody: string;
+	readonly promptChipDescriptors: readonly PromptPillDescriptor[];
+	readonly skillByName: ReadonlyMap<string, ParsedSkillInvocation>;
+	readonly theme: Theme;
+}): {
+	readonly body: string;
+	readonly descriptors: readonly PromptPillDescriptor[];
+	readonly matchedNames: ReadonlySet<string>;
+} {
+	const { formattedUserBody, promptChipDescriptors, skillByName, theme } = params;
+	if (!formattedUserBody || skillByName.size === 0) {
+		return {
+			body: formattedUserBody,
+			descriptors: promptChipDescriptors,
+			matchedNames: new Set(),
+		};
+	}
+
+	const chipRanges: Array<{
+		readonly start: number;
+		readonly end: number;
+		readonly descriptor: PromptPillDescriptor;
+	}> = [];
+	let searchPos = 0;
+	for (const desc of promptChipDescriptors) {
+		const range = desc.label ? findStyledLabelRange(formattedUserBody, desc.label, searchPos) : undefined;
+		if (!range) continue;
+		chipRanges.push({ start: range.start, end: range.end, descriptor: desc });
+		searchPos = range.end;
+	}
+
+	const knownNames = new Set(skillByName.keys());
+	const matchedNames = new Set<string>();
+	const descriptors: PromptPillDescriptor[] = [];
+	let out = "";
+	let cursor = 0;
+	let occIdx = 0;
+
+	const appendPlainSegment = (segment: string): void => {
+		if (!segment) return;
+		const spans = findInlineSkillTokenSpans(segment, {
+			knownSkillNames: knownNames,
+			skipCodeFences: true,
+			skipSkillTags: false,
+			excludePos0Collisions: false,
+		});
+		if (spans.length === 0) {
+			out += segment;
+			return;
+		}
+		let segPos = 0;
+		for (const span of spans) {
+			if (span.start > segPos) out += segment.slice(segPos, span.start);
+			const skill = skillByName.get(span.name);
+			if (skill) {
+				matchedNames.add(skill.name);
+				const rendered = renderStyledSkillChip(skill.name, theme);
+				out += rendered.styled;
+				descriptors.push({
+					id: `${skill.id}:inline-${occIdx}`,
+					label: rendered.plainLabel,
+					onClick: (sx, sy) => toggleSkillPreviewPopup(skill, sx, sy),
+				});
+				occIdx += 1;
+			} else {
+				out += span.raw;
+			}
+			segPos = span.end;
+		}
+		if (segPos < segment.length) out += segment.slice(segPos);
+	};
+
+	for (const range of chipRanges) {
+		if (range.start > cursor) {
+			appendPlainSegment(formattedUserBody.slice(cursor, range.start));
+		}
+		out += formattedUserBody.slice(range.start, range.end);
+		descriptors.push(range.descriptor);
+		cursor = range.end;
+	}
+	if (cursor < formattedUserBody.length) {
+		appendPlainSegment(formattedUserBody.slice(cursor));
+	}
+
+	return { body: out, descriptors, matchedNames };
+}
+
 function buildFormattedPromptContent(
 	cleanRaw: string,
 	theme: Theme,
@@ -289,18 +378,6 @@ function buildFormattedPromptContent(
 ): { readonly formattedText: string; readonly pillDescriptors: readonly PromptPillDescriptor[] } {
 	const formatter = getPromptPillFormatter();
 	const { skills, userText } = resolveCardSkillsAndBody(cleanRaw, options, Boolean(formatter));
-	const skillDescriptors: PromptPillDescriptor[] = [];
-	const styledSkills: string[] = [];
-
-	for (const skill of skills) {
-		const renderedSkill = renderStyledSkillChip(skill.name, theme);
-		styledSkills.push(renderedSkill.styled);
-		skillDescriptors.push({
-			id: skill.id,
-			label: renderedSkill.plainLabel,
-			onClick: (sx, sy) => toggleSkillPreviewPopup(skill, sx, sy),
-		});
-	}
 
 	let formattedUserBody = userText;
 	let promptChipDescriptors: readonly PromptPillDescriptor[] = [];
@@ -321,15 +398,40 @@ function buildFormattedPromptContent(
 		}
 	}
 
-	const skillPrefix = styledSkills.join(" ");
+	const skillByName = new Map<string, ParsedSkillInvocation>();
+	for (const skill of skills) {
+		if (!skillByName.has(skill.name)) skillByName.set(skill.name, skill);
+	}
+
+	const interleaved = interleaveInlineSkillChipsInBody({
+		formattedUserBody,
+		promptChipDescriptors,
+		skillByName,
+		theme,
+	});
+
+	const leadingDescriptors: PromptPillDescriptor[] = [];
+	const styledLeadingSkills: string[] = [];
+	for (const skill of skills) {
+		if (interleaved.matchedNames.has(skill.name)) continue;
+		const renderedSkill = renderStyledSkillChip(skill.name, theme);
+		styledLeadingSkills.push(renderedSkill.styled);
+		leadingDescriptors.push({
+			id: skill.id,
+			label: renderedSkill.plainLabel,
+			onClick: (sx, sy) => toggleSkillPreviewPopup(skill, sx, sy),
+		});
+	}
+
+	const skillPrefix = styledLeadingSkills.join(" ");
 	const formattedText =
-		skillPrefix && formattedUserBody
-			? `${skillPrefix} ${formattedUserBody}`
-			: skillPrefix || formattedUserBody;
+		skillPrefix && interleaved.body
+			? `${skillPrefix} ${interleaved.body}`
+			: skillPrefix || interleaved.body;
 
 	return {
 		formattedText,
-		pillDescriptors: [...skillDescriptors, ...promptChipDescriptors],
+		pillDescriptors: [...leadingDescriptors, ...interleaved.descriptors],
 	};
 }
 

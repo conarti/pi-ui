@@ -379,6 +379,7 @@ export const EN_MESSAGES = {
 	"transcript.error": "Error: {message}",
 	"transcript.action.open": "[Open]",
 	"transcript.action.copy": "[Copy]",
+	"transcript.action.remove": "[Remove]",
 	"transcript.action.copied": "✓ Copied",
 	"transcript.action.copyTsv": "[Copy TSV]",
 	"transcript.action.copyCsv": "[Copy CSV]",

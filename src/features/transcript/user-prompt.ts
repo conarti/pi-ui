@@ -20,6 +20,10 @@ import {
 	type TurnCardComponent,
 } from "../../shared/turn-session.ts";
 import {
+	formatSkillCopyToken,
+	getActiveSkillCatalog,
+} from "../../shared/skill-tokens.ts";
+import {
 	extractSkillInvocations,
 	formatTurnTime,
 	sanitizeTurnText,
@@ -291,10 +295,11 @@ function installSkillInvocationCardHooks(): void {
 			const sb = readSkillBlock(self);
 			if (!sb?.name || sb.userMessage) return undefined;
 			const skillName = String(sb.name).trim();
-			return handleTranscriptPromptCardMouse(
-				self,
-				args[0] as TuiMouseEvent,
-				() => `/skill:${skillName}`,
+			return handleTranscriptPromptCardMouse(self, args[0] as TuiMouseEvent, () =>
+				formatSkillCopyToken(skillName, {
+					atPositionZero: true,
+					collidingCommandNames: getActiveSkillCatalog().collidingCommandNames,
+				}),
 			);
 		},
 	);

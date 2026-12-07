@@ -45,8 +45,8 @@ describe("projectBranchTurns (pure in-process Turn projection)", () => {
 			id: "u1",
 			ordinal: 1,
 			userBodyText: "/tdd · [📋 Pasted #1 · 5 lines]",
-			reconstructedPrompt: "/tdd · /tdd · [📋 Pasted #1 · 5 lines]",
-			previewText: "/tdd · /tdd · [📋 Pasted #1 · 5 lines]",
+			reconstructedPrompt: "/tdd · [📋 Pasted #1 · 5 lines]",
+			previewText: "/tdd · [📋 Pasted #1 · 5 lines]",
 			formattedTime: "25 Nov, 19:56",
 		});
 		expect(turns[0]!.skills.map((skill) => skill.name)).toEqual(["tdd"]);
@@ -160,7 +160,7 @@ describe("createTurnSession (pure branch and pending Turn reconciliation)", () =
 			expect(withPending[1]).toMatchObject({
 				ordinal: 2,
 				userBodyText: "Second prompt",
-				reconstructedPrompt: "/tdd · Second prompt",
+				reconstructedPrompt: "/tdd Second prompt",
 				formattedTime: "10:05",
 			});
 			expect(withPending[1]!.skills.map((skill) => skill.name)).toEqual(["tdd"]);

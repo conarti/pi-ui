@@ -46,6 +46,7 @@ export interface SubagentFooterRenderOptions {
 	readonly avail: number;
 	readonly pal: CardPalette;
 	readonly stopRunId?: string;
+	readonly elapsedMs?: number;
 }
 
 export function appendFooterBody(

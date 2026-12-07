@@ -1218,16 +1218,17 @@ describe("Issue #44 — Composer parity, popovers, Shortcuts Bar, queue, chips &
 			await harness.mouseClick(closeSkillBtn.col + 1, closeSkillBtn.row);
 			expect(harness.screen().text()).not.toContain("RETRO_SECRET_RULE_LINE_1");
 
-			/* Клик по [Edit · Alt+↑] возвращает чистый /skill:retro + живой чип без 300 строк <skill> XML */
+			/* Clicking [Edit · Alt+↑] restores clean /retro + live chip without <skill> XML */
 			const editBtn = harness.screen().findText("[Edit · Alt+↑]")!;
 			await harness.mouseClick(editBtn.col + 2, editBtn.row);
 			const restoredDraft = getActiveComposerEditor()!.getText();
-			expect(restoredDraft).toContain("/skill:retro");
+			expect(restoredDraft).toContain("/retro");
+			expect(restoredDraft).not.toContain("/skill:retro");
 			expect(restoredDraft).toContain("[📋 Pasted #1 · 4 lines]");
 			expect(restoredDraft).toContain("review sprint");
 			expect(restoredDraft).not.toContain("<skill");
 
-			/* Снова ставим в очередь и завершаем ход */
+			/* Re-queue and complete the first turn */
 			await harness.pressKey("\x1b\r");
 			await harness.flush();
 			const msg1 = fauxAssistantMessage("First finished.");
@@ -1237,20 +1238,20 @@ describe("Issue #44 — Composer parity, popovers, Shortcuts Bar, queue, chips &
 			await firstTurn;
 			await harness.waitForIdle();
 
-			/* Проверяем /tree: показывает /retro · [📋 Pasted #1 · 4 lines] review sprint без <skill> */
+			/* /tree displays clean inline /retro [📋 Pasted #1 · 4 lines] review sprint without <skill> XML */
 			await harness.pressKey("\x1b");
 			await harness.pressKey("\x1b");
 			const treeText = harness.screen().text();
-			expect(treeText).toContain("/retro · [📋 Pasted #1 · 4 lines] review sprint");
+			expect(treeText).toContain("/retro [📋 Pasted #1 · 4 lines] review sprint");
 			expect(treeText).not.toContain("<skill");
 			await harness.pressKey("\x1b");
 
-			/* Проверяем /fork: также показывает очищенный текст промпта со скиллом и чипом */
+			/* /fork displays the same clean inline prompt with skill and chip */
 			await harness.typeText("/fork");
 			await harness.pressKey("\r");
 			await harness.flush();
 			const forkText = harness.screen().text();
-			expect(forkText).toContain("/retro · [📋 Pasted #1 · 4 lines] review sprint");
+			expect(forkText).toContain("/retro [📋 Pasted #1 · 4 lines] review sprint");
 			expect(forkText).not.toContain("<skill");
 			await harness.pressKey("\x1b");
 		} finally {
