@@ -35,6 +35,7 @@ import {
 	confirmSkillAwareComposerAutocomplete,
 	createSkillAwareAutocompleteProvider,
 	isTypingOrBackspaceForSkillToken,
+	tryHandleComposerSkillChipClick,
 	type EditingSkillTokenRange,
 } from "./composer-skill-chips.ts";
 import {
@@ -763,22 +764,30 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		}
 
 		const borderResult = core.resolveComposerBorderMouseAction({
-			event,
-			bottomBorderRow,
-			topHits: this.topHits,
-			bottomHits: this.bottomHits,
+			event, bottomBorderRow, topHits: this.topHits, bottomHits: this.bottomHits,
 		});
 		if (borderResult) return borderResult;
 
-		const bodyResult = core.resolveComposerBodyOrMarginMouseAction({
-			event,
-			visibleRows,
-			leftOffset,
-			innerWidth,
-			hoverStateChanged,
-			onBodyClick: () => {
-				this.manualScrollActive = false;
+		const skillChipClick = tryHandleComposerSkillChipClick({
+			editor: this, event, leftOffset, visibleRows, scrollOffset: ei.getEditorScrollOffset(this),
+			lines: ei.getEditorState(this).lines, visualLines,
+			editingToken: this.editingSkillToken, cwd: this.deps.ctx.cwd,
+			onRemoveSpan: (nextLines, lineIdx, nextCol, undoSnap) => {
+				this.editingSkillToken = undefined;
+				this.setTextWithUndoSnapshot(nextLines.join("\n"), undoSnap);
+				const st = ei.getEditorState(this);
+				st.cursorLine = Math.max(0, Math.min(st.lines.length - 1, lineIdx));
+				ei.callEditorSetCursorCol(this, nextCol);
+				this.tui.requestRender();
 			},
+		});
+		if (skillChipClick) {
+			return { handled: true, focus: true, render: skillChipClick === "click" };
+		}
+
+		const bodyResult = core.resolveComposerBodyOrMarginMouseAction({
+			event, visibleRows, leftOffset, innerWidth, hoverStateChanged,
+			onBodyClick: () => { this.manualScrollActive = false; },
 			onEmptyPlaceholderClick: () =>
 				this.isDraftCompletelyEmpty() && port.dispatchComposerEmptyPlaceholderClick(this),
 		});
@@ -789,11 +798,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		const superResult = super.handleMouse({ ...event, x: translatedX, width: translatedWidth });
 		if (event.type === "click") {
 			this.emitPointerOrCursorChange({
-				x: event.x,
-				y: event.y,
-				screenX: event.screenX,
-				screenY: event.screenY,
-				width: totalWidth,
+				x: event.x, y: event.y, screenX: event.screenX, screenY: event.screenY, width: totalWidth,
 			});
 		}
 		return hoverStateChanged

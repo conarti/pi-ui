@@ -6,12 +6,19 @@ import {
 	type AutocompleteProvider,
 } from "@earendil-works/pi-tui";
 import { getThemeSurfacePalette, mixRgb, themeBgRgb, themeFgRgb } from "../../shared/ansi.ts";
+import { getComposerHooks, type ComposerEditorPort } from "../../shared/composer-port.ts";
 import {
 	findInlineSkillTokenSpans,
 	getActiveSkillCatalog,
 	type LoadedSkillSummary,
 } from "../../shared/skill-tokens.ts";
+import { shortenSkillPath, type ParsedSkillInvocation } from "../../shared/turn-skill-format.ts";
+import { toggleSkillPreviewPopup } from "../transcript/index.ts";
 import type { AtomicTokenSpan } from "./composer-atomic-nav.ts";
+import {
+	hitTestComposerSpanAtMouse,
+	type ComposerVisualLineEntry,
+} from "./composer-draft-core.ts";
 import { getActiveInteractiveMode } from "./session-queues.ts";
 
 export interface EditingSkillTokenRange {
@@ -435,4 +442,162 @@ export function styleComposerSkillToken(params: {
 	}
 
 	return themeBgRgb(theme, bg, themeFgRgb(theme, fg, display));
+}
+
+export interface ClickedComposerSkillChip {
+	readonly skill: ParsedSkillInvocation;
+	readonly lineIndex: number;
+	readonly start: number;
+	readonly end: number;
+}
+
+export function hitTestComposerSkillChipClick(params: {
+	readonly mouseX: number;
+	readonly mouseY: number;
+	readonly leftOffset: number;
+	readonly visibleRows: number;
+	readonly scrollOffset: number;
+	readonly lines: readonly string[];
+	readonly visualLines: readonly ComposerVisualLineEntry[];
+	readonly editingToken: EditingSkillTokenRange | undefined;
+	readonly cwd: string;
+}): ClickedComposerSkillChip | undefined {
+	const {
+		mouseX,
+		mouseY,
+		leftOffset,
+		visibleRows,
+		scrollOffset,
+		lines,
+		visualLines,
+		editingToken,
+		cwd,
+	} = params;
+	const vl = visualLines[scrollOffset + (mouseY - 1)];
+	if (!vl) return undefined;
+	const hit = hitTestComposerSpanAtMouse({
+		mouseX,
+		mouseY,
+		leftOffset,
+		visibleRows,
+		scrollOffset,
+		lines,
+		visualLines,
+		findSpans: (logicalLine) =>
+			findCrystallizedComposerSkillSpans(logicalLine, vl.logicalLine, editingToken),
+	});
+	if (!hit) return undefined;
+	const token = (lines[vl.logicalLine] ?? "").slice(hit.span.start, hit.span.end);
+	const skillName = resolveComposerSkillTokenName(token);
+	if (!skillName) return undefined;
+	const summary = getActiveSkillCatalog().skillsByName.get(skillName);
+	if (!summary) return undefined;
+	return {
+		lineIndex: vl.logicalLine,
+		start: hit.span.start,
+		end: hit.span.end,
+		skill: {
+			id: `composer-skill:${vl.logicalLine}:${hit.span.start}:${skillName}`,
+			name: skillName,
+			location: summary.filePath || undefined,
+			shortLocation: shortenSkillPath(summary.filePath, cwd),
+			body: "",
+			lineCount: 0,
+		},
+	};
+}
+
+export function computeRemoveComposerSkillChipEdit(
+	lines: readonly string[],
+	lineIndex: number,
+	start: number,
+	end: number,
+): { readonly nextLines: string[]; readonly nextCursorCol: number } | undefined {
+	const line = lines[lineIndex];
+	if (line === undefined || start < 0 || end > line.length || start >= end) return undefined;
+	const hasLeadSpace = start > 0 && line[start - 1] === " ";
+	const hasTrailSpace = end < line.length && line[end] === " ";
+	const nextLines = [...lines];
+	if (hasLeadSpace && hasTrailSpace) {
+		nextLines[lineIndex] = `${line.slice(0, start)}${line.slice(end + 1)}`;
+		return { nextLines, nextCursorCol: start };
+	}
+	if (!hasLeadSpace && hasTrailSpace) {
+		nextLines[lineIndex] = `${line.slice(0, start)}${line.slice(end + 1)}`;
+		return { nextLines, nextCursorCol: start };
+	}
+	if (hasLeadSpace && !hasTrailSpace) {
+		nextLines[lineIndex] = `${line.slice(0, start - 1)}${line.slice(end)}`;
+		return { nextLines, nextCursorCol: start - 1 };
+	}
+	nextLines[lineIndex] = `${line.slice(0, start)}${line.slice(end)}`;
+	return { nextLines, nextCursorCol: start };
+}
+
+export function tryHandleComposerSkillChipClick(params: {
+	readonly editor: ComposerEditorPort;
+	readonly event: {
+		readonly type: string;
+		readonly button?: string;
+		readonly x: number;
+		readonly y: number;
+		readonly screenX?: number;
+		readonly screenY?: number;
+	};
+	readonly leftOffset: number;
+	readonly visibleRows: number;
+	readonly scrollOffset: number;
+	readonly lines: readonly string[];
+	readonly visualLines: readonly ComposerVisualLineEntry[];
+	readonly editingToken: EditingSkillTokenRange | undefined;
+	readonly cwd: string;
+	readonly onRemoveSpan: (
+		nextLines: string[],
+		lineIndex: number,
+		nextCursorCol: number,
+		undoSnapshot: unknown,
+	) => void;
+}): "press" | "click" | false {
+	const isLeftPressOrClick =
+		params.event.button === "left" &&
+		(params.event.type === "press" || params.event.type === "click");
+	if (!isLeftPressOrClick || params.editor.isShowingAutocomplete()) {
+		return false;
+	}
+	const hit = hitTestComposerSkillChipClick({
+		mouseX: params.event.x,
+		mouseY: params.event.y,
+		leftOffset: params.leftOffset,
+		visibleRows: params.visibleRows,
+		scrollOffset: params.scrollOffset,
+		lines: params.lines,
+		visualLines: params.visualLines,
+		editingToken: params.editingToken,
+		cwd: params.cwd,
+	});
+	if (!hit) return false;
+	if (params.event.type === "press") return "press";
+	toggleSkillPreviewPopup(
+		hit.skill,
+		params.event.screenX ?? params.event.x,
+		params.event.screenY ?? params.event.y,
+		{
+			onRemove: () => {
+				const edit = computeRemoveComposerSkillChipEdit(
+					params.editor.getLines(),
+					hit.lineIndex,
+					hit.start,
+					hit.end,
+				);
+				if (!edit) return;
+				params.onRemoveSpan(
+					edit.nextLines,
+					hit.lineIndex,
+					edit.nextCursorCol,
+					getComposerHooks()?.captureUndoState?.(params.editor),
+				);
+			},
+		},
+	);
+	return "click";
 }
