@@ -10,6 +10,7 @@ import {
 import {
 	isKeyRelease,
 	matchesKey,
+	type AutocompleteProvider,
 	type EditorTheme,
 	type TUI,
 	type TuiMouseEvent,
@@ -23,14 +24,19 @@ import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import {
 	isSlotOwnedByPiUi,
-	PI_UI_OWNER_ID,
-	registerSlotOwnershipChangeListener,
 } from "../slot-arbitration/index.ts";
-import { hasSessionAction, registerSessionActions, runAppAction } from "../../shared/ui-action-bridge.ts";
+import { runAppAction } from "../../shared/ui-action-bridge.ts";
 import { sanitizePromptDraftOrHistoryText } from "../prompt-chips/index.ts";
 import { computeChipAutoSpaceInsertion } from "./composer-atomic-nav.ts";
 import * as core from "./composer-draft-core.ts";
 import * as ei from "./composer-editor-internals.ts";
+import {
+	computeNextEditingSkillToken,
+	confirmSkillAwareComposerAutocomplete,
+	createSkillAwareAutocompleteProvider,
+	isTypingOrBackspaceForSkillToken,
+	type EditingSkillTokenRange,
+} from "./composer-skill-chips.ts";
 import {
 	fitExactComposerWidth,
 	renderComposerBottomBorder,
@@ -41,13 +47,11 @@ import {
 import { closeActiveComposerPopover, openComposerPopover } from "./composer-popovers.ts";
 import {
 	hasQueuedMidTurnMessages,
-	installMidTurnQueueUi,
 	resolveComposerMidTurnInput,
 	sendNowDraftMidTurn,
 	sendNowTopQueuedMidTurnItem,
 	tryRouteMidTurnSubmitToFollowUp,
 } from "./mid-turn-queue.ts";
-import { bindComposerWorkingIndicator } from "./working-indicator.ts";
 
 export {
 	COMPOSER_PLACEHOLDER,
@@ -90,6 +94,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 	private lastQueuedAt = 0;
 	private explicitSteerInFlight = false;
 	private pendingPasteStartPrefix = "";
+	private editingSkillToken: EditingSkillTokenRange | undefined;
 
 	constructor(
 		tui: TUI,
@@ -283,6 +288,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 
 	override setText(text: string): void {
 		this.manualScrollActive = false;
+		this.editingSkillToken = undefined;
 		super.setText(sanitizePromptDraftOrHistoryText(text, { cwd: this.deps.ctx.cwd }));
 	}
 
@@ -479,6 +485,14 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		}
 	}
 
+	getEditingSkillToken(): EditingSkillTokenRange | undefined {
+		return this.editingSkillToken;
+	}
+
+	override setAutocompleteProvider(provider: AutocompleteProvider): void {
+		super.setAutocompleteProvider(createSkillAwareAutocompleteProvider(provider));
+	}
+
 	override handleInput(rawData: string): void {
 		this.manualScrollActive = false;
 		const inPaste = ei.isEditorInPaste(this);
@@ -488,24 +502,52 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		if (!inPaste && data.length === 0) return;
 
 		if (inPaste) {
+			this.editingSkillToken = undefined;
 			ei.handleComposerInPasteInput(this, data, () => this.emitPointerOrCursorChange("clear-pointer"));
 			return;
 		}
 		if (this.handleComposerShortcuts(data) || port.dispatchComposerInterceptInput(data, this)) return;
-		if (this.tryHandleChipDelete(data)) return;
+		if (this.tryHandleChipDelete(data)) { this.editingSkillToken = undefined; return; }
 		if (data.includes("\x1b[200~")) {
+			this.editingSkillToken = undefined;
 			ei.callBaseEditorHandleInput(this, data);
+			this.emitPointerOrCursorChange("clear-pointer");
+			return;
+		}
+
+		if (
+			this.isShowingAutocomplete() &&
+			this.matchesKeybinding(data, "tui.select.confirm") &&
+			confirmSkillAwareComposerAutocomplete({
+				editor: this,
+				clearEditingSkillToken: () => { this.editingSkillToken = undefined; },
+				notifyChange: () => this.onChange?.(this.getText()),
+				confirmBase: () => "none",
+			}) === "applied"
+		) {
 			this.emitPointerOrCursorChange("clear-pointer");
 			return;
 		}
 
 		const midTurn = resolveComposerMidTurnInput({
 			host: this, data, hasBlockingModal: hasBlockingModalOverlay(this.tui),
-			confirmAutocomplete: () => this.confirmAutocomplete(), lastQueuedAt: this.lastQueuedAt,
+			confirmAutocomplete: () => confirmSkillAwareComposerAutocomplete({
+				editor: this,
+				clearEditingSkillToken: () => { this.editingSkillToken = undefined; },
+				notifyChange: () => this.onChange?.(this.getText()),
+				confirmBase: () => this.confirmAutocomplete(),
+			}),
+			lastQueuedAt: this.lastQueuedAt,
 		});
 		if (midTurn.kind === "autocomplete-applied") { this.emitPointerOrCursorChange("clear-pointer"); return; }
 		if (this.applyEnterDecision(midTurn.decision)) return;
 
+		const wasShowingAutocomplete = this.isShowingAutocomplete();
+		const isTab = this.matchesKeybinding(data, "tui.input.tab");
+		const wasTyping = isTypingOrBackspaceForSkillToken(
+			data,
+			this.matchesKeybinding(data, "tui.editor.deleteCharBackward"),
+		);
 		const savedShortcut = this.onExtensionShortcut;
 		this.onExtensionShortcut = undefined;
 		try {
@@ -513,6 +555,14 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		} finally {
 			this.onExtensionShortcut = savedShortcut;
 		}
+		const state = ei.getEditorState(this);
+		this.editingSkillToken =
+			wasShowingAutocomplete && isTab && !this.isShowingAutocomplete()
+				? undefined
+				: computeNextEditingSkillToken({
+						editor: this, lines: state.lines, cursorLine: state.cursorLine, cursorCol: state.cursorCol,
+						current: this.editingSkillToken, wasTypingInput: wasTyping, isShowingAutocomplete: this.isShowingAutocomplete(),
+					});
 		this.emitPointerOrCursorChange("clear-pointer");
 	}
 
@@ -750,57 +800,4 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 			? { ...(superResult ?? { handled: true }), handled: true, render: true }
 			: superResult;
 	}
-}
-
-export function mountComposer(pi: ExtensionAPI, ctx: ExtensionContext): void {
-	if (ctx.mode !== "tui" || !ctx.hasUI) return;
-	installMidTurnQueueUi(() => ctx.ui.theme);
-	bindComposerWorkingIndicator(ctx);
-
-	let disposeComposerActions: (() => void) | undefined;
-	const clearComposerActions = () => {
-		disposeComposerActions?.();
-		disposeComposerActions = undefined;
-	};
-
-	const previousFactory = ei.resolveUpstreamEditorFactory(pi, ctx);
-	const factory: NonNullable<ei.EditorFactory> = (
-		tui: TUI,
-		editorTheme: EditorTheme,
-		keybindings: KeybindingsManager,
-	) => {
-		clearComposerActions();
-		const deps: PiUiComposerDeps = { pi, ctx, getTheme: () => ctx.ui.theme };
-		const existing = previousFactory?.(tui, editorTheme, keybindings);
-		const editor =
-			existing instanceof PiUiComposerEditor
-				? (existing.updateDeps(deps), existing)
-				: new PiUiComposerEditor(tui, editorTheme, keybindings, deps);
-		setActiveComposerEditor(editor);
-		const disposeActions = registerSessionActions({
-			...(hasSessionAction("requestRender") ? {} : { requestRender: () => tui.requestRender() }),
-			runAppAction: (actionId: string): boolean => {
-				const handler = editor.actionHandlers.get(actionId as AppKeybinding);
-				if (typeof handler === "function") {
-					handler();
-					return true;
-				}
-				return false;
-			},
-		});
-		disposeComposerActions = disposeActions;
-		editor.bindSessionActions(disposeActions);
-		return editor;
-	};
-	ei.tagComposerFactoryOrigin(factory, previousFactory);
-
-	registerSlotOwnershipChangeListener("composer.editorSlot", (slotId, ownerId) => {
-		if (slotId !== "editor") return;
-		if (ownerId !== PI_UI_OWNER_ID) {
-			clearComposerActions();
-			getActiveComposerEditor()?.dispose();
-			setActiveComposerEditor(undefined);
-		}
-	});
-	ctx.ui.setEditorComponent(factory);
 }

@@ -1,0 +1,438 @@
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import {
+	Editor,
+	fuzzyFilter,
+	type AutocompleteItem,
+	type AutocompleteProvider,
+} from "@earendil-works/pi-tui";
+import { getThemeSurfacePalette, mixRgb, themeBgRgb, themeFgRgb } from "../../shared/ansi.ts";
+import {
+	findInlineSkillTokenSpans,
+	getActiveSkillCatalog,
+	type LoadedSkillSummary,
+} from "../../shared/skill-tokens.ts";
+import type { AtomicTokenSpan } from "./composer-atomic-nav.ts";
+import { getActiveInteractiveMode } from "./session-queues.ts";
+
+export interface EditingSkillTokenRange {
+	readonly line: number;
+	readonly start: number;
+	readonly end: number;
+}
+
+export interface SlashTriggerMatch {
+	readonly prefix: string;
+	readonly query: string;
+}
+
+const POS0_SLASH_RE = /^\s*(\/([^\s/]*))$/u;
+const INLINE_SLASH_RE = /(?:^|\s)(\/([^\s/]*))$/u;
+const PATH_OR_URL_SLASH_RE = /(?:[^\s]\/[^\s]*|\/[^\s]*\/[^\s]*)$/u;
+const SKILL_VALUE_PREFIX = "skill:";
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null;
+}
+
+export function isPositionZeroSlashContext(
+	lines: readonly string[],
+	cursorLine: number,
+	cursorCol: number,
+): SlashTriggerMatch | undefined {
+	if (cursorLine !== 0) return undefined;
+	const beforeCursor = (lines[0] ?? "").slice(0, cursorCol);
+	const match = POS0_SLASH_RE.exec(beforeCursor);
+	if (!match) return undefined;
+	return { prefix: match[1] ?? "/", query: match[2] ?? "" };
+}
+
+export function matchesInlineSkillSlashContext(
+	lines: readonly string[],
+	cursorLine: number,
+	cursorCol: number,
+): SlashTriggerMatch | undefined {
+	if (isPositionZeroSlashContext(lines, cursorLine, cursorCol)) return undefined;
+	const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
+	const match = INLINE_SLASH_RE.exec(beforeCursor);
+	if (!match) return undefined;
+	return { prefix: match[1] ?? "/", query: match[2] ?? "" };
+}
+
+function isPathOrUrlSlashContext(beforeCursor: string): boolean {
+	return PATH_OR_URL_SLASH_RE.test(beforeCursor);
+}
+
+function readHostEnableSkillCommands(baseProvider?: AutocompleteProvider): boolean {
+	const mode = getActiveInteractiveMode();
+	const settingsMgr = isObjectRecord(mode) ? Reflect.get(mode, "settingsManager") : undefined;
+	const getter = isObjectRecord(settingsMgr)
+		? Reflect.get(settingsMgr, "getEnableSkillCommands")
+		: undefined;
+	if (typeof getter === "function") {
+		return Boolean(Reflect.apply(getter, settingsMgr, []));
+	}
+	/* Fallback before first InteractiveMode hook capture: check if baseProvider carries any skill: commands */
+	const catalog = getActiveSkillCatalog();
+	if (catalog.skillsByName.size > 0 && isObjectRecord(baseProvider)) {
+		const commands = Reflect.get(baseProvider, "commands");
+		if (Array.isArray(commands)) {
+			const hasAnySkillCmd = commands.some(
+				(cmd) =>
+					isObjectRecord(cmd) &&
+					typeof cmd.name === "string" &&
+					cmd.name.startsWith(SKILL_VALUE_PREFIX),
+			);
+			return hasAnySkillCmd;
+		}
+	}
+	return true;
+}
+
+export function isSkillCommandsAutocompleteEnabled(baseProvider?: AutocompleteProvider): boolean {
+	return readHostEnableSkillCommands(baseProvider);
+}
+
+function filterSkillSuggestions(
+	skills: readonly LoadedSkillSummary[],
+	rawQuery: string,
+): AutocompleteItem[] {
+	const query = rawQuery.trim();
+	const strippedQuery = query.toLowerCase().startsWith(SKILL_VALUE_PREFIX)
+		? query.slice(SKILL_VALUE_PREFIX.length)
+		: query;
+
+	const matched = !strippedQuery
+		? [...skills]
+		: fuzzyFilter([...skills], strippedQuery, (skill) => `${skill.name} skill:${skill.name}`);
+
+	return matched.map((skill) => ({
+		value: `${SKILL_VALUE_PREFIX}${skill.name}`,
+		label: skill.name,
+		...(skill.description ? { description: skill.description } : {}),
+	}));
+}
+
+function cleanPositionZeroSkillItems(
+	baseItems: readonly AutocompleteItem[],
+	query: string,
+	skillsEnabled: boolean,
+): AutocompleteItem[] {
+	const out: AutocompleteItem[] = [];
+	const seenSkillNames = new Set<string>();
+
+	for (const item of baseItems) {
+		if (item.value.startsWith(SKILL_VALUE_PREFIX)) {
+			if (!skillsEnabled) continue;
+			const name = item.value.slice(SKILL_VALUE_PREFIX.length);
+			seenSkillNames.add(name);
+			out.push({
+				...item,
+				label: name,
+			});
+		} else {
+			out.push(item);
+		}
+	}
+
+	if (skillsEnabled) {
+		const skills = [...getActiveSkillCatalog().skillsByName.values()];
+		for (const candidate of filterSkillSuggestions(skills, query)) {
+			const name = candidate.value.slice(SKILL_VALUE_PREFIX.length);
+			if (seenSkillNames.has(name)) continue;
+			seenSkillNames.add(name);
+			out.push(candidate);
+		}
+	}
+
+	return out;
+}
+
+function applySkillCompletion(
+	lines: string[],
+	cursorLine: number,
+	cursorCol: number,
+	skillName: string,
+	prefix: string,
+): { lines: string[]; cursorLine: number; cursorCol: number } {
+	const line = lines[cursorLine] ?? "";
+	const prefixStart = Math.max(0, cursorCol - prefix.length);
+	const beforePrefix = line.slice(0, prefixStart);
+	const afterCursor = line.slice(cursorCol);
+
+	const atPositionZero = cursorLine === 0 && beforePrefix.trim().length === 0;
+	const colliding =
+		atPositionZero && getActiveSkillCatalog().collidingCommandNames.has(skillName);
+	const logicalToken = colliding ? `/skill:${skillName}` : `/${skillName}`;
+	const hasTrailingSpace = afterCursor.startsWith(" ");
+	const inserted = hasTrailingSpace ? logicalToken : `${logicalToken} `;
+	const nextLines = [...lines];
+	nextLines[cursorLine] = `${beforePrefix}${inserted}${afterCursor}`;
+	return {
+		lines: nextLines,
+		cursorLine,
+		cursorCol: prefixStart + logicalToken.length + 1,
+	};
+}
+
+export function createSkillAwareAutocompleteProvider(
+	baseProvider: AutocompleteProvider,
+): AutocompleteProvider {
+	return {
+		get triggerCharacters() {
+			return baseProvider.triggerCharacters;
+		},
+
+		async getSuggestions(lines, cursorLine, cursorCol, options) {
+			const beforeCursor = (lines[cursorLine] ?? "").slice(0, cursorCol);
+			const skillsEnabled = isSkillCommandsAutocompleteEnabled(baseProvider);
+
+			const pos0 = isPositionZeroSlashContext(lines, cursorLine, cursorCol);
+			if (pos0) {
+				const baseRes = await baseProvider.getSuggestions(lines, cursorLine, cursorCol, options);
+				const items = cleanPositionZeroSkillItems(baseRes?.items ?? [], pos0.query, skillsEnabled);
+				if (items.length === 0) return null;
+				return { prefix: baseRes?.prefix ?? pos0.prefix, items };
+			}
+
+			const inline = matchesInlineSkillSlashContext(lines, cursorLine, cursorCol);
+			if (inline) {
+				if (!skillsEnabled) {
+					return options.force
+						? baseProvider.getSuggestions(lines, cursorLine, cursorCol, options)
+						: null;
+				}
+				const skills = [...getActiveSkillCatalog().skillsByName.values()];
+				const items = filterSkillSuggestions(skills, inline.query);
+				if (items.length > 0) {
+					return { prefix: inline.prefix, items };
+				}
+				return options.force
+					? baseProvider.getSuggestions(lines, cursorLine, cursorCol, options)
+					: null;
+			}
+
+			if (!options.force && isPathOrUrlSlashContext(beforeCursor)) {
+				return null;
+			}
+
+			return baseProvider.getSuggestions(lines, cursorLine, cursorCol, options);
+		},
+
+		applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
+			if (item.value.startsWith(SKILL_VALUE_PREFIX)) {
+				const skillName = item.value.slice(SKILL_VALUE_PREFIX.length);
+				return applySkillCompletion(lines, cursorLine, cursorCol, skillName, prefix);
+			}
+			return baseProvider.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
+		},
+
+		shouldTriggerFileCompletion: baseProvider.shouldTriggerFileCompletion
+			? (lines, cursorLine, cursorCol) =>
+					baseProvider.shouldTriggerFileCompletion!(lines, cursorLine, cursorCol)
+			: undefined,
+	};
+}
+
+export function isSelectedAutocompleteItemSkill(editor: object): boolean {
+	const state: unknown = Reflect.get(editor, "autocompleteState");
+	const list: unknown = Reflect.get(editor, "autocompleteList");
+	if (!state || !isObjectRecord(list)) return false;
+	const getSelected = Reflect.get(list, "getSelectedItem");
+	if (typeof getSelected !== "function") return false;
+	const selected: unknown = Reflect.apply(getSelected, list, []);
+	return (
+		isObjectRecord(selected) &&
+		typeof selected.value === "string" &&
+		selected.value.startsWith(SKILL_VALUE_PREFIX)
+	);
+}
+
+export function applySelectedSkillAutocomplete(editor: object): boolean {
+	const applyFn: unknown = Reflect.get(Editor.prototype, "applySelectedCompletion");
+	if (typeof applyFn !== "function") return false;
+	return Boolean(Reflect.apply(applyFn, editor, []));
+}
+
+export function triggerComposerAutocomplete(editor: object): void {
+	const fn: unknown = Reflect.get(Editor.prototype, "tryTriggerAutocomplete");
+	if (typeof fn === "function") {
+		Reflect.apply(fn, editor, [false]);
+	}
+}
+
+function isAutocompleteProvider(value: unknown): value is AutocompleteProvider {
+	return (
+		isObjectRecord(value) &&
+		typeof value.getSuggestions === "function" &&
+		typeof value.applyCompletion === "function"
+	);
+}
+
+export function getEditorAutocompleteProvider(editor: object): AutocompleteProvider | undefined {
+	const raw: unknown = Reflect.get(editor, "autocompleteProvider");
+	return isAutocompleteProvider(raw) ? raw : undefined;
+}
+
+export function confirmSkillAwareComposerAutocomplete(params: {
+	readonly editor: object;
+	readonly clearEditingSkillToken: () => void;
+	readonly notifyChange: () => void;
+	readonly confirmBase: () => "none" | "applied" | "submit";
+}): "none" | "applied" | "submit" {
+	params.clearEditingSkillToken();
+	if (isSelectedAutocompleteItemSkill(params.editor)) {
+		if (!applySelectedSkillAutocomplete(params.editor)) return "none";
+		params.notifyChange();
+		return "applied";
+	}
+	return params.confirmBase();
+}
+
+export function isTypingOrBackspaceForSkillToken(
+	data: string,
+	isDeleteBackward: boolean,
+): boolean {
+	if (isDeleteBackward) return true;
+	return !data.startsWith("\x1b") && data.length > 0 && data !== "\r" && data !== "\n" && data !== "\t";
+}
+
+export function computeNextEditingSkillToken(params: {
+	readonly editor: object;
+	readonly lines: readonly string[];
+	readonly cursorLine: number;
+	readonly cursorCol: number;
+	readonly current: EditingSkillTokenRange | undefined;
+	readonly wasTypingInput: boolean;
+	readonly isShowingAutocomplete: boolean;
+}): EditingSkillTokenRange | undefined {
+	const { editor, lines, cursorLine, cursorCol, current, wasTypingInput, isShowingAutocomplete } =
+		params;
+	let next = current;
+	if (wasTypingInput) {
+		next = findUnfinishedSkillTokenAtCaret(lines[cursorLine] ?? "", cursorLine, cursorCol);
+	} else if (
+		current &&
+		(cursorLine !== current.line || cursorCol < current.start || cursorCol > current.end)
+	) {
+		next = undefined;
+	}
+	if (
+		wasTypingInput &&
+		!isShowingAutocomplete &&
+		matchesInlineSkillSlashContext(lines, cursorLine, cursorCol) &&
+		isSkillCommandsAutocompleteEnabled(getEditorAutocompleteProvider(editor))
+	) {
+		triggerComposerAutocomplete(editor);
+	}
+	return next;
+}
+
+export function findCrystallizedComposerSkillSpans(
+	line: string,
+	lineIndex: number | undefined,
+	editingToken: EditingSkillTokenRange | undefined,
+): readonly AtomicTokenSpan[] {
+	if (!line || !line.includes("/")) return [];
+	const catalog = getActiveSkillCatalog();
+	if (catalog.skillsByName.size === 0) return [];
+	const spans = findInlineSkillTokenSpans(line, {
+		knownSkillNames: new Set(catalog.skillsByName.keys()),
+		collidingCommandNames: catalog.collidingCommandNames,
+		skipCodeFences: false,
+		skipSkillTags: false,
+		excludePos0Collisions: lineIndex === 0,
+	});
+	if (spans.length === 0) return [];
+	return spans
+		.filter(
+			(span) =>
+				!(
+					editingToken &&
+					(lineIndex === undefined || editingToken.line === lineIndex) &&
+					span.start === editingToken.start &&
+					span.end === editingToken.end
+				),
+		)
+		.map((span) => ({ start: span.start, end: span.end }));
+}
+
+export function findUnfinishedSkillTokenAtCaret(
+	line: string,
+	lineIndex: number,
+	cursorCol: number,
+): EditingSkillTokenRange | undefined {
+	if (!line || !line.includes("/")) return undefined;
+	const catalog = getActiveSkillCatalog();
+	if (catalog.skillsByName.size === 0) return undefined;
+	const spans = findInlineSkillTokenSpans(line, {
+		knownSkillNames: new Set(catalog.skillsByName.keys()),
+		collidingCommandNames: catalog.collidingCommandNames,
+		skipCodeFences: false,
+		skipSkillTags: false,
+		excludePos0Collisions: lineIndex === 0,
+	});
+	for (const span of spans) {
+		const followedByWs = span.end < line.length && /\s/u.test(line[span.end]!);
+		if (span.start <= cursorCol && cursorCol <= span.end && !followedByWs) {
+			return { line: lineIndex, start: span.start, end: span.end };
+		}
+	}
+	return undefined;
+}
+
+export function mergeSortedAtomicTokenSpans(
+	promptSpans: ReadonlyArray<AtomicTokenSpan> | undefined,
+	skillSpans: ReadonlyArray<AtomicTokenSpan>,
+): AtomicTokenSpan[] {
+	if (!promptSpans || promptSpans.length === 0) return [...skillSpans];
+	if (skillSpans.length === 0) return [...promptSpans];
+	const merged: AtomicTokenSpan[] = [...promptSpans];
+	for (const skillSpan of skillSpans) {
+		const overlaps = promptSpans.some(
+			(ps) => skillSpan.start < ps.end && skillSpan.end > ps.start,
+		);
+		if (!overlaps) merged.push(skillSpan);
+	}
+	merged.sort((a, b) => a.start - b.start);
+	return merged;
+}
+
+export function resolveComposerSkillTokenName(token: string): string | undefined {
+	if (!token.startsWith("/")) return undefined;
+	const afterSlash = token.slice(1);
+	const name = afterSlash.startsWith(SKILL_VALUE_PREFIX)
+		? afterSlash.slice(SKILL_VALUE_PREFIX.length)
+		: afterSlash;
+	if (!name) return undefined;
+	return getActiveSkillCatalog().skillsByName.has(name) ? name : undefined;
+}
+
+export function styleComposerSkillToken(params: {
+	readonly text: string;
+	readonly token: string;
+	readonly theme: Theme;
+	readonly active: boolean;
+}): string {
+	const { text, token, theme, active } = params;
+	const palette = getThemeSurfacePalette(theme);
+	const light = palette.isLight;
+	const bg = active
+		? mixRgb(palette.userCardBg, palette.accent, light ? 0.24 : 0.3)
+		: mixRgb(palette.userCardBg, palette.accent, light ? 0.14 : 0.2);
+	const fg = light
+		? mixRgb([15, 23, 42], palette.accent, 0.72)
+		: mixRgb([224, 236, 252], palette.accentBright, 0.45);
+
+	let display = text;
+	if (text === token && token.startsWith("/skill:")) {
+		const clean = `/${token.slice(7)}`;
+		if (clean.length <= text.length) {
+			const padTotal = text.length - clean.length;
+			const padLeft = padTotal >= 2 ? 1 : 0;
+			const padRight = padTotal - padLeft;
+			display = `${" ".repeat(padLeft)}${clean}${" ".repeat(padRight)}`;
+		}
+	}
+
+	return themeBgRgb(theme, bg, themeFgRgb(theme, fg, display));
+}
