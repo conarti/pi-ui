@@ -1,5 +1,15 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname } from "node:path";
+import { parseFrontmatter, stripFrontmatter } from "@earendil-works/pi-coding-agent";
+import type { LoadedSkillSummary } from "../../shared/skill-tokens.ts";
 import type { ParsedSkillInvocation } from "../../shared/turn-skill-format.ts";
+
+export interface LoadedSkillFilePayload {
+	readonly body: string;
+	readonly baseDir: string;
+	readonly disableModelInvocation: boolean;
+	readonly lineCount: number;
+}
 
 interface CachedSkillDocument {
 	readonly mtimeMs: number;
@@ -34,4 +44,34 @@ export function loadSkillDocumentBody(skill: ParsedSkillInvocation): string {
 		/* If the file is unreadable, display only the path. */
 		return "";
 	}
+}
+
+export function loadSkillFilePayload(
+	filePath: string,
+	baseDir?: string,
+): LoadedSkillFilePayload | undefined {
+	if (!filePath || !existsSync(filePath)) return undefined;
+	try {
+		const raw = readFileSync(filePath, "utf8");
+		const parsed = parseFrontmatter<Record<string, unknown>>(raw);
+		const body = stripFrontmatter(raw).trim();
+		const disableModelInvocation = parsed.frontmatter?.["disable-model-invocation"] === true;
+		const resolvedBaseDir = baseDir || dirname(filePath);
+		const lineCount = body ? body.split(/\r?\n/).length : 0;
+		return {
+			body,
+			baseDir: resolvedBaseDir,
+			disableModelInvocation,
+			lineCount,
+		};
+	} catch {
+		/* Unreadable skill file cannot be expanded. */
+		return undefined;
+	}
+}
+
+export function readSkillBlockForExpansion(skill: LoadedSkillSummary): string | undefined {
+	const payload = loadSkillFilePayload(skill.filePath, skill.baseDir);
+	if (!payload) return undefined;
+	return `<skill name="${skill.name}" location="${skill.filePath}">\nReferences are relative to ${payload.baseDir}.\n\n${payload.body}\n</skill>`;
 }

@@ -216,14 +216,14 @@ describe("Skill Chip absorption, SKILL.md Hover Popup, Outline Rail preview, and
 		expect(chipHit).toBeDefined();
 		expect(screen.rowText(chipHit!.row)).toContain("Build the markdown serializer");
 
-		/* Копирование карточки сохраняет /skill:<name> <text> без XML */
+		/* Copying the prompt card emits concise /<name> <text> without XML */
 		await harness.mouseMove(chipHit!.col + 8, chipHit!.row);
 		const hovered = harness.screen();
 		const copyCol = hovered.rowText(chipHit!.row).lastIndexOf("Copy");
 		expect(copyCol).toBeGreaterThan(20);
 		await harness.mouseClick(copyCol + 1, chipHit!.row);
 		expect(await getActiveHostRuntime()!.clipboard.readText?.()).toBe(
-			"/skill:tdd Build the markdown serializer",
+			"/tdd Build the markdown serializer",
 		);
 
 		/* Клик по /tdd открывает прокручиваемый колесом Hover Popup с путём и содержимым SKILL.md */
@@ -261,14 +261,14 @@ describe("Skill Chip absorption, SKILL.md Hover Popup, Outline Rail preview, and
 		await harness.mouseClick(skillCloseHit.col + 1, skillCloseHit.row);
 		expect(harness.screen().text()).not.toContain("skill-rule-01");
 
-		/* В Outline Rail предпросмотр показывает /<skill> · <text> */
+		/* Outline Rail preview displays concise /<skill> <text> */
 		const railGeo = getActiveViewportGeometry()?.rail;
 		expect(railGeo).toBeDefined();
 		const tick0Row = 3 + railGeo!.ticksY;
 		await harness.mouseMove(95, tick0Row);
-		expect(harness.screen().text()).toContain("/tdd · Build the markdown serializer");
+		expect(harness.screen().text()).toContain("/tdd Build the markdown serializer");
 
-		/* Карточка без текста после <skill> рендерится как User Prompt с /grilling и копируется как /skill:grilling */
+		/* Skill-only card renders as User Prompt with /grilling and copies as /grilling */
 		await harness.mouseWheel("down", 12, 12, 30);
 		const endScreen = harness.screen();
 		expect(endScreen.text()).not.toContain("[skill]");
@@ -279,7 +279,7 @@ describe("Skill Chip absorption, SKILL.md Hover Popup, Outline Rail preview, and
 		const grillCopyCol = grillHovered.rowText(grillHit!.row).lastIndexOf("Copy");
 		expect(grillCopyCol).toBeGreaterThan(20);
 		await harness.mouseClick(grillCopyCol + 1, grillHit!.row);
-		expect(await getActiveHostRuntime()!.clipboard.readText?.()).toBe("/skill:grilling");
+		expect(await getActiveHostRuntime()!.clipboard.readText?.()).toBe("/grilling");
 	});
 });
 

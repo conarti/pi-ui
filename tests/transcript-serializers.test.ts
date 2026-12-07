@@ -68,8 +68,8 @@ describe("extractSkillInvocations", () => {
 			lineCount: 2,
 		});
 		expect(res.userText).toBe("Implement the parser cleanly");
-		expect(res.cleanCopyText).toBe("/skill:tdd Implement the parser cleanly");
-		expect(res.previewText).toBe("/tdd · Implement the parser cleanly");
+		expect(res.cleanCopyText).toBe("/tdd Implement the parser cleanly");
+		expect(res.previewText).toBe("/tdd Implement the parser cleanly");
 	});
 
 	it("preserves literal skill XML in a fenced example after a leading invocation", () => {
@@ -78,7 +78,7 @@ describe("extractSkillInvocations", () => {
 		const prompt = `<skill name="tdd">Use tests</skill>\n\n${example}`;
 		const extracted = extractSkillInvocations(prompt);
 		expect(extracted.skills.map(({ name }) => name)).toEqual(["tdd"]);
-		expect(extracted.cleanCopyText).toBe(`/skill:tdd ${example}`);
+		expect(extracted.cleanCopyText).toBe(`/tdd ${example}`);
 	});
 
 	it("handles skill-only invocations and multiple skills without leaving XML wrappers", () => {
@@ -86,15 +86,15 @@ describe("extractSkillInvocations", () => {
 		const resSingle = extractSkillInvocations(single, { cwd: "/repo" });
 		expect(resSingle.skills).toHaveLength(1);
 		expect(resSingle.userText).toBe("");
-		expect(resSingle.cleanCopyText).toBe("/skill:grilling");
+		expect(resSingle.cleanCopyText).toBe("/grilling");
 		expect(resSingle.previewText).toBe("/grilling");
 
 		const multi =
 			'<skill name="tdd" location="/repo/a/SKILL.md">\nA\n</skill>\n<skill name="code-review" location="/repo/b/SKILL.md">\nB\n</skill>\n\nCheck diff';
 		const resMulti = extractSkillInvocations(multi, { cwd: "/repo" });
 		expect(resMulti.skills.map((s) => s.name)).toEqual(["tdd", "code-review"]);
-		expect(resMulti.cleanCopyText).toBe("/skill:tdd /skill:code-review Check diff");
-		expect(resMulti.previewText).toBe("/tdd /code-review · Check diff");
+		expect(resMulti.cleanCopyText).toBe("/tdd /code-review Check diff");
+		expect(resMulti.previewText).toBe("/tdd /code-review Check diff");
 	});
 
 	it("shortens paths relative to cwd cleanly", () => {
@@ -146,9 +146,9 @@ describe("projectBranchTurns (canonical Turn projection)", () => {
 			id: "u1",
 			ordinal: 1,
 			userBodyText: "[📋 Pasted #1 · 5 lines]",
-			reconstructedPrompt: "/tdd · [📋 Pasted #1 · 5 lines]",
-			previewText: "/tdd · [📋 Pasted #1 · 5 lines]",
-			title: "/tdd · [📋 Pasted #1 · 5 lines]",
+			reconstructedPrompt: "/tdd [📋 Pasted #1 · 5 lines]",
+			previewText: "/tdd [📋 Pasted #1 · 5 lines]",
+			title: "/tdd [📋 Pasted #1 · 5 lines]",
 			formattedTime: "25 Nov, 19:56",
 		});
 		expect(turns[0]!.skills).toHaveLength(1);

@@ -4,8 +4,15 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { getImageDimensions, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { bgRgb, fgRgb, isLightTheme, type RgbTuple } from "../../shared/ansi.ts";
 import {
+	findInlineSkillTokenSpans,
+	formatPromptCopyTextFromPreview,
+	getActiveSkillCatalog,
+} from "../../shared/skill-tokens.ts";
+import {
+	composeSkillPreviewText,
 	extractSkillInvocations,
 	renderStyledSkillChip,
+	shortenSkillPath,
 	type ParsedSkillInvocation,
 } from "../../shared/turn-skill-format.ts";
 import { extensionForImageMime } from "./clipboard.ts";
@@ -163,7 +170,6 @@ export function restoreSubmittedPromptToDraft(params: {
 	const registry = params.registry ?? getActivePromptChipRegistry();
 	const images = params.images ?? [];
 	const skillExtracted = extractSkillInvocations(params.text, { cwd: params.cwd });
-	const slashPrefix = skillExtracted.skills.map((s) => `/skill:${s.name}`).join(" ");
 	const bodySource = skillExtracted.skills.length > 0 ? skillExtracted.userText : params.text;
 
 	let nextImage = 0;
@@ -191,7 +197,15 @@ export function restoreSubmittedPromptToDraft(params: {
 	const trailingImages = images
 		.slice(nextImage)
 		.map((image) => registerQueuedImageAttachment(registry, image));
-	return [slashPrefix, restoredBody.trim(), ...trailingImages].filter(Boolean).join(" ");
+	const baseText =
+		skillExtracted.skills.length > 0
+			? formatPromptCopyTextFromPreview(
+					composeSkillPreviewText(skillExtracted, restoredBody.trim()),
+					new Set(skillExtracted.skills.map((skill) => skill.name)),
+					getActiveSkillCatalog().collidingCommandNames,
+				)
+			: restoredBody.trim();
+	return [baseText, ...trailingImages].filter(Boolean).join(" ");
 }
 
 export interface RelativeSkillChipHit {
@@ -201,49 +215,98 @@ export interface RelativeSkillChipHit {
 	readonly onClickAt?: (screenX: number, screenY: number) => void;
 }
 
-function extractSkillsOrLeadingSlashCommands(
+function resolveQueueSkillContext(
 	rawText: string,
 	cwd: string,
-): { readonly skills: ParsedSkillInvocation[]; readonly userBody: string } {
+): {
+	readonly leadingSkills: readonly ParsedSkillInvocation[];
+	readonly inlineSkillsByName: ReadonlyMap<string, ParsedSkillInvocation>;
+	readonly userBody: string;
+} {
 	const extracted = extractSkillInvocations(rawText, { cwd });
+	const inlineSkillsByName = new Map<string, ParsedSkillInvocation>();
 	if (extracted.skills.length > 0) {
-		return { skills: [...extracted.skills], userBody: extracted.userText };
+		for (const skill of extracted.skills) {
+			if (!inlineSkillsByName.has(skill.name)) inlineSkillsByName.set(skill.name, skill);
+		}
+		return {
+			leadingSkills: extracted.leadingOnlySkills,
+			inlineSkillsByName,
+			userBody: extracted.userText,
+		};
 	}
-	const slashMatch = /^((?:\s*\/skill:[^\s]+)+)(?:\s+|$)([\s\S]*)$/u.exec(extracted.userText);
-	if (!slashMatch) {
-		return { skills: [], userBody: extracted.userText };
+
+	const catalog = getActiveSkillCatalog();
+	for (const [name, summary] of catalog.skillsByName) {
+		inlineSkillsByName.set(name, {
+			id: `catalog-skill:${name}`,
+			name,
+			location: summary.filePath || undefined,
+			shortLocation: shortenSkillPath(summary.filePath, cwd),
+			body: "",
+			lineCount: 0,
+		});
 	}
-	const names = [...slashMatch[1]!.matchAll(/\/skill:([^\s]+)/gu)].map((m) => m[1]!);
-	const skills: ParsedSkillInvocation[] = names.map((name, idx) => ({
-		id: `slash-skill:${idx}:${name}`,
-		name,
-		body: "",
-		lineCount: 0,
-	}));
-	return { skills, userBody: slashMatch[2] ?? "" };
+	return {
+		leadingSkills: [],
+		inlineSkillsByName,
+		userBody: extracted.userText,
+	};
 }
 
-function styleSingleLineBodyWithChips(singleLineBody: string, theme: Theme): string {
-	const spans = findPromptChipSpans(singleLineBody);
-	if (spans.length === 0) return theme.fg("text", singleLineBody);
-	let styled = "";
-	let pos = 0;
-	for (const span of spans) {
-		if (span.start > pos) {
-			styled += theme.fg("text", singleLineBody.slice(pos, span.start));
+interface SingleLineInlineToken {
+	readonly start: number;
+	readonly end: number;
+	readonly kind: "prompt-chip" | "skill-chip";
+	readonly promptChipKind?: PromptChipKind;
+	readonly tokenText: string;
+	readonly skill?: ParsedSkillInvocation;
+}
+
+function collectSingleLineTokens(
+	singleLineBody: string,
+	inlineSkillsByName: ReadonlyMap<string, ParsedSkillInvocation>,
+): readonly SingleLineInlineToken[] {
+	const promptSpans = findPromptChipSpans(singleLineBody);
+	const tokens: SingleLineInlineToken[] = promptSpans.map((span) => ({
+		start: span.start,
+		end: span.end,
+		kind: "prompt-chip",
+		promptChipKind: span.kind,
+		tokenText: span.token,
+	}));
+
+	if (inlineSkillsByName.size > 0) {
+		const skillSpans = findInlineSkillTokenSpans(singleLineBody, {
+			knownSkillNames: new Set(inlineSkillsByName.keys()),
+			skipCodeFences: false,
+			skipSkillTags: false,
+			excludePos0Collisions: false,
+		});
+		for (const span of skillSpans) {
+			const overlapsPromptChip = promptSpans.some(
+				(chip) => span.start < chip.end && span.end > chip.start,
+			);
+			if (overlapsPromptChip) continue;
+			const skill = inlineSkillsByName.get(span.name);
+			if (!skill) continue;
+			tokens.push({
+				start: span.start,
+				end: span.end,
+				kind: "skill-chip",
+				tokenText: span.raw,
+				skill,
+			});
 		}
-		styled += styleInlinePromptChip(span.token, { kind: span.kind, theme });
-		pos = span.end;
 	}
-	if (pos < singleLineBody.length) {
-		styled += theme.fg("text", singleLineBody.slice(pos));
-	}
-	return styled;
+
+	tokens.sort((a, b) => a.start - b.start);
+	return tokens;
 }
 
 /**
- * Форматирует однострочное представление отложенного сообщения с пилюлями `Skill Chip` и `Prompt Chip`
- * и относительными зонами клика для превью навыков.
+ * Formats a single-line queued prompt with inline `Skill Chip` and `Prompt Chip` pills
+ * and relative click hit-boxes for skill previews.
  */
 export function renderSingleLineSubmittedPrompt(params: {
 	readonly text: string;
@@ -260,22 +323,23 @@ export function renderSingleLineSubmittedPrompt(params: {
 	readonly skillHits: readonly RelativeSkillChipHit[];
 } {
 	const registry = params.registry ?? getActivePromptChipRegistry();
-	const { skills, userBody } = extractSkillsOrLeadingSlashCommands(params.text, params.cwd);
+	const { leadingSkills, inlineSkillsByName, userBody } = resolveQueueSkillContext(
+		params.text,
+		params.cwd,
+	);
 	const reconstructed = registry.reconstructSubmittedPrompt(userBody);
 
 	let styledMsg = "";
 	let localCol = 0;
+	let hitCounter = 0;
 	const pendingSkillHits: RelativeSkillChipHit[] = [];
 
-	for (const skill of skills) {
-		const skillId = `${params.skillIdPrefix}:${skill.id}`;
+	const appendSkillChip = (skill: ParsedSkillInvocation): void => {
+		const skillId = `${params.skillIdPrefix}:${skill.id}:${hitCounter}`;
+		hitCounter += 1;
 		const renderedSkill = renderStyledSkillChip(skill.name, params.theme, {
 			active: params.hoveredId === skillId,
 		});
-		if (styledMsg) {
-			styledMsg += " ";
-			localCol += 1;
-		}
 		const sw = visibleWidth(renderedSkill.styled);
 		if (params.onSkillClick && (skill.body || skill.location)) {
 			const handleSkillClick = params.onSkillClick;
@@ -288,12 +352,47 @@ export function renderSingleLineSubmittedPrompt(params: {
 		}
 		styledMsg += renderedSkill.styled;
 		localCol += sw;
+	};
+
+	for (const skill of leadingSkills) {
+		if (styledMsg) {
+			styledMsg += " ";
+			localCol += 1;
+		}
+		appendSkillChip(skill);
 	}
 
 	const singleLineBody = reconstructed.displayText.replace(/\s+/gu, " ").trim();
 	if (singleLineBody) {
-		if (styledMsg) styledMsg += " ";
-		styledMsg += styleSingleLineBodyWithChips(singleLineBody, params.theme);
+		if (styledMsg) {
+			styledMsg += " ";
+			localCol += 1;
+		}
+		const tokens = collectSingleLineTokens(singleLineBody, inlineSkillsByName);
+		let pos = 0;
+		for (const token of tokens) {
+			if (token.start > pos) {
+				const plain = singleLineBody.slice(pos, token.start);
+				styledMsg += params.theme.fg("text", plain);
+				localCol += visibleWidth(plain);
+			}
+			if (token.kind === "skill-chip" && token.skill) {
+				appendSkillChip(token.skill);
+			} else if (token.promptChipKind) {
+				const styledChip = styleInlinePromptChip(token.tokenText, {
+					kind: token.promptChipKind,
+					theme: params.theme,
+				});
+				styledMsg += styledChip;
+				localCol += visibleWidth(styledChip);
+			}
+			pos = token.end;
+		}
+		if (pos < singleLineBody.length) {
+			const tail = singleLineBody.slice(pos);
+			styledMsg += params.theme.fg("text", tail);
+			localCol += visibleWidth(tail);
+		}
 	}
 
 	const clipped = truncateToWidth(styledMsg, Math.max(1, params.maxWidth), "…");

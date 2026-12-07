@@ -3,6 +3,7 @@ import { stopAllAnimations } from "../../shared/animation-scheduler.ts";
 import { clearHoverExcept } from "../../shared/runtime-hooks.ts";
 import { hideLinkTargetPopup } from "./link-target-popup.ts";
 import { clearMarkdownCopyTimers, installMarkdownCardsAndHeadings } from "./markdown-cards.ts";
+import { registerInlineSkillExpansion } from "./skill-expansion.ts";
 import { hideSkillPreviewPopup, toggleSkillPreviewPopup } from "./skill-popup.ts";
 import {
 	clearRecordedThinkingTimings,
@@ -34,6 +35,7 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	installMarkdownCardsAndHeadings();
 	installUserPromptCards();
 	installAssistantTranscriptBlocks();
+	registerInlineSkillExpansion(pi);
 
 	pi.on("session_start", async (event, ctx) => {
 		hideSkillPreviewPopup();

@@ -4,6 +4,12 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { getThemeSurfacePalette, mixRgb, themeBgRgb, themeFgRgb } from "./ansi.ts";
 import { t } from "./i18n.ts";
+import {
+	findInlineSkillTokenSpans,
+	formatPromptCopyTextFromPreview,
+	getActiveSkillCatalog,
+	normalizeInlineSkillTokens,
+} from "./skill-tokens.ts";
 
 export type TimestampFormat = "datetime" | "time" | "off";
 
@@ -16,8 +22,9 @@ export interface ParsedSkillInvocation {
 	readonly lineCount: number;
 }
 
-interface ExtractedSkillPrompt {
+export interface ExtractedSkillPrompt {
 	readonly skills: readonly ParsedSkillInvocation[];
+	readonly leadingOnlySkills: readonly ParsedSkillInvocation[];
 	readonly userText: string;
 	readonly cleanCopyText: string;
 	readonly previewText: string;
@@ -25,6 +32,7 @@ interface ExtractedSkillPrompt {
 
 interface ExtractSkillOptions {
 	readonly cwd?: string;
+	readonly collidingCommandNames?: ReadonlySet<string>;
 }
 
 interface FormatTurnTimeOptions {
@@ -120,13 +128,68 @@ function parseSkillTagAttributes(
 	return { name: rawName.trim(), location: rawLoc.trim() };
 }
 
+export function splitLeadingSkillTagsPrefix(rawText: string): {
+	readonly prefix: string;
+	readonly remainder: string;
+} {
+	if (!rawText.includes("<skill")) {
+		return { prefix: "", remainder: rawText };
+	}
+	let remaining = rawText;
+	let consumed = 0;
+	for (
+		let tag = LEADING_SKILL_TAG_RE.exec(remaining);
+		tag;
+		tag = LEADING_SKILL_TAG_RE.exec(remaining)
+	) {
+		const [full, attrText = ""] = tag;
+		const attrs = parseSkillTagAttributes(attrText);
+		if (!attrs.name) break;
+		consumed += full.length;
+		remaining = remaining.slice(full.length);
+	}
+	if (consumed === 0) return { prefix: "", remainder: rawText };
+	const trailingWs = /^\s*/.exec(remaining)?.[0] ?? "";
+	return {
+		prefix: rawText.slice(0, consumed + trailingWs.length),
+		remainder: remaining.slice(trailingWs.length),
+	};
+}
+
+export function composeSkillPreviewText(
+	extracted: Pick<ExtractedSkillPrompt, "skills" | "leadingOnlySkills">,
+	bodyText: string,
+): string {
+	const trimmedBody = bodyText.trim();
+	if (extracted.skills.length === 0) return trimmedBody;
+	const skillNames = new Set(extracted.skills.map((skill) => skill.name));
+	const inlineSpans = findInlineSkillTokenSpans(trimmedBody, {
+		knownSkillNames: skillNames,
+		skipCodeFences: true,
+		skipSkillTags: false,
+		excludePos0Collisions: false,
+	});
+	const normalizedBody = normalizeInlineSkillTokens(trimmedBody, inlineSpans);
+	const inlineNames = new Set(inlineSpans.map((span) => span.name));
+	const leadingSkills = extracted.skills.filter((skill) => !inlineNames.has(skill.name));
+	if (leadingSkills.length === 0) return normalizedBody;
+	const leadingTokens = leadingSkills.map((skill) => `/${skill.name}`).join(" ");
+	return normalizedBody ? `${leadingTokens} ${normalizedBody}` : leadingTokens;
+}
+
 export function extractSkillInvocations(
 	rawText: string,
 	options?: ExtractSkillOptions,
 ): ExtractedSkillPrompt {
 	if (!rawText.includes("<skill")) {
 		const trimmed = rawText.trim();
-		return { skills: [], userText: rawText, cleanCopyText: trimmed, previewText: trimmed };
+		return {
+			skills: [],
+			leadingOnlySkills: [],
+			userText: rawText,
+			cleanCopyText: trimmed,
+			previewText: trimmed,
+		};
 	}
 
 	const cwd = options?.cwd ?? process.cwd();
@@ -157,16 +220,41 @@ export function extractSkillInvocations(
 
 	if (skills.length === 0) {
 		const trimmed = rawText.trim();
-		return { skills: [], userText: rawText, cleanCopyText: trimmed, previewText: trimmed };
+		return {
+			skills: [],
+			leadingOnlySkills: [],
+			userText: rawText,
+			cleanCopyText: trimmed,
+			previewText: trimmed,
+		};
 	}
 
 	const userText = remaining.trim();
-	const slashTokens = skills.map((s) => `/skill:${s.name}`).join(" ");
-	const shortTokens = skills.map((s) => `/${s.name}`).join(" ");
-	const cleanCopyText = userText ? `${slashTokens} ${userText}` : slashTokens;
-	const previewText = userText ? `${shortTokens} · ${userText}` : shortTokens;
+	const skillNames = new Set(skills.map((skill) => skill.name));
+	const inlineSpans = findInlineSkillTokenSpans(userText, {
+		knownSkillNames: skillNames,
+		skipCodeFences: true,
+		skipSkillTags: false,
+		excludePos0Collisions: false,
+	});
+	const inlineNames = new Set(inlineSpans.map((span) => span.name));
+	const leadingOnlySkills = skills.filter((skill) => !inlineNames.has(skill.name));
+	const normalizedBody = normalizeInlineSkillTokens(userText, inlineSpans);
+	const leadingShort = leadingOnlySkills.map((skill) => `/${skill.name}`).join(" ");
+	const previewText = leadingShort
+		? normalizedBody
+			? `${leadingShort} ${normalizedBody}`
+			: leadingShort
+		: normalizedBody;
+	const collidingCommandNames =
+		options?.collidingCommandNames ?? getActiveSkillCatalog().collidingCommandNames;
+	const cleanCopyText = formatPromptCopyTextFromPreview(
+		previewText,
+		skillNames,
+		collidingCommandNames,
+	);
 
-	return { skills, userText, cleanCopyText, previewText };
+	return { skills, leadingOnlySkills, userText, cleanCopyText, previewText };
 }
 
 export function renderStyledSkillChip(
