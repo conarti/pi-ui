@@ -7,7 +7,10 @@ import {
 	type SubagentCardState,
 } from "../src/features/subagent/card.ts";
 import {
+	beginBackgroundCompactionDeferral,
+	bindBackgroundWakeupSender,
 	cancelBackgroundRunByModel,
+	endBackgroundCompactionDeferral,
 	failBackgroundRunUnexpectedly,
 	formatBackgroundAutoDetachText,
 	getActiveBackgroundRunIds,
@@ -16,10 +19,13 @@ import {
 	getLiveBackgroundCardDetails,
 	launchBackgroundRunInRegistry,
 	resetBackgroundRunsForSessionBoundary,
+	resumeBackgroundWakeupDelivery,
 	settleBackgroundRunNaturally,
 	stopBackgroundRunByUser,
 	SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
 	subscribeBackgroundRun,
+	suspendBackgroundRegistryForReload,
+	syncBackgroundRegistrySession,
 	updateBackgroundRunProgress,
 } from "../src/features/subagent/background.ts";
 import {
@@ -2396,6 +2402,276 @@ describe("Subagent pure core — background input normalization and prompt guida
 			.join("\n");
 		expect(batchPromotedPlain).toContain("[Background]");
 		expect(batchPromotedPlain).toContain("[Stop]");
+
+		resetBackgroundRunsForSessionBoundary();
+	});
+
+	it("preserves active background runs across reload, buffers mid-reload settlements, clears stale card subscribers, and rebinds wakeup delivery for post-reload completion and user [Stop]", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const oldWakeups: Array<{ readonly content: string; readonly triggerTurn: boolean }> = [];
+		const newWakeups: Array<{
+			readonly content: string;
+			readonly triggerTurn: boolean;
+			readonly deliverAs?: "followUp";
+		}> = [];
+		const files = new Map<string, string>();
+		let oldInvalidated = false;
+
+		const oldSender = (
+			message: { readonly content: string },
+			options: { readonly triggerTurn: boolean },
+		) => {
+			if (oldInvalidated) {
+				throw new Error("stale outgoing ExtensionAPI invoked after reload");
+			}
+			oldWakeups.push({ content: message.content, triggerTurn: options.triggerTurn });
+		};
+		const newSender = (
+			message: { readonly content: string },
+			options: { readonly triggerTurn: boolean; readonly deliverAs?: "followUp" },
+		) => {
+			newWakeups.push({
+				content: message.content,
+				triggerTurn: options.triggerTurn,
+				deliverAs: options.deliverAs,
+			});
+		};
+
+		const makeDetails = (task: string): SubagentRunDetails => ({
+			roleLabel: "explorer",
+			task,
+			cwd: "/repo",
+			status: "running",
+			resolvedModel: "gemini-4-hydrogen",
+			planMode: false,
+			steps: [],
+			turns: 0,
+			maxTurns: 200,
+			toolCalls: 0,
+			elapsedMs: 0,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		});
+
+		const register = (task: string) => {
+			const controller = new AbortController();
+			const res = launchBackgroundRunInRegistry({
+				initialDetails: makeDetails(task),
+				controller,
+				completionPromise: Promise.resolve(),
+				createSink(runId, initialContent) {
+					const outputPath = `/tmp/${runId}.md`;
+					files.set(outputPath, initialContent);
+					return {
+						outputPath,
+						write(content: string) {
+							files.set(outputPath, content);
+						},
+					};
+				},
+			});
+			return { res, controller };
+		};
+
+		syncBackgroundRegistrySession("session-alpha", false);
+		resumeBackgroundWakeupDelivery(oldSender);
+
+		const rMid = register("Mid-reload completion");
+		const rPost = register("Post-reload completion");
+		const rStop = register("Post-reload user stop");
+		expect(rMid.res.ok && rPost.res.ok && rStop.res.ok).toBe(true);
+		if (!rMid.res.ok || !rPost.res.ok || !rStop.res.ok) return;
+
+		let staleSubscriberCalls = 0;
+		subscribeBackgroundRun(rPost.res.runId, () => {
+			staleSubscriberCalls += 1;
+		});
+
+		/* Reload shutdown preserves runs & controllers, clears stale UI subscribers, and suspends wakeup dispatch */
+		suspendBackgroundRegistryForReload();
+		oldInvalidated = true;
+
+		expect(rMid.controller.signal.aborted).toBe(false);
+		expect(rPost.controller.signal.aborted).toBe(false);
+		expect(rStop.controller.signal.aborted).toBe(false);
+		expect(getActiveBackgroundRunIds()).toEqual([
+			rMid.res.runId,
+			rPost.res.runId,
+			rStop.res.runId,
+		]);
+
+		/* Initial registration of reloaded extension binds sender while staying suspended until session_start */
+		bindBackgroundWakeupSender(newSender);
+
+		/* Run settling during the async reload window buffers without throwing or calling either sender yet */
+		settleBackgroundRunNaturally(
+			rMid.res.runId,
+			{ ...makeDetails("Mid-reload completion"), status: "completed", finalOutput: "Mid done" },
+			"Mid done",
+		);
+		expect(oldWakeups).toHaveLength(0);
+		expect(newWakeups).toHaveLength(0);
+
+		/* Rebuilt transcript card re-subscribes cleanly before session_start */
+		let rebuiltCardCalls = 0;
+		subscribeBackgroundRun(rPost.res.runId, () => {
+			rebuiltCardCalls += 1;
+		});
+
+		/* Reload session_start resumes delivery and flushes buffered wakeups on the deferred macrotask */
+		syncBackgroundRegistrySession("session-alpha", false);
+		resumeBackgroundWakeupDelivery(newSender);
+		expect(newWakeups).toHaveLength(0);
+
+		await new Promise((r) => setTimeout(r, 10));
+		expect(oldWakeups).toHaveLength(0);
+		expect(newWakeups).toHaveLength(1);
+		expect(newWakeups[0]?.content).toContain("Mid done");
+		expect(newWakeups[0]?.triggerTurn).toBe(true);
+		expect(newWakeups[0]?.deliverAs).toBe("followUp");
+
+		/* Surviving run completing after reload notifies rebuilt card (not stale one) and dispatches through newSender */
+		settleBackgroundRunNaturally(
+			rPost.res.runId,
+			{ ...makeDetails("Post-reload completion"), status: "completed", finalOutput: "Post done" },
+			"Post done",
+		);
+		expect(staleSubscriberCalls).toBe(0);
+		expect(rebuiltCardCalls).toBe(1);
+		expect(newWakeups).toHaveLength(2);
+		expect(newWakeups[1]?.content).toContain("Post done");
+		expect(newWakeups[1]?.triggerTurn).toBe(true);
+
+		/* Surviving run stopped by user after reload aborts child and dispatches triggerTurn: false through newSender */
+		expect(stopBackgroundRunByUser(rStop.res.runId)).toBe(true);
+		expect(rStop.controller.signal.aborted).toBe(true);
+		expect(files.get(rStop.res.outputPath)).toContain("- Status: aborted");
+		expect(newWakeups).toHaveLength(3);
+		expect(newWakeups[2]?.triggerTurn).toBe(false);
+		expect(newWakeups[2]?.content).toContain(rStop.res.runId);
+
+		/* Session-boundary reset aborts remaining active runs and flushes terminal aborted status to outputPath */
+		const rBoundary = register("Boundary flush run");
+		expect(rBoundary.res.ok).toBe(true);
+		if (!rBoundary.res.ok) return;
+		expect(files.get(rBoundary.res.outputPath)).toContain("- Status: running");
+		resetBackgroundRunsForSessionBoundary();
+		expect(rBoundary.controller.signal.aborted).toBe(true);
+		expect(files.get(rBoundary.res.outputPath)).toContain("- Status: aborted");
+		expect(files.get(rBoundary.res.outputPath)).toContain("session ended");
+	});
+
+	it("buffers completion and user-stop wakeups in FIFO order during compaction, defers flush past compaction end, handles nested/failed compaction, and drops stale-epoch wakeups on session boundary", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const delivered: Array<{
+			readonly content: string;
+			readonly triggerTurn: boolean;
+			readonly deliverAs?: "followUp";
+		}> = [];
+		const sender = (
+			message: { readonly content: string },
+			options: { readonly triggerTurn: boolean; readonly deliverAs?: "followUp" },
+		) => {
+			delivered.push({
+				content: message.content,
+				triggerTurn: options.triggerTurn,
+				deliverAs: options.deliverAs,
+			});
+		};
+
+		const makeDetails = (task: string): SubagentRunDetails => ({
+			roleLabel: "explorer",
+			task,
+			cwd: "/repo",
+			status: "running",
+			resolvedModel: "gemini-4-hydrogen",
+			planMode: false,
+			steps: [],
+			turns: 0,
+			maxTurns: 200,
+			toolCalls: 0,
+			elapsedMs: 0,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		});
+
+		const register = (task: string) =>
+			launchBackgroundRunInRegistry({
+				initialDetails: makeDetails(task),
+				controller: new AbortController(),
+				completionPromise: Promise.resolve(),
+				createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			});
+
+		syncBackgroundRegistrySession("session-compact-1", false);
+		resumeBackgroundWakeupDelivery(sender);
+
+		const r1 = register("First compact run");
+		const r2 = register("Second compact run");
+		const r3 = register("Third compact run");
+		expect(r1.ok && r2.ok && r3.ok).toBe(true);
+		if (!r1.ok || !r2.ok || !r3.ok) return;
+
+		/* Both completion and user [Stop] buffer in FIFO order while compaction is active */
+		beginBackgroundCompactionDeferral();
+		settleBackgroundRunNaturally(
+			r1.runId,
+			{ ...makeDetails("First compact run"), status: "completed", finalOutput: "FIRST_FIFO" },
+			"FIRST_FIFO",
+		);
+		expect(stopBackgroundRunByUser(r2.runId)).toBe(true);
+		expect(delivered).toHaveLength(0);
+
+		/* Ending compaction schedules deferred macrotask flush (not synchronous inside session_compact) */
+		endBackgroundCompactionDeferral();
+		expect(delivered).toHaveLength(0);
+
+		/* A run settling while deferred flush is already queued stays behind earlier queued wakeups (strict FIFO) */
+		settleBackgroundRunNaturally(
+			r3.runId,
+			{ ...makeDetails("Third compact run"), status: "completed", finalOutput: "THIRD_FIFO" },
+			"THIRD_FIFO",
+		);
+		expect(delivered).toHaveLength(0);
+
+		/* If a second compaction starts before the deferred flush fires, all queued wakeups stay buffered */
+		beginBackgroundCompactionDeferral();
+		await new Promise((r) => setTimeout(r, 10));
+		expect(delivered).toHaveLength(0);
+
+		/* Releasing the second compaction flushes all three in exact FIFO order after the macrotask */
+		endBackgroundCompactionDeferral();
+		expect(delivered).toHaveLength(0);
+		await new Promise((r) => setTimeout(r, 10));
+		expect(delivered).toHaveLength(3);
+		expect(delivered[0]?.content).toContain("FIRST_FIFO");
+		expect(delivered[0]?.triggerTurn).toBe(true);
+		expect(delivered[0]?.deliverAs).toBe("followUp");
+		expect(delivered[1]?.content).toContain(r2.runId);
+		expect(delivered[1]?.triggerTurn).toBe(false);
+		expect(delivered[2]?.content).toContain("THIRD_FIFO");
+		expect(delivered[2]?.triggerTurn).toBe(true);
+
+		/* Stale-epoch wakeups buffered during compaction are discarded on a real session boundary */
+		const rStale = register("Stale epoch run");
+		expect(rStale.ok).toBe(true);
+		if (!rStale.ok) return;
+		beginBackgroundCompactionDeferral();
+		settleBackgroundRunNaturally(
+			rStale.runId,
+			{ ...makeDetails("Stale epoch run"), status: "completed", finalOutput: "STALE_EPOCH" },
+			"STALE_EPOCH",
+		);
+		endBackgroundCompactionDeferral();
+		/* Session switches before deferred flush runs */
+		syncBackgroundRegistrySession("session-compact-2", true);
+		resumeBackgroundWakeupDelivery(sender);
+		await new Promise((r) => setTimeout(r, 15));
+		expect(delivered).toHaveLength(3);
 
 		resetBackgroundRunsForSessionBoundary();
 	});

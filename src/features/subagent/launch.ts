@@ -8,7 +8,6 @@ import {
 	launchBackgroundRunInRegistry,
 	settleBackgroundRunNaturally,
 	updateBackgroundRunProgress,
-	type SubagentWakeupSender,
 } from "./background.ts";
 import type { NormalizedSubagentToolInput, SubagentDetails, SubagentTaskInput } from "./batch.ts";
 import {
@@ -60,7 +59,6 @@ export interface ExecuteLaunchOptions {
 				readonly details: SubagentDetails;
 		  }) => void)
 		| undefined;
-	readonly sendWakeup: SubagentWakeupSender;
 }
 
 function tryPrepareSubagentTask(
@@ -181,7 +179,6 @@ function bindDetachedSettlement<
 
 function spawnRegisteredBackgroundRun(
 	initialDetails: SubagentDetails,
-	sendWakeup: SubagentWakeupSender,
 	startExecution: (
 		signal: AbortSignal,
 		onUpdate: (live: SubagentDetails) => void,
@@ -194,7 +191,6 @@ function spawnRegisteredBackgroundRun(
 		controller,
 		completionPromise,
 		createSink: createSubagentOutputSink,
-		sendWakeup,
 	});
 	if (!launched.ok) {
 		throw new Error(launched.error);
@@ -212,13 +208,9 @@ function spawnRegisteredBackgroundRun(
 	};
 }
 
-function launchDetachedSingle(
-	task: PreparedSubagentTask,
-	sendWakeup: SubagentWakeupSender,
-): SubagentToolLaunchReturn {
+function launchDetachedSingle(task: PreparedSubagentTask): SubagentToolLaunchReturn {
 	return spawnRegisteredBackgroundRun(
 		createInitialTaskRunDetails(task),
-		sendWakeup,
 		(signal, onUpdate) =>
 			runSingleSubagent({
 				...task,
@@ -229,10 +221,7 @@ function launchDetachedSingle(
 	);
 }
 
-function launchDetachedBatch(
-	entries: readonly BatchTaskEntry[],
-	sendWakeup: SubagentWakeupSender,
-): SubagentToolLaunchReturn {
+function launchDetachedBatch(entries: readonly BatchTaskEntry[]): SubagentToolLaunchReturn {
 	const preparedTasks = entries.map((entry) => {
 		if (!entry.ok) {
 			throw new Error(entry.error);
@@ -242,7 +231,6 @@ function launchDetachedBatch(
 	const pendingItems = preparedTasks.map((task, idx) => createPendingBatchItem(task, idx));
 	return spawnRegisteredBackgroundRun(
 		createInitialBatchBackgroundDetails(pendingItems),
-		sendWakeup,
 		(signal, onUpdate) =>
 			runSubagentBatch({
 				tasks: entries,
@@ -269,7 +257,6 @@ interface ForegroundSoftDeadlineInput {
 	readonly activeRuns: Set<AbortController>;
 	readonly parentSignal: AbortSignal | undefined;
 	readonly onForegroundUpdate: (details: SubagentDetails, previewText?: string) => void;
-	readonly sendWakeup: SubagentWakeupSender;
 	readonly executeRun: (
 		signal: AbortSignal,
 		shouldSkipSpill: () => boolean,
@@ -344,7 +331,6 @@ async function runForegroundWithSoftDeadline(
 					controller: childController,
 					completionPromise,
 					createSink: createSubagentOutputSink,
-					sendWakeup: input.sendWakeup,
 					allowOverCap: true,
 					startedAt,
 				});
@@ -433,14 +419,13 @@ export async function executeLaunchSubagent(
 		const shouldRunInBackground =
 			normalized.runInBackground ?? prepared.task.profile?.background === true;
 		if (shouldRunInBackground) {
-			return launchDetachedSingle(prepared.task, options.sendWakeup);
+			return launchDetachedSingle(prepared.task);
 		}
 		return await runForegroundWithSoftDeadline({
 			initialDetails: createInitialTaskRunDetails(prepared.task),
 			activeRuns: options.activeRuns,
 			parentSignal: options.signal,
 			onForegroundUpdate: emitProgress,
-			sendWakeup: options.sendWakeup,
 			executeRun: (signal, shouldSkipSpill, onProgress) =>
 				runSingleSubagent({
 					...prepared.task,
@@ -458,14 +443,13 @@ export async function executeLaunchSubagent(
 		normalized.runInBackground ??
 		hasBackgroundDefaultProfile(normalized.tasks, options.prepareEnv.profiles);
 	if (shouldRunInBackground) {
-		return launchDetachedBatch(entries, options.sendWakeup);
+		return launchDetachedBatch(entries);
 	}
 	return await runForegroundWithSoftDeadline({
 		initialDetails: createInitialBatchBackgroundDetails([]),
 		activeRuns: options.activeRuns,
 		parentSignal: options.signal,
 		onForegroundUpdate: emitProgress,
-		sendWakeup: options.sendWakeup,
 		executeRun: (signal, shouldSkipSpill, onProgress) =>
 			runSubagentBatch({
 				tasks: entries,

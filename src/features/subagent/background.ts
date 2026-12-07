@@ -17,6 +17,7 @@ import {
 	type SubagentBatchItemDetails,
 	type SubagentControlAction,
 	type SubagentDetails,
+	type SubagentToolStep,
 } from "./core.ts";
 
 export { formatBackgroundAutoDetachText, formatBackgroundLaunchText };
@@ -49,6 +50,12 @@ export type SubagentWakeupSender = (
 
 type CancelOrigin = "model" | "user";
 
+interface QueuedSubagentWakeup {
+	readonly epoch: number;
+	readonly message: SubagentWakeupMessage;
+	readonly options: SubagentWakeupOptions;
+}
+
 interface BackgroundRunEntry {
 	readonly runId: string;
 	readonly launchEpoch: number;
@@ -57,7 +64,6 @@ interface BackgroundRunEntry {
 	readonly sink: SubagentOutputSink;
 	readonly controller: AbortController;
 	readonly completionPromise: Promise<void>;
-	readonly sendWakeup: SubagentWakeupSender;
 	readonly subscribers: Set<() => void>;
 	settled: boolean;
 	details: SubagentDetails;
@@ -69,16 +75,102 @@ interface BackgroundRegistryState {
 	sessionEpoch: number;
 	nextSequence: number;
 	activeSessionId: string | undefined;
+	activeWakeupSender: SubagentWakeupSender | undefined;
+	reloadSuspended: boolean;
+	compactionActive: boolean;
+	pendingWakeups: QueuedSubagentWakeup[];
+	flushTimer: ReturnType<typeof setTimeout> | undefined;
 	readonly runs: Map<string, BackgroundRunEntry>;
 }
 
 function getRegistryState(): BackgroundRegistryState {
-	return getGlobalSlot<BackgroundRegistryState>(BACKGROUND_REGISTRY_KEY, () => ({
+	const state = getGlobalSlot<BackgroundRegistryState>(BACKGROUND_REGISTRY_KEY, () => ({
 		sessionEpoch: 1,
 		nextSequence: 0,
 		activeSessionId: undefined,
+		activeWakeupSender: undefined,
+		reloadSuspended: false,
+		compactionActive: false,
+		pendingWakeups: [],
+		flushTimer: undefined,
 		runs: new Map<string, BackgroundRunEntry>(),
 	}));
+	/* Defensive fallback if an older hot-reloaded registry slot predated wakeup deferral fields */
+	if (!Array.isArray(state.pendingWakeups)) {
+		state.pendingWakeups = [];
+	}
+	if (typeof state.reloadSuspended !== "boolean") {
+		state.reloadSuspended = false;
+	}
+	if (typeof state.compactionActive !== "boolean") {
+		state.compactionActive = false;
+	}
+	return state;
+}
+
+function clearPendingFlushTimer(state: BackgroundRegistryState): void {
+	if (state.flushTimer !== undefined) {
+		clearTimeout(state.flushTimer);
+		state.flushTimer = undefined;
+	}
+}
+
+function canDispatchWakeupNow(state: BackgroundRegistryState): boolean {
+	return Boolean(state.activeWakeupSender) && !state.reloadSuspended && !state.compactionActive;
+}
+
+function flushBufferedWakeups(state: BackgroundRegistryState): void {
+	while (state.pendingWakeups.length > 0) {
+		if (!canDispatchWakeupNow(state)) {
+			return;
+		}
+		const next = state.pendingWakeups.shift();
+		if (!next) {
+			return;
+		}
+		if (next.epoch !== state.sessionEpoch) {
+			continue;
+		}
+		state.activeWakeupSender?.(next.message, next.options);
+	}
+}
+
+function scheduleBufferedWakeupFlush(state: BackgroundRegistryState): void {
+	if (state.pendingWakeups.length === 0 || !canDispatchWakeupNow(state)) {
+		return;
+	}
+	if (state.flushTimer !== undefined) {
+		return;
+	}
+	const timer = setTimeout(() => {
+		state.flushTimer = undefined;
+		flushBufferedWakeups(state);
+	}, 0);
+	timer.unref?.();
+	state.flushTimer = timer;
+}
+
+function dispatchOrQueueWakeup(
+	state: BackgroundRegistryState,
+	epoch: number,
+	message: SubagentWakeupMessage,
+	options: SubagentWakeupOptions,
+): void {
+	if (epoch !== state.sessionEpoch) {
+		return;
+	}
+	const shouldBuffer =
+		!canDispatchWakeupNow(state) ||
+		state.flushTimer !== undefined ||
+		state.pendingWakeups.length > 0;
+	if (shouldBuffer) {
+		state.pendingWakeups.push({ epoch, message, options });
+		if (canDispatchWakeupNow(state)) {
+			scheduleBufferedWakeupFlush(state);
+		}
+		return;
+	}
+	state.activeWakeupSender?.(message, options);
 }
 
 function allocateRunId(state: BackgroundRegistryState): string {
@@ -118,6 +210,14 @@ function notifyEntrySubscribers(entry: BackgroundRunEntry): void {
 	}
 }
 
+function settleRunningStepsOnAbort(
+	steps: readonly SubagentToolStep[],
+): readonly SubagentToolStep[] {
+	return steps.some((step) => step.status === "running")
+		? steps.map((step) => (step.status === "running" ? { ...step, status: "error" } : step))
+		: steps;
+}
+
 function buildAbortedBackgroundDetails(
 	current: SubagentDetails,
 	elapsedMs: number,
@@ -125,7 +225,12 @@ function buildAbortedBackgroundDetails(
 	if (isSubagentBatchDetails(current)) {
 		const tasks: SubagentBatchItemDetails[] = current.tasks.map((item) =>
 			item.status === "running" || item.status === "pending"
-				? { ...item, activeTool: undefined, status: "aborted" }
+				? {
+						...item,
+						activeTool: undefined,
+						steps: settleRunningStepsOnAbort(item.steps),
+						status: "aborted",
+					}
 				: item,
 		);
 		return {
@@ -139,6 +244,7 @@ function buildAbortedBackgroundDetails(
 		...current,
 		status: "aborted",
 		activeTool: undefined,
+		steps: settleRunningStepsOnAbort(current.steps),
 		elapsedMs,
 	};
 }
@@ -170,10 +276,13 @@ function buildUnexpectedFailureDetails(
 	};
 }
 
+const SESSION_BOUNDARY_ABORT_NOTE =
+	"[Subagent was aborted because the parent session ended or switched before completing.]";
+
 function abortBackgroundEntry(
 	entry: BackgroundRunEntry,
 	origin: CancelOrigin,
-	inlineReport?: string,
+	inlineReport: string,
 ): SubagentDetails {
 	entry.settled = true;
 	entry.cancelOrigin = origin;
@@ -182,10 +291,8 @@ function abortBackgroundEntry(
 		Date.now() - entry.startedAt,
 	);
 	entry.details = abortedDetails;
-	if (inlineReport !== undefined) {
-		entry.settledInlineReport = inlineReport;
-		entry.sink.write(formatBackgroundOutputDocument(abortedDetails, inlineReport));
-	}
+	entry.settledInlineReport = inlineReport;
+	entry.sink.write(formatBackgroundOutputDocument(abortedDetails, inlineReport));
 	notifyEntrySubscribers(entry);
 	entry.subscribers.clear();
 	entry.controller.abort();
@@ -227,7 +334,7 @@ export interface LaunchBackgroundRunOptions {
 	readonly controller: AbortController;
 	readonly completionPromise: Promise<void>;
 	readonly createSink: (runId: string, initialContent: string) => SubagentOutputSink;
-	readonly sendWakeup: SubagentWakeupSender;
+	readonly sendWakeup?: SubagentWakeupSender;
 	readonly allowOverCap?: boolean;
 	readonly startedAt?: number;
 }
@@ -256,6 +363,10 @@ export function launchBackgroundRunInRegistry(
 		};
 	}
 
+	if (options.sendWakeup && !state.activeWakeupSender && !state.reloadSuspended) {
+		state.activeWakeupSender = options.sendWakeup;
+	}
+
 	const runId = allocateRunId(state);
 	const preSinkDetails = { ...options.initialDetails, runId, background: true };
 	const sink = options.createSink(runId, formatBackgroundOutputDocument(preSinkDetails));
@@ -270,7 +381,6 @@ export function launchBackgroundRunInRegistry(
 		sink,
 		controller: options.controller,
 		completionPromise: options.completionPromise,
-		sendWakeup: options.sendWakeup,
 		subscribers: new Set(),
 		settled: false,
 		details,
@@ -344,7 +454,9 @@ export function settleBackgroundRunNaturally(
 	notifyEntrySubscribers(entry);
 	entry.subscribers.clear();
 
-	entry.sendWakeup(
+	dispatchOrQueueWakeup(
+		state,
+		entry.launchEpoch,
 		{
 			customType: SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
 			content: formatBackgroundWakeupContent(withSpillMeta, spilled.text),
@@ -448,7 +560,9 @@ export function stopBackgroundRunByUser(runId: string): boolean {
 		"user",
 		"[Subagent was stopped by the user before completing.]",
 	);
-	entry.sendWakeup(
+	dispatchOrQueueWakeup(
+		state,
+		entry.launchEpoch,
 		{
 			customType: SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
 			content: formatUserCancelledContextText(abortedDetails),
@@ -493,6 +607,58 @@ export function subscribeBackgroundRun(runId: string, listener: () => void): () 
 }
 
 /**
+ * Binds the registry-level wakeup sender without lifting an active reload suspension.
+ */
+export function bindBackgroundWakeupSender(sender: SubagentWakeupSender): void {
+	getRegistryState().activeWakeupSender = sender;
+}
+
+/**
+ * Suspends wakeup dispatch and clears stale UI card subscribers across `/reload` while preserving
+ * detached child processes, run records, and the current `sessionEpoch`.
+ */
+export function suspendBackgroundRegistryForReload(): void {
+	const state = getRegistryState();
+	state.reloadSuspended = true;
+	state.activeWakeupSender = undefined;
+	state.compactionActive = false;
+	clearPendingFlushTimer(state);
+	for (const entry of state.runs.values()) {
+		entry.subscribers.clear();
+	}
+}
+
+/**
+ * Rebinds the active wakeup sender on `session_start`, lifts reload suspension, and schedules
+ * a deferred flush for any wakeups buffered during the reload gap.
+ */
+export function resumeBackgroundWakeupDelivery(sender: SubagentWakeupSender): void {
+	const state = getRegistryState();
+	state.activeWakeupSender = sender;
+	state.reloadSuspended = false;
+	scheduleBufferedWakeupFlush(state);
+}
+
+/**
+ * Buffers outgoing background wakeup notifications while session compaction is in progress.
+ */
+export function beginBackgroundCompactionDeferral(): void {
+	const state = getRegistryState();
+	state.compactionActive = true;
+	clearPendingFlushTimer(state);
+}
+
+/**
+ * Releases compaction deferral and schedules a deferred macrotask flush so Pi finishes clearing
+ * compaction state and all `session_compact` / `session_compact_failed` handlers complete first.
+ */
+export function endBackgroundCompactionDeferral(): void {
+	const state = getRegistryState();
+	state.compactionActive = false;
+	scheduleBufferedWakeupFlush(state);
+}
+
+/**
  * Binds the registry to the active session ID and tears down background runs on session switch.
  */
 export function syncBackgroundRegistrySession(
@@ -512,19 +678,24 @@ export function syncBackgroundRegistrySession(
 }
 
 /**
- * Terminates all active background process groups (`SIGTERM` -> `SIGKILL`), clears session state,
- * and suppresses late completion wakeups.
+ * Terminates all active background process groups (`SIGTERM` -> `SIGKILL`), flushes terminal
+ * `aborted` status to each active run's `outputPath`, discards buffered wakeups, and clears session state.
  */
 export function resetBackgroundRunsForSessionBoundary(): void {
 	const state = getRegistryState();
 	state.sessionEpoch += 1;
 	state.activeSessionId = undefined;
+	state.activeWakeupSender = undefined;
+	state.reloadSuspended = false;
+	state.compactionActive = false;
+	clearPendingFlushTimer(state);
+	state.pendingWakeups.length = 0;
 	const entries = [...state.runs.values()];
 	state.runs.clear();
 
 	for (const entry of entries) {
 		if (!entry.settled) {
-			abortBackgroundEntry(entry, "model");
+			abortBackgroundEntry(entry, "model", SESSION_BOUNDARY_ABORT_NOTE);
 		}
 		entry.subscribers.clear();
 	}

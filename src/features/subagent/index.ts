@@ -8,11 +8,16 @@ import {
 	type SubagentDetails,
 } from "./batch.ts";
 import {
+	beginBackgroundCompactionDeferral,
+	bindBackgroundWakeupSender,
 	cancelBackgroundRunByModel,
+	endBackgroundCompactionDeferral,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
 	resetBackgroundRunsForSessionBoundary,
+	resumeBackgroundWakeupDelivery,
 	SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
+	suspendBackgroundRegistryForReload,
 	syncBackgroundRegistrySession,
 	type SubagentWakeupSender,
 } from "./background.ts";
@@ -147,10 +152,6 @@ async function executeControlAction(
 }
 
 function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>): void {
-	const sendWakeup: SubagentWakeupSender = (message, options) => {
-		pi.sendMessage(message, options);
-	};
-
 	pi.registerTool<typeof subagentParameters, SubagentDetails | undefined>({
 		name: "subagent",
 		label: t("subagent.label"),
@@ -200,7 +201,6 @@ function registerSubagentTool(pi: ExtensionAPI, activeRuns: Set<AbortController>
 				activeRuns,
 				signal,
 				onUpdate,
-				sendWakeup,
 			});
 		},
 		renderCall(args, theme, ctx) {
@@ -234,19 +234,40 @@ export function registerSubagentFeature(pi: ExtensionAPI): void {
 	}
 
 	const activeRuns = new Set<AbortController>();
+	const sendWakeup: SubagentWakeupSender = (message, options) => {
+		pi.sendMessage(message, options);
+	};
+	bindBackgroundWakeupSender(sendWakeup);
 
 	pi.on("session_start", (event, ctx) => {
 		const isSwitch =
 			event.reason === "new" || event.reason === "resume" || event.reason === "fork";
 		syncBackgroundRegistrySession(ctx.sessionManager.getSessionId(), isSwitch);
+		resumeBackgroundWakeupDelivery(sendWakeup);
 	});
 
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", (event) => {
 		for (const controller of activeRuns) {
 			controller.abort();
 		}
 		activeRuns.clear();
+		if (event.reason === "reload") {
+			suspendBackgroundRegistryForReload();
+			return;
+		}
 		resetBackgroundRunsForSessionBoundary();
+	});
+
+	pi.on("session_before_compact", () => {
+		beginBackgroundCompactionDeferral();
+	});
+
+	pi.on("session_compact", () => {
+		endBackgroundCompactionDeferral();
+	});
+
+	pi.on("session_compact_failed", () => {
+		endBackgroundCompactionDeferral();
 	});
 
 	pi.on("before_agent_start", (event, ctx) => {
