@@ -121,7 +121,7 @@ describe.each(["regular", "fullscreen"] as const)(
 				});
 				expect(resolved?.skills.map((s) => s.name)).toEqual(["demo-skill"]);
 
-				await harness.typeText("/skill:demo-skill");
+				await harness.typeText("/skill:demo-skill ");
 				await harness.submitDraft();
 				await harness.waitForIdle();
 

@@ -213,7 +213,7 @@ describe("Ticket #73: Inline multi-skill expansion, inline Skill Chips, and 6 te
 			s1!.push({ type: "start", partial: fauxAssistantMessage("") });
 			await harness.flush();
 
-			await harness.typeText("Then run /grilling and /tdd");
+			await harness.typeText("Then run /grilling and /tdd ");
 			await harness.pressKey("\x1b\r");
 			await waitForCondition(() => harness.screen().text().includes("[Edit · Alt+↑]"));
 

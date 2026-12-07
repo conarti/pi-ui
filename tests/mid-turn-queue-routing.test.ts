@@ -182,7 +182,8 @@ describe("Mid-turn queue routing — queued messages never silently leak into st
 			/* 4. Editing a queued skill via Alt+Up and pressing Enter re-queues into followUp */
 			await harness!.pressKey("\x1b[1;3A");
 			await harness!.flush();
-			expect(getActiveComposerEditor()!.getText()).toContain("/skill:retro");
+			expect(getActiveComposerEditor()!.getText()).toContain("/retro");
+			expect(getActiveComposerEditor()!.getText()).not.toContain("/skill:retro");
 			await harness!.pressKey("\r");
 			await harness!.flush();
 			expect(harness!.session.getSteeringMessages()).toEqual([]);
@@ -232,10 +233,15 @@ describe("Mid-turn queue routing — queued messages never silently leak into st
 		try {
 			const editor = getActiveComposerEditor()!;
 
-			/* 1. Slash autocomplete open for /skill:retro + Enter in queue mode -> followUp */
+			/* 1. Slash autocomplete open for /skill:retro + Enter inserts /retro without auto-submitting; second Enter queues followUp */
 			await harness!.typeText("/skill:ret");
 			await harness!.flush();
 			expect(editor.isShowingAutocomplete()).toBe(true);
+			await harness!.pressKey("\r");
+			await harness!.flush();
+			expect(editor.getText()).toBe("/retro ");
+			expect(harness!.session.getSteeringMessages()).toEqual([]);
+			expect(harness!.session.getFollowUpMessages()).toEqual([]);
 			await harness!.pressKey("\r");
 			await harness!.flush();
 			expect(harness!.session.getSteeringMessages()).toEqual([]);
@@ -278,12 +284,17 @@ describe("Mid-turn queue routing — queued messages never silently leak into st
 			expect(harness!.session.getSteeringMessages()).toEqual([]);
 			expect(harness!.session.getFollowUpMessages()).toEqual(["check file"]);
 
-			/* 4. Autocomplete open + Alt+Enter in steer mode confirms and queues followUp */
+			/* 4. Skill autocomplete open + Alt+Enter in steer mode applies /retro without auto-submitting; second Alt+Enter queues followUp */
 			harness!.session.clearQueue();
 			updatePiUiUserConfig({ midTurnEnter: "steer" });
 			await harness!.typeText("/skill:ret");
 			await harness!.flush();
 			expect(editor.isShowingAutocomplete()).toBe(true);
+			await harness!.pressKey("\x1b\r");
+			await harness!.flush();
+			expect(editor.getText()).toBe("/retro ");
+			expect(harness!.session.getSteeringMessages()).toEqual([]);
+			expect(harness!.session.getFollowUpMessages()).toEqual([]);
 			await harness!.pressKey("\x1b\r");
 			await harness!.flush();
 			expect(harness!.session.getSteeringMessages()).toEqual([]);

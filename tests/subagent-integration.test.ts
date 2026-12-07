@@ -345,7 +345,7 @@ describe("Subagent integration — InteractiveMode + capability-isolated subproc
 		expect(explorerRun.args).toContain("--no-themes");
 		expect(explorerRun.args).toContain("--no-prompt-templates");
 		expect(explorerRun.args).toContain("--no-context-files");
-		expect(explorerRun.args[explorerRun.args.indexOf("--tools") + 1]).toBe("read,grep,find,ls");
+		expect(explorerRun.args[explorerRun.args.indexOf("--tools") + 1]).toBe("read,grep,find,ls,skill");
 		expect(explorerRun.args[explorerRun.args.indexOf("--exclude-tools") + 1]).toBe(
 			"subagent,ask_user_question",
 		);
@@ -1185,7 +1185,7 @@ describe("Subagent integration — discovery, trust gating, live catalog, and mo
 
 		expect(capturedRuns).toHaveLength(1);
 		const firstRun = capturedRuns[0]!;
-		expect(firstRun.args[firstRun.args.indexOf("--tools") + 1]).toBe("read,find,ls,bash");
+		expect(firstRun.args[firstRun.args.indexOf("--tools") + 1]).toBe("read,find,ls,bash,skill");
 		expect(firstRun.args[firstRun.args.indexOf("--exclude-tools") + 1]).toBe(
 			"subagent,ask_user_question,write,edit",
 		);

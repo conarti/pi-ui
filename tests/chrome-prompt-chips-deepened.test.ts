@@ -39,7 +39,8 @@ describe("prompt-chips draft sanitization and restoration", () => {
 		].join("\n");
 
 		const plain = sanitizePromptDraftOrHistoryText(raw, { cwd: "/repo" });
-		expect(plain).toContain("/skill:tdd");
+		expect(plain).toContain("/tdd");
+		expect(plain).not.toContain("/skill:tdd");
 		expect(plain).toContain("Check [Image #2] please");
 		expect(plain).not.toContain("<skill");
 
@@ -71,7 +72,8 @@ describe("prompt-chips draft sanitization and restoration", () => {
 			registry,
 		});
 
-		expect(restored).toContain("/skill:review");
+		expect(restored).toContain("/review");
+		expect(restored).not.toContain("/skill:review");
 		expect(restored).toContain("[📋 Pasted");
 		expect(restored).toContain("[❝ Quote");
 		expect(restored).not.toContain("<skill");
