@@ -6,10 +6,11 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { themeFgRgb } from "../../shared/ansi.ts";
+import { formatCompactDuration, themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	getLiveBackgroundCardDetails,
+	getRunningBackgroundElapsedMs,
 	isBackgroundRunStoppable,
 	stopBackgroundRunByUser,
 	subscribeBackgroundRun,
@@ -54,6 +55,7 @@ interface RenderCache {
 	readonly isPartial: boolean;
 	readonly isError: boolean;
 	readonly stoppable: boolean;
+	readonly clockLabel: string | undefined;
 	readonly lines: readonly string[];
 	readonly stopHit?: SubagentStopHit;
 }
@@ -220,6 +222,13 @@ function buildHeaderLines(
 
 type SingleBodyOptions = SubagentFooterRenderOptions;
 
+function footerTelemetry(
+	details: SubagentRunDetails,
+	elapsedMs: number | undefined,
+): SubagentRunDetails {
+	return elapsedMs === undefined ? details : { ...details, elapsedMs };
+}
+
 function appendSingleFooter(
 	out: string[],
 	details: SubagentRunDetails,
@@ -227,7 +236,7 @@ function appendSingleFooter(
 	opts: SingleBodyOptions,
 ): SubagentRenderedBody {
 	const parts: string[] = [formatStatusLabel(details.status)];
-	appendRunTelemetrySegments(parts, details, true);
+	appendRunTelemetrySegments(parts, footerTelemetry(details, opts.elapsedMs), true);
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
 	}
@@ -350,6 +359,29 @@ interface CacheKeySnapshot {
 	readonly isPartial: boolean;
 	readonly isError: boolean;
 	readonly stoppable: boolean;
+	readonly clockLabel: string | undefined;
+}
+
+const DISPLAY_CLOCK_QUANTUM_MS = 100;
+
+function displayClockNow(now = Date.now()): number {
+	return now - (now % DISPLAY_CLOCK_QUANTUM_MS);
+}
+
+function resolveDisplayedRunningElapsed(
+	persisted: SubagentDetails | undefined,
+	details: SubagentDetails | undefined,
+): number | undefined {
+	if (!isBackgroundLaunchDetails(persisted) || details?.status !== "running") return undefined;
+	return getRunningBackgroundElapsedMs(details.runId, displayClockNow()) ?? details.elapsedMs;
+}
+
+function resolveRunningClockLabel(
+	persisted: SubagentDetails | undefined,
+	details: SubagentDetails | undefined,
+): string | undefined {
+	const elapsed = resolveDisplayedRunningElapsed(persisted, details);
+	return elapsed === undefined ? undefined : formatCompactDuration(elapsed);
 }
 
 function handleCardMouseEvent(
@@ -406,7 +438,8 @@ function createCachedCardComponent(
 				cache.expanded === key.expanded &&
 				cache.isPartial === key.isPartial &&
 				cache.isError === key.isError &&
-				cache.stoppable === key.stoppable
+				cache.stoppable === key.stoppable &&
+				cache.clockLabel === key.clockLabel
 			) {
 				return cache.lines as string[];
 			}
@@ -446,6 +479,7 @@ export function createSubagentCallComponent(
 				isPartial: state.isPartial === true,
 				isError: state.isError === true || effective?.status === "failed",
 				stoppable: false,
+				clockLabel: undefined,
 			};
 		},
 		(width, pal) => ({ lines: buildHeaderLines(args, state, width, pal) }),
@@ -501,6 +535,7 @@ export function createSubagentResultComponent(
 				isPartial: options.isPartial,
 				isError: errFlag,
 				stoppable,
+				clockLabel: resolveRunningClockLabel(persisted, details),
 			};
 		},
 		(width, pal, key) => {
@@ -524,6 +559,7 @@ export function createSubagentResultComponent(
 				avail,
 				pal,
 				stopRunId,
+				elapsedMs: resolveDisplayedRunningElapsed(persisted, key.details),
 			});
 		},
 	);
@@ -563,6 +599,7 @@ export function createSubagentNotificationComponent(
 			isPartial: false,
 			isError: details?.status === "failed",
 			stoppable: false,
+			clockLabel: undefined,
 		}),
 		(width, pal, key) => {
 			const safeWidth = Math.max(1, width);

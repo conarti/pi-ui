@@ -1,4 +1,5 @@
 import { getGlobalSlot } from "../../shared/global-slot.ts";
+import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	formatBackgroundAutoDetachText,
 	formatBackgroundLaunchText,
@@ -80,6 +81,7 @@ interface BackgroundRegistryState {
 	compactionActive: boolean;
 	pendingWakeups: QueuedSubagentWakeup[];
 	flushTimer: ReturnType<typeof setTimeout> | undefined;
+	cardClockTimer?: ReturnType<typeof setInterval>;
 	readonly runs: Map<string, BackgroundRunEntry>;
 }
 
@@ -93,6 +95,7 @@ function getRegistryState(): BackgroundRegistryState {
 		compactionActive: false,
 		pendingWakeups: [],
 		flushTimer: undefined,
+		cardClockTimer: undefined,
 		runs: new Map<string, BackgroundRunEntry>(),
 	}));
 	/* Defensive fallback if an older hot-reloaded registry slot predated wakeup deferral fields */
@@ -113,6 +116,56 @@ function clearPendingFlushTimer(state: BackgroundRegistryState): void {
 		clearTimeout(state.flushTimer);
 		state.flushTimer = undefined;
 	}
+}
+
+function clearCardClockTimer(state: BackgroundRegistryState): void {
+	if (state.cardClockTimer === undefined) return;
+	clearInterval(state.cardClockTimer);
+	state.cardClockTimer = undefined;
+}
+
+function isRunningCurrentEpoch(
+	state: BackgroundRegistryState,
+	entry: BackgroundRunEntry,
+): boolean {
+	return (
+		entry.launchEpoch === state.sessionEpoch &&
+		!entry.settled &&
+		entry.details.status === "running"
+	);
+}
+
+function hasRunningSubscribedCard(state: BackgroundRegistryState): boolean {
+	for (const entry of state.runs.values()) {
+		if (isRunningCurrentEpoch(state, entry) && entry.subscribers.size > 0) return true;
+	}
+	return false;
+}
+
+function tickRunningCardClock(state: BackgroundRegistryState): void {
+	if (!hasRunningSubscribedCard(state)) {
+		clearCardClockTimer(state);
+		return;
+	}
+	requestRender();
+}
+
+function syncRunningCardClock(state: BackgroundRegistryState): void {
+	if (!hasRunningSubscribedCard(state)) {
+		clearCardClockTimer(state);
+		return;
+	}
+	if (state.cardClockTimer !== undefined) return;
+	const timer = setInterval(() => {
+		tickRunningCardClock(state);
+	}, 1000);
+	timer.unref?.();
+	state.cardClockTimer = timer;
+}
+
+function clearEntrySubscribers(entry: BackgroundRunEntry): void {
+	entry.subscribers.clear();
+	syncRunningCardClock(getRegistryState());
 }
 
 function canDispatchWakeupNow(state: BackgroundRegistryState): boolean {
@@ -294,7 +347,7 @@ function abortBackgroundEntry(
 	entry.settledInlineReport = inlineReport;
 	entry.sink.write(formatBackgroundOutputDocument(abortedDetails, inlineReport));
 	notifyEntrySubscribers(entry);
-	entry.subscribers.clear();
+	clearEntrySubscribers(entry);
 	entry.controller.abort();
 	return abortedDetails;
 }
@@ -452,7 +505,7 @@ export function settleBackgroundRunNaturally(
 	entry.details = withSpillMeta;
 	entry.settledInlineReport = spilled.text;
 	notifyEntrySubscribers(entry);
-	entry.subscribers.clear();
+	clearEntrySubscribers(entry);
 
 	dispatchOrQueueWakeup(
 		state,
@@ -575,6 +628,20 @@ export function stopBackgroundRunByUser(runId: string): boolean {
 }
 
 /**
+ * Wall-clock elapsed for a current-epoch running background launch, or undefined when the card must keep baked `elapsedMs`.
+ */
+export function getRunningBackgroundElapsedMs(
+	runId: string | undefined,
+	now = Date.now(),
+): number | undefined {
+	if (!runId) return undefined;
+	const state = getRegistryState();
+	const entry = state.runs.get(runId);
+	if (!entry || !isRunningCurrentEpoch(state, entry)) return undefined;
+	return Math.max(entry.details.elapsedMs, now - entry.startedAt);
+}
+
+/**
  * Returns the immutable `SubagentDetails` reference for referential card render caching (`ADR-0008`).
  */
 export function getLiveBackgroundCardDetails(runId: string | undefined): SubagentDetails | undefined {
@@ -601,8 +668,10 @@ export function subscribeBackgroundRun(runId: string, listener: () => void): () 
 		return () => {};
 	}
 	entry.subscribers.add(listener);
+	syncRunningCardClock(getRegistryState());
 	return () => {
 		entry.subscribers.delete(listener);
+		syncRunningCardClock(getRegistryState());
 	};
 }
 
@@ -626,6 +695,7 @@ export function suspendBackgroundRegistryForReload(): void {
 	for (const entry of state.runs.values()) {
 		entry.subscribers.clear();
 	}
+	syncRunningCardClock(state);
 }
 
 /**
@@ -699,4 +769,5 @@ export function resetBackgroundRunsForSessionBoundary(): void {
 		}
 		entry.subscribers.clear();
 	}
+	syncRunningCardClock(state);
 }

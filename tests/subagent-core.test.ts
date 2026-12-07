@@ -1,5 +1,7 @@
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
+import { vi } from "vitest";
+import { registerSessionAction } from "../src/shared/ui-action-bridge.ts";
 import {
 	createSubagentCallComponent,
 	createSubagentNotificationComponent,
@@ -14,6 +16,7 @@ import {
 	failBackgroundRunUnexpectedly,
 	formatBackgroundAutoDetachText,
 	getActiveBackgroundRunIds,
+	createInitialBatchBackgroundDetails,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
 	getLiveBackgroundCardDetails,
@@ -2084,6 +2087,144 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(notifExpandedPlain).toContain("Ctrl+O or click to collapse");
 
 		resetBackgroundRunsForSessionBoundary();
+	});
+
+	it("ticks a running background card footer from wall clock without rewriting outputPath", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const { dark } = await loadPackageThemes();
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-04-11T12:00:00.000Z"));
+		const startedAt = Date.now() - 90_000;
+		let writes = 0;
+		let renderTicks = 0;
+		const disposeRender = registerSessionAction("requestRender", () => {
+			renderTicks += 1;
+		});
+
+		const initialSingle: SubagentRunDetails = {
+			roleLabel: "explorer",
+			task: "Scan src/features/subagent",
+			cwd: "/repo",
+			status: "running",
+			planMode: false,
+			steps: [],
+			turns: 64,
+			maxTurns: 200,
+			toolCalls: 121,
+			elapsedMs: 5_000,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+
+		try {
+			const launched = launchBackgroundRunInRegistry({
+				initialDetails: initialSingle,
+				controller: new AbortController(),
+				completionPromise: Promise.resolve(),
+				startedAt,
+				createSink: (runId) => ({
+					outputPath: `/tmp/${runId}.md`,
+					write() {
+						writes += 1;
+					},
+				}),
+			});
+			expect(launched.ok).toBe(true);
+			if (!launched.ok) return;
+			const writesAfterLaunch = writes;
+
+			const cardState: SubagentCardState = {};
+			const resComp = createSubagentResultComponent(
+				launched.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				cardState,
+				{ invalidate() {} },
+			);
+			const runningLines = resComp.render(120);
+			const runningAgain = resComp.render(120);
+			expect(runningAgain).toBe(runningLines);
+			const runningPlain = runningLines.map((line) => stripTerminalSequences(line)).join("\n");
+			expect(runningPlain).toContain("1m 30s");
+			expect(runningPlain).not.toContain("5s");
+			expect(runningPlain).toContain("[Stop]");
+
+			const statusSnapshot = getBackgroundStatusResult(launched.runId);
+			expect(statusSnapshot.ok).toBe(true);
+			if (!statusSnapshot.ok) return;
+			const statusComp = createSubagentResultComponent(
+				statusSnapshot.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				{},
+			);
+
+			vi.setSystemTime(Date.now() + 2_000);
+			const laterLines = resComp.render(120);
+			const laterPlain = laterLines.map((line) => stripTerminalSequences(line)).join("\n");
+			expect(laterPlain).toContain("1m 32s");
+			expect(laterLines).not.toBe(runningLines);
+			expect(writes).toBe(writesAfterLaunch);
+
+			const statusPlain = statusComp
+				.render(120)
+				.map((line) => stripTerminalSequences(line))
+				.join("\n");
+			expect(statusPlain).toContain("1m 30s");
+			expect(statusPlain).not.toContain("1m 32s");
+			expect(statusPlain).not.toContain("[Stop]");
+
+			vi.advanceTimersByTime(1_000);
+			expect(renderTicks).toBeGreaterThan(0);
+			expect(writes).toBe(writesAfterLaunch);
+
+			const batch = createInitialBatchBackgroundDetails([
+				{
+					index: 0,
+					roleLabel: "explorer",
+					task: "Inspect one subsystem",
+					cwd: "/repo",
+					status: "pending",
+					planMode: false,
+					steps: [],
+					turns: 0,
+					maxTurns: 200,
+					toolCalls: 0,
+					elapsedMs: 0,
+					usage: createEmptySubagentUsage(),
+					finalOutput: "",
+					stoppedAtMaxTurns: false,
+					totalOutputChars: 0,
+				},
+			]);
+			const launchedBatch = launchBackgroundRunInRegistry({
+				initialDetails: { ...batch, elapsedMs: 5_000 },
+				controller: new AbortController(),
+				completionPromise: Promise.resolve(),
+				startedAt: Date.now() - 90_000,
+				createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			});
+			expect(launchedBatch.ok).toBe(true);
+			if (!launchedBatch.ok) return;
+			const batchComp = createSubagentResultComponent(
+				launchedBatch.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				{},
+			);
+			const batchPlain = batchComp
+				.render(120)
+				.map((line) => stripTerminalSequences(line))
+				.join("\n");
+			expect(batchPlain).toContain("1m 30s");
+			expect(batchPlain).not.toContain("5s");
+		} finally {
+			disposeRender();
+			vi.useRealTimers();
+			resetBackgroundRunsForSessionBoundary();
+		}
 	});
 
 	it("admits auto-detached runs via allowOverCap: true past the 4-run cap while enforcing 4/4 on explicit launches and preserving startedAt", () => {
