@@ -186,6 +186,14 @@ describe("Ticket #75: Context-sensitive / autocomplete, Command Palette caret in
 			expect(editor.getText()).toBe("/grilling ");
 			expect(harness.calls.length).toBe(0);
 
+			/* Inline Tab completion inserts skill + space without submitting */
+			await harness.typeText("and /td");
+			await waitForCondition(() => editor.isShowingAutocomplete());
+			await harness.pressKey("\t");
+			await harness.flush();
+			expect(editor.getText()).toBe("/grilling and /tdd ");
+			expect(harness.calls.length).toBe(0);
+
 			/* Position-0 Enter on a command executes immediately */
 			editor.setText("");
 			await harness.typeText("/ping-n");

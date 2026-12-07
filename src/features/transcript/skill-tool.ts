@@ -4,7 +4,7 @@ import {
 	type Skill,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { buildSkillCatalogFromCommands } from "../../shared/skill-tokens.ts";
+import { buildSkillCatalogFromCommands, normalizeSkillIdentifier } from "../../shared/skill-tokens.ts";
 import { shortenSkillPath } from "../../shared/turn-skill-format.ts";
 import { loadSkillFilePayload } from "./skill-document-loader.ts";
 
@@ -35,14 +35,7 @@ const SKILL_LOAD_TOOL_LINE =
 	"Use the skill tool with the skill's name to load a skill when the task matches its description.";
 
 export function normalizeSkillToolName(rawName: string): string {
-	let normalized = rawName.trim();
-	if (normalized.startsWith("/")) {
-		normalized = normalized.slice(1).trim();
-	}
-	if (normalized.toLowerCase().startsWith("skill:")) {
-		normalized = normalized.slice(6).trim();
-	}
-	return normalized;
+	return normalizeSkillIdentifier(rawName);
 }
 
 export function buildSkillToolSkillsSection(skills: readonly Skill[]): string | undefined {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getActiveComposerEditor } from "../src/shared/composer-port.ts";
+import { getActiveViewportGeometry } from "../src/shared/fullscreen-layout.ts";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.ts";
 import {
 	contentText,
@@ -283,13 +284,28 @@ describe("Ticket #73: Inline multi-skill expansion, inline Skill Chips, and 6 te
 		});
 
 		try {
+			/* Legacy prompt renders leading /tdd before body */
 			const initialScreen = harness.screen().text();
 			expect(initialScreen).toContain("/tdd  Legacy prompt body");
 
+			/* Submit modern inline multi-skill prompt with long response to activate Sticky Prompt */
 			await harness.submitInput("Use /grilling before /tdd here");
 			const stickyRow = harness.screen().rowText(4);
 			expect(stickyRow).toContain("Use  /grilling  before  /tdd  here");
 			expect(stickyRow).not.toContain("/grilling /tdd ·");
+
+			/* Draft history recall via Up arrow restores clean inline /<name> tokens */
+			await harness.pressKey("\x1b[A");
+			await harness.flush();
+			expect(getActiveComposerEditor()!.getText()).toBe("Use /grilling before /tdd here");
+			getActiveComposerEditor()!.setText("");
+
+			/* Outline Rail hover preview shows clean inline /<name> without · hoisting */
+			const railGeo = getActiveViewportGeometry()?.rail;
+			expect(railGeo).toBeDefined();
+			await harness.mouseMove(119, 3 + railGeo!.ticksY);
+			expect(harness.screen().text()).toContain("/tdd Legacy prompt body");
+			await harness.mouseMove(0, 0);
 
 			await harness.typeText("/tree");
 			await harness.pressKey("\r");

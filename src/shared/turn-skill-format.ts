@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { relative } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { getThemeSurfacePalette, mixRgb, themeBgRgb, themeFgRgb } from "./ansi.ts";
+import { getThemeSurfacePalette, mixRgb, themeBgRgb, themeFgRgb, type RgbTuple } from "./ansi.ts";
 import { t } from "./i18n.ts";
 import {
 	findInlineSkillTokenSpans,
@@ -257,20 +257,28 @@ export function extractSkillInvocations(
 	return { skills, leadingOnlySkills, userText, cleanCopyText, previewText };
 }
 
-export function renderStyledSkillChip(
-	skillName: string,
+export function resolveSkillChipColors(
 	theme: Theme,
-	options?: { active?: boolean },
-): { styled: string; plainLabel: string } {
+	active = false,
+): { readonly bg: RgbTuple; readonly fg: RgbTuple } {
 	const palette = getThemeSurfacePalette(theme);
 	const light = palette.isLight;
-	const plainLabel = `/${skillName}`;
-	const bg = options?.active
+	const bg = active
 		? mixRgb(palette.userCardBg, palette.accent, light ? 0.24 : 0.3)
 		: mixRgb(palette.userCardBg, palette.accent, light ? 0.14 : 0.2);
 	const fg = light
 		? mixRgb([15, 23, 42], palette.accent, 0.72)
 		: mixRgb([224, 236, 252], palette.accentBright, 0.45);
+	return { bg, fg };
+}
+
+export function renderStyledSkillChip(
+	skillName: string,
+	theme: Theme,
+	options?: { active?: boolean },
+): { styled: string; plainLabel: string } {
+	const plainLabel = `/${skillName}`;
+	const { bg, fg } = resolveSkillChipColors(theme, Boolean(options?.active));
 
 	return {
 		plainLabel,

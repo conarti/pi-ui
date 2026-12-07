@@ -797,6 +797,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		const translatedX = Math.max(0, Math.min(innerWidth, event.x - leftOffset));
 		const superResult = super.handleMouse({ ...event, x: translatedX, width: translatedWidth });
 		if (event.type === "click") {
+			this.editingSkillToken = undefined;
 			this.emitPointerOrCursorChange({
 				x: event.x, y: event.y, screenX: event.screenX, screenY: event.screenY, width: totalWidth,
 			});

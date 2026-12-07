@@ -85,6 +85,17 @@ export function getActiveSkillCatalog(): SkillCatalogSnapshot {
 	return getSkillCatalogSlot().provider?.() ?? EMPTY_CATALOG;
 }
 
+export function normalizeSkillIdentifier(raw: string): string {
+	let normalized = raw.trim();
+	if (normalized.startsWith("/")) {
+		normalized = normalized.slice(1).trim();
+	}
+	if (normalized.toLowerCase().startsWith(SKILL_PREFIX)) {
+		normalized = normalized.slice(SKILL_PREFIX.length).trim();
+	}
+	return normalized;
+}
+
 export function buildSkillCatalogFromCommands(
 	commands: readonly SlashCommandInfo[],
 ): SkillCatalogSnapshot {

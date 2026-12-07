@@ -5,14 +5,18 @@ import {
 	type AutocompleteItem,
 	type AutocompleteProvider,
 } from "@earendil-works/pi-tui";
-import { getThemeSurfacePalette, mixRgb, themeBgRgb, themeFgRgb } from "../../shared/ansi.ts";
+import { themeBgRgb, themeFgRgb } from "../../shared/ansi.ts";
 import { getComposerHooks, type ComposerEditorPort } from "../../shared/composer-port.ts";
 import {
 	findInlineSkillTokenSpans,
 	getActiveSkillCatalog,
 	type LoadedSkillSummary,
 } from "../../shared/skill-tokens.ts";
-import { shortenSkillPath, type ParsedSkillInvocation } from "../../shared/turn-skill-format.ts";
+import {
+	resolveSkillChipColors,
+	shortenSkillPath,
+	type ParsedSkillInvocation,
+} from "../../shared/turn-skill-format.ts";
 import { toggleSkillPreviewPopup } from "../transcript/index.ts";
 import type { AtomicTokenSpan } from "./composer-atomic-nav.ts";
 import {
@@ -421,14 +425,7 @@ export function styleComposerSkillToken(params: {
 	readonly active: boolean;
 }): string {
 	const { text, token, theme, active } = params;
-	const palette = getThemeSurfacePalette(theme);
-	const light = palette.isLight;
-	const bg = active
-		? mixRgb(palette.userCardBg, palette.accent, light ? 0.24 : 0.3)
-		: mixRgb(palette.userCardBg, palette.accent, light ? 0.14 : 0.2);
-	const fg = light
-		? mixRgb([15, 23, 42], palette.accent, 0.72)
-		: mixRgb([224, 236, 252], palette.accentBright, 0.45);
+	const { bg, fg } = resolveSkillChipColors(theme, active);
 
 	let display = text;
 	if (text === token && token.startsWith("/skill:")) {
@@ -518,15 +515,11 @@ export function computeRemoveComposerSkillChipEdit(
 	const hasLeadSpace = start > 0 && line[start - 1] === " ";
 	const hasTrailSpace = end < line.length && line[end] === " ";
 	const nextLines = [...lines];
-	if (hasLeadSpace && hasTrailSpace) {
+	if (hasTrailSpace) {
 		nextLines[lineIndex] = `${line.slice(0, start)}${line.slice(end + 1)}`;
 		return { nextLines, nextCursorCol: start };
 	}
-	if (!hasLeadSpace && hasTrailSpace) {
-		nextLines[lineIndex] = `${line.slice(0, start)}${line.slice(end + 1)}`;
-		return { nextLines, nextCursorCol: start };
-	}
-	if (hasLeadSpace && !hasTrailSpace) {
+	if (hasLeadSpace) {
 		nextLines[lineIndex] = `${line.slice(0, start - 1)}${line.slice(end)}`;
 		return { nextLines, nextCursorCol: start - 1 };
 	}

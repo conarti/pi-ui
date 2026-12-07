@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
-import { getActiveSkillCatalog } from "../../shared/skill-tokens.ts";
+import { getActiveSkillCatalog, normalizeSkillIdentifier } from "../../shared/skill-tokens.ts";
 import {
 	renderStyledSkillChip,
 	shortenSkillPath,
@@ -54,11 +54,7 @@ function normalizeSkillPath(rawPath: string, cwd: string): string {
 }
 
 function normalizeSkillNameArg(raw: unknown): string {
-	if (typeof raw !== "string") return "";
-	let normalized = raw.trim();
-	if (normalized.startsWith("/")) normalized = normalized.slice(1).trim();
-	if (normalized.toLowerCase().startsWith("skill:")) normalized = normalized.slice(6).trim();
-	return normalized;
+	return typeof raw === "string" ? normalizeSkillIdentifier(raw) : "";
 }
 
 function readSkillToolDetails(raw: unknown): ValidatedSkillToolDetails {
@@ -234,8 +230,9 @@ function buildErrorSkillRow(params: {
 	const reasonTail = reason ? theme.fg("error", ` — ${reason}`) : "";
 	const rawLine = `${prefix}${chip.styled}${reasonTail}`;
 	const line = truncateToWidth(rawLine, maxEndCol, "…");
+	const canInspect = Boolean(invocation.skill.location || invocation.skill.body);
 	const hits: SkillChipRowHit[] =
-		startCol + chipW <= maxEndCol
+		canInspect && startCol + chipW <= maxEndCol
 			? [{ y: 0, xStart: startCol, xEnd: startCol + chipW, skill: invocation.skill }]
 			: [];
 
