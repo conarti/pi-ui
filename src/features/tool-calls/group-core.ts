@@ -8,7 +8,7 @@ import {
 import type { ToolArgs, ToolDensity } from "./types.ts";
 
 export type GroupStyle = "density" | "classic-rows" | "exploration-tail";
-export type GroupBucket = "all" | "explore" | "edit" | "command" | "custom";
+export type GroupBucket = "all" | "explore" | "edit" | "command" | "custom" | "skill" | "skill-error";
 
 export interface ExplorationRowInput {
 	readonly toolName: string;
@@ -255,30 +255,34 @@ export interface ToolBucketInput {
 	readonly hasImage: boolean;
 	readonly lookKind?: LookKind;
 	readonly hasExploreActions: boolean;
+	readonly isAgentSkill?: boolean;
+	readonly isAgentSkillError?: boolean;
 	readonly style: GroupStyle;
 	readonly density: ToolDensity;
 }
 
+function resolveGroupedDensityBucket(toolName: string, lookKind?: LookKind): GroupBucket {
+	if (lookKind !== undefined) return "explore";
+	if (toolName === "edit" || toolName === "write") return "edit";
+	if (toolName === "bash" || toolName === "powershell" || toolName === "codemode") {
+		return "command";
+	}
+	return "custom";
+}
+
 /**
- * Определяет корзину свёртки строки вызова для активного стиля и пресета `Tool Density`.
+ * Resolves the grouping bucket for a tool execution row under the active style and Tool Density preset.
  */
 export function resolveToolBucket(input: ToolBucketInput): GroupBucket | undefined {
-	/* Карточка Subagent и строки с инлайн-изображениями никогда не складываются в общие группы. */
+	if (input.isAgentSkill) {
+		return input.isAgentSkillError ? "skill-error" : "skill";
+	}
 	if (input.hasImage || input.toolName === "subagent") return undefined;
 	if (input.style === "exploration-tail") return input.hasExploreActions ? "explore" : undefined;
 	if (input.style === "classic-rows") return input.lookKind !== undefined ? "explore" : undefined;
 	if (input.density === "compact") return "all";
 	if (input.density === "grouped") {
-		if (input.lookKind !== undefined) return "explore";
-		if (input.toolName === "edit" || input.toolName === "write") return "edit";
-		if (
-			input.toolName === "bash" ||
-			input.toolName === "powershell" ||
-			input.toolName === "codemode"
-		) {
-			return "command";
-		}
-		return "custom";
+		return resolveGroupedDensityBucket(input.toolName, input.lookKind);
 	}
 	return input.lookKind !== undefined ? "explore" : undefined;
 }
@@ -322,6 +326,7 @@ export type GroupCandidateNode<TNode = unknown, TRow = TNode> =
 			readonly kind: "foldable";
 			readonly node: TNode;
 			readonly isThinkingOnly: boolean;
+			readonly isSpacer?: boolean;
 	  }
 	| {
 			readonly kind: "metrics";
@@ -380,9 +385,30 @@ function hoistTrailingMetrics<TNode, TRow>(
 	};
 }
 
+function shouldKeepSingleRowAsStandalone(
+	style: GroupStyle,
+	rowCount: number,
+	hasLeadThought: boolean,
+	bucket: GroupBucket | undefined,
+): boolean {
+	return (
+		style === "density" &&
+		rowCount === 1 &&
+		!hasLeadThought &&
+		bucket !== "skill" &&
+		bucket !== "skill-error"
+	);
+}
+
+function hasNonSpacerItems<TNode, TRow>(
+	items: readonly GroupCandidateNode<TNode, TRow>[],
+): boolean {
+	return items.some((item) => !(item.kind === "foldable" && item.isSpacer));
+}
+
 /**
- * Чистый редуктор разбиения плоского списка узлов транскрипта на одиночные карточки и свёрнутые группы
- * с корректным выносом последней информативной строки `Response Metrics` под группу.
+ * Partitions a flat list of transcript nodes into standalone cards and collapsed groups,
+ * keeping trailing Response Metrics below groups and isolating agent skill rows.
  */
 export function partitionTranscriptNodes<TNode, TRow = TNode>(
 	candidates: readonly GroupCandidateNode<TNode, TRow>[],
@@ -404,7 +430,7 @@ export function partitionTranscriptNodes<TNode, TRow = TNode>(
 		const hasLeadThought = leadingThinking.some(
 			(item) => item.kind === "foldable" && item.isThinkingOnly,
 		);
-		if (options.style === "density" && rows.length === 1 && !hasLeadThought) {
+		if (shouldKeepSingleRowAsStandalone(options.style, rows.length, hasLeadThought, currentBucket)) {
 			pushSingles(leadingThinking);
 			pushSingles(members);
 		} else if (rows.length > 0 && currentBucket !== undefined) {
@@ -430,9 +456,36 @@ export function partitionTranscriptNodes<TNode, TRow = TNode>(
 		currentBucket = undefined;
 	};
 
+	const prepareForSkillBucket = () => {
+		if (currentBucket !== undefined && currentBucket !== "skill") flush();
+		if (currentBucket === undefined && leadingThinking.length > 0) {
+			pushSingles(leadingThinking);
+			leadingThinking = [];
+		}
+		if (currentBucket === "skill" && hasNonSpacerItems(pending)) {
+			flush();
+			pushSingles(pending);
+			pending = [];
+		}
+	};
+
 	for (const item of candidates) {
 		if (item.kind === "tool") {
-			if (currentBucket !== undefined && currentBucket !== item.bucket) flush();
+			if (item.bucket === "skill-error") {
+				flush();
+				pushSingles(pending);
+				pending = [];
+				output.push({
+					kind: "group",
+					bucket: "skill-error",
+					rows: [item.row],
+					members: [item.node],
+					foldedThinkingCount: 0,
+				});
+				continue;
+			}
+			if (item.bucket === "skill") prepareForSkillBucket();
+			else if (currentBucket !== undefined && currentBucket !== item.bucket) flush();
 			currentBucket = item.bucket;
 			rows.push(item.row);
 			members.push(...pending, item);

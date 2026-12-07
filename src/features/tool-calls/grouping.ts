@@ -39,6 +39,7 @@ import {
 	summarizeClassicGroup,
 	toggleGroupExpansion,
 	translateCompactTreeMouse,
+	type GroupBucket,
 	type GroupCandidateNode,
 	type GroupExpansionState,
 	type GroupStyle,
@@ -62,6 +63,7 @@ import {
 import { outputPadLines } from "./layout.ts";
 import { chromePainter } from "./palette.ts";
 import type { ToolRuntime } from "./runtime.ts";
+import { classifyAgentSkillInvocation, createAgentSkillRowComponent } from "./skill-rows.ts";
 import type { ToolDensity } from "./types.ts";
 
 export { type GroupStyle };
@@ -180,8 +182,9 @@ interface HeaderCache {
 }
 
 interface CachedGroupInstance {
-	readonly component: ToolGroupComponent;
+	readonly component: Component;
 	readonly style: GroupStyle;
+	readonly bucket: GroupBucket;
 	readonly expanded: boolean;
 	readonly tui: { requestRender(): void };
 	readonly rows: readonly ToolRowLike[];
@@ -398,14 +401,18 @@ function classifyTranscriptChild(
 	child: unknown,
 	style: GroupStyle,
 	density: ToolDensity,
+	cwd: string,
 ): GroupCandidateNode<unknown, ToolRowLike> {
 	if (isHostComponentKind(child, ToolExecutionComponent)) {
 		const row = child as ToolRowLike;
+		const agentSkill = classifyAgentSkillInvocation(row, cwd);
 		const bucket = resolveToolBucket({
 			toolName: row.toolName,
 			hasImage: hasCachedImageContent(row.result),
 			lookKind: kindOf(row),
 			hasExploreActions: exploreOf(row) !== undefined,
+			isAgentSkill: agentSkill !== undefined,
+			isAgentSkillError: agentSkill?.isError,
 			style,
 			density,
 		});
@@ -422,21 +429,29 @@ function classifyTranscriptChild(
 		isHostComponentKind(child, Text) ||
 		isHostComponentKind(child, Spacer)
 	) {
-		return { kind: "foldable", node: child, isThinkingOnly: isThinkingOnlyAssistant(child) };
+		return {
+			kind: "foldable",
+			node: child,
+			isThinkingOnly: isThinkingOnlyAssistant(child),
+			isSpacer: isHostComponentKind(child, Spacer),
+		};
 	}
 	return { kind: "other", node: child };
 }
 
 export function groupChildren(
 	children: readonly unknown[],
-	makeGroup: (rows: ToolRowLike[], members: unknown[]) => Component,
+	makeGroup: (rows: ToolRowLike[], members: unknown[], bucket: GroupBucket) => Component,
 	style: GroupStyle = "classic-rows",
 	density: ToolDensity = "balanced",
+	cwd: string = process.cwd(),
 ): unknown[] {
-	const candidates = children.map((child) => classifyTranscriptChild(child, style, density));
+	const candidates = children.map((child) => classifyTranscriptChild(child, style, density, cwd));
 	const partitioned = partitionTranscriptNodes(candidates, { style, density });
 	return partitioned.map((entry) =>
-		entry.kind === "single" ? entry.node : makeGroup([...entry.rows], [...entry.members]),
+		entry.kind === "single"
+			? entry.node
+			: makeGroup([...entry.rows], [...entry.members], entry.bucket),
 	);
 }
 
@@ -472,9 +487,10 @@ export class ToolGroupController {
 				this.runtime.clearGroupedExplorations();
 				self.children = groupChildren(
 					children,
-					(rows, members) => this.makeGroup(rows, members, resolvedHost.tui),
+					(rows, members, bucket) => this.makeGroup(rows, members, resolvedHost.tui, bucket),
 					style,
 					this.runtime.config.density,
+					this.context.cwd,
 				);
 				try {
 					return original.apply(self, args);
@@ -528,11 +544,7 @@ export class ToolGroupController {
 		};
 	}
 
-	private makeGroup(
-		rows: ToolRowLike[],
-		members: unknown[],
-		tui: { requestRender(): void },
-	): Component {
+	private getOrReconcileSlot(rows: readonly ToolRowLike[]): GroupSlot {
 		const key = rows[0]!;
 		let slot = this.slots.get(key);
 		if (!slot) {
@@ -544,25 +556,54 @@ export class ToolGroupController {
 				rows.map((row) => row.expanded),
 			);
 		}
+		return slot;
+	}
 
+	private makeGroup(
+		rows: ToolRowLike[],
+		members: unknown[],
+		tui: { requestRender(): void },
+		bucket: GroupBucket,
+	): Component {
+		const slot = this.getOrReconcileSlot(rows);
 		const style = this.runtime.config.style as GroupStyle;
-		if (style === "exploration-tail" && slot.expansion.expanded) {
-			for (const row of rows) {
-				this.runtime.markGroupedExplorationOpen(row.toolCallId);
-				if (!row.expanded) row.setExpanded?.(true);
-			}
-		}
-
 		const cached = slot.cachedGroup;
 		if (
 			cached &&
 			cached.style === style &&
+			cached.bucket === bucket &&
 			cached.expanded === slot.expansion.expanded &&
 			cached.tui === tui &&
 			sameRefList(cached.rows, rows) &&
 			sameRefList(cached.members, members)
 		) {
 			return cached.component;
+		}
+
+		if (bucket === "skill" || bucket === "skill-error") {
+			const component = createAgentSkillRowComponent({
+				rows,
+				isErrorRow: bucket === "skill-error",
+				getTheme: () => this.paint?.theme ?? this.context?.ui.theme,
+				getCwd: () => this.context?.cwd ?? process.cwd(),
+			});
+			slot.cachedGroup = {
+				component,
+				style,
+				bucket,
+				expanded: slot.expansion.expanded,
+				tui,
+				rows,
+				members,
+			};
+			return component;
+		}
+
+		if (style === "exploration-tail" && slot.expansion.expanded) {
+			for (const row of rows) {
+				this.runtime.markGroupedExplorationOpen(row.toolCallId);
+				if (!row.expanded) row.setExpanded?.(true);
+			}
 		}
 
 		const activeSlot = slot;
@@ -594,6 +635,7 @@ export class ToolGroupController {
 		slot.cachedGroup = {
 			component,
 			style,
+			bucket,
 			expanded: slot.expansion.expanded,
 			tui,
 			rows: [...rows],
