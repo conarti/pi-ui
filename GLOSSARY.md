@@ -45,8 +45,8 @@ An atomic inline pill representing an attached image, pasted text block, or quot
 _Avoid_: Attachment path, paste marker, quote widget
 
 **Skill Chip**:
-An inline clickable pill representing an invoked skill inside a submitted user prompt card or `Sticky Prompt`, opening its skill document in a `Hover Popup`.
-_Avoid_: Skill invocation banner, raw skill XML
+An atomic inline clickable pill representing an invoked skill across the composer draft, queued and submitted user prompt surfaces, `Sticky Prompt`, and agent skill-invocation rows in the transcript, opening its skill document in a `Hover Popup`.
+_Avoid_: Skill badge, skill invocation banner, raw skill XML
 
 **Prompt Suggestion**:
 A dimmed predicted follow-up reply shown inside an empty composer draft after an assistant response completes, ready to accept into the draft or dismiss.
