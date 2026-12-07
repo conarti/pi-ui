@@ -5,6 +5,7 @@ import { hideLinkTargetPopup } from "./link-target-popup.ts";
 import { clearMarkdownCopyTimers, installMarkdownCardsAndHeadings } from "./markdown-cards.ts";
 import { registerInlineSkillExpansion } from "./skill-expansion.ts";
 import { hideSkillPreviewPopup, toggleSkillPreviewPopup } from "./skill-popup.ts";
+import { registerSkillTool } from "./skill-tool.ts";
 import {
 	clearRecordedThinkingTimings,
 	getMeasuredThinkingDurations,
@@ -36,6 +37,7 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 	installUserPromptCards();
 	installAssistantTranscriptBlocks();
 	registerInlineSkillExpansion(pi);
+	registerSkillTool(pi);
 
 	pi.on("session_start", async (event, ctx) => {
 		hideSkillPreviewPopup();

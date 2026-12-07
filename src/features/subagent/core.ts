@@ -385,11 +385,20 @@ export function buildSubagentCliArgs(input: BuildSubagentCliArgsInput): string[]
 		args.push("-e", spec);
 	}
 
-	args.push("--exclude-tools", collectExcludedTools(input.profile).join(","));
+	const excludedTools = collectExcludedTools(input.profile);
+	args.push("--exclude-tools", excludedTools.join(","));
 
 	const profile = input.profile;
 	if (profile?.tools?.length) {
-		args.push("--tools", profile.tools.join(","));
+		const resolvedTools = [...profile.tools];
+		if (
+			resolvedTools.includes("read") &&
+			!resolvedTools.includes("skill") &&
+			!excludedTools.includes("skill")
+		) {
+			resolvedTools.push("skill");
+		}
+		args.push("--tools", resolvedTools.join(","));
 	}
 	if (profile?.omitContextFiles) {
 		args.push("--no-context-files");

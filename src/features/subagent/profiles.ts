@@ -98,6 +98,7 @@ const TOOL_NAME_ALIASES: Readonly<Record<string, readonly string[]>> = {
 	list_dir: ["ls"],
 	websearch: ["web_search"],
 	web_search: ["web_search"],
+	skill: ["skill"],
 	askuserquestion: ["ask_user_question"],
 };
 
@@ -111,7 +112,7 @@ const FRONTMATTER_BLOCK_RE = /^---[ \t]*\n(?:[\s\S]*?\n)?---(?:[ \t]*\n|[ \t]*$)
 export const BUILTIN_EXPLORER_PROFILE: SubagentProfile = Object.freeze({
 	name: "explorer",
 	description: "Fast read-only codebase explorer for locating files, symbols, and architecture facts.",
-	tools: ["read", "grep", "find", "ls"],
+	tools: ["read", "grep", "find", "ls", "skill"],
 	omitContextFiles: true,
 	maxTurns: DEFAULT_MAX_TURNS,
 	systemPrompt: [

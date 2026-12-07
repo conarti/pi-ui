@@ -106,7 +106,7 @@ describe("Subagent pure core — depth and built-in Agent Profiles", () => {
 			if (resolved.ok) {
 				expect(resolved.roleLabel).toBe("explorer");
 				expect(resolved.profile).toEqual(BUILTIN_EXPLORER_PROFILE);
-				expect(resolved.profile?.tools).toEqual(["read", "grep", "find", "ls"]);
+				expect(resolved.profile?.tools).toEqual(["read", "grep", "find", "ls", "skill"]);
 				expect(resolved.profile?.omitContextFiles).toBe(true);
 				expect(resolved.profile?.model).toBeUndefined();
 				expect(resolved.profile?.maxTurns).toBe(DEFAULT_MAX_TURNS);
@@ -438,7 +438,7 @@ describe("Subagent pure core — capability filtering and child CLI arguments", 
 			"--exclude-tools",
 			"subagent,ask_user_question",
 			"--tools",
-			"read,grep,find,ls",
+			"read,grep,find,ls,skill",
 			"--no-context-files",
 			"--plan",
 			"--model",
@@ -841,7 +841,7 @@ describe("Subagent pure core — Markdown Agent Profile parsing and normalizatio
 		});
 
 		expect(cliArgs).toContain("--tools");
-		expect(cliArgs[cliArgs.indexOf("--tools") + 1]).toBe("read,grep,find,ls,bash");
+		expect(cliArgs[cliArgs.indexOf("--tools") + 1]).toBe("read,grep,find,ls,bash,skill");
 		expect(cliArgs[cliArgs.indexOf("--exclude-tools") + 1]).toBe(
 			"subagent,ask_user_question,write,edit,mcp__*",
 		);
