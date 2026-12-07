@@ -263,56 +263,10 @@ export function isSelectedAutocompleteItemSkill(editor: object): boolean {
 	return Boolean(selected && selected.value.startsWith(SKILL_VALUE_PREFIX));
 }
 
-function applyAutocompleteSelectionDirectly(editor: object): boolean {
-	const list: unknown = Reflect.get(editor, "autocompleteList");
-	const selected = readSelectedAutocompleteItem(editor);
-	if (!selected || !isObjectRecord(list)) return false;
-
-	const onSelect = Reflect.get(list, "onSelect");
-	if (typeof onSelect === "function") {
-		Reflect.apply(onSelect, list, [selected]);
-		return true;
-	}
-
-	const applyFn: unknown = Reflect.get(Editor.prototype, "applySelectedCompletion");
-	if (typeof applyFn === "function") {
-		return Boolean(Reflect.apply(applyFn, editor, []));
-	}
-
-	const provider = getEditorAutocompleteProvider(editor);
-	const state: unknown = Reflect.get(editor, "state");
-	if (
-		!provider ||
-		!isObjectRecord(state) ||
-		!Array.isArray(state.lines) ||
-		typeof state.cursorLine !== "number" ||
-		typeof state.cursorCol !== "number"
-	) {
-		return false;
-	}
-	const prefix = String(Reflect.get(editor, "autocompletePrefix") ?? "");
-	const pushUndo: unknown = Reflect.get(editor, "pushUndoSnapshot");
-	if (typeof pushUndo === "function") Reflect.apply(pushUndo, editor, []);
-	Reflect.set(editor, "lastAction", null);
-	const result = provider.applyCompletion(
-		state.lines as string[],
-		state.cursorLine,
-		state.cursorCol,
-		selected,
-		prefix,
-	);
-	state.lines = result.lines;
-	state.cursorLine = result.cursorLine;
-	const setCursorCol: unknown = Reflect.get(editor, "setCursorCol");
-	if (typeof setCursorCol === "function") Reflect.apply(setCursorCol, editor, [result.cursorCol]);
-	else state.cursorCol = result.cursorCol;
-	const cancelAc: unknown = Reflect.get(editor, "cancelAutocomplete");
-	if (typeof cancelAc === "function") Reflect.apply(cancelAc, editor, []);
-	return true;
-}
-
 export function applySelectedSkillAutocomplete(editor: object): boolean {
-	return applyAutocompleteSelectionDirectly(editor);
+	const applyFn: unknown = Reflect.get(Editor.prototype, "applySelectedCompletion");
+	if (typeof applyFn !== "function") return false;
+	return Boolean(Reflect.apply(applyFn, editor, []));
 }
 
 export function triggerComposerAutocomplete(editor: object): void {
@@ -335,31 +289,11 @@ export function getEditorAutocompleteProvider(editor: object): AutocompleteProvi
 	return isAutocompleteProvider(raw) ? raw : undefined;
 }
 
-function isPositionZeroCommandSubmitContext(editor: object): boolean {
-	const state: unknown = Reflect.get(editor, "state");
-	const prefix = String(Reflect.get(editor, "autocompletePrefix") ?? "");
-	if (
-		!isObjectRecord(state) ||
-		!Array.isArray(state.lines) ||
-		typeof state.cursorLine !== "number" ||
-		typeof state.cursorCol !== "number"
-	) {
-		return false;
-	}
-	const beforeCursor = String(state.lines[state.cursorLine] ?? "").slice(0, state.cursorCol);
-	return (
-		state.cursorLine === 0 &&
-		prefix.startsWith("/") &&
-		beforeCursor.trimStart().startsWith("/") &&
-		!beforeCursor.trimStart().includes(" ")
-	);
-}
-
 export function confirmSkillAwareComposerAutocomplete(params: {
 	readonly editor: object;
 	readonly clearEditingSkillToken: () => void;
 	readonly notifyChange: () => void;
-	readonly allowBaseConfirm?: boolean;
+	readonly confirmBase: () => "none" | "applied" | "submit";
 }): "none" | "applied" | "submit" {
 	params.clearEditingSkillToken();
 	if (isSelectedAutocompleteItemSkill(params.editor)) {
@@ -367,17 +301,7 @@ export function confirmSkillAwareComposerAutocomplete(params: {
 		params.notifyChange();
 		return "applied";
 	}
-	if (!params.allowBaseConfirm) return "none";
-	const confirmFn: unknown = Reflect.get(Editor.prototype, "confirmAutocomplete");
-	if (typeof confirmFn === "function") {
-		const res: unknown = Reflect.apply(confirmFn, params.editor, []);
-		return res === "applied" || res === "submit" ? res : "none";
-	}
-	const submitsCommand = isPositionZeroCommandSubmitContext(params.editor);
-	if (!applyAutocompleteSelectionDirectly(params.editor)) return "none";
-	if (submitsCommand) return "submit";
-	params.notifyChange();
-	return "applied";
+	return params.confirmBase();
 }
 
 export function isTypingOrBackspaceForSkillToken(

@@ -523,6 +523,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 				editor: this,
 				clearEditingSkillToken: () => { this.editingSkillToken = undefined; },
 				notifyChange: () => this.onChange?.(this.getText()),
+				confirmBase: () => "none",
 			}) === "applied"
 		) {
 			this.emitPointerOrCursorChange("clear-pointer");
@@ -535,7 +536,7 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 				editor: this,
 				clearEditingSkillToken: () => { this.editingSkillToken = undefined; },
 				notifyChange: () => this.onChange?.(this.getText()),
-				allowBaseConfirm: true,
+				confirmBase: () => this.confirmAutocomplete(),
 			}),
 			lastQueuedAt: this.lastQueuedAt,
 		});
