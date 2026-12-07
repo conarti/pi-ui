@@ -22,6 +22,7 @@ import {
 	type SubagentWakeupSender,
 } from "./background.ts";
 import { installSubagentCapabilityCapture } from "./capability-capture.ts";
+import { installSubagentCardClock } from "./card-clock.ts";
 import {
 	createSubagentCallComponent,
 	createSubagentNotificationComponent,
@@ -232,6 +233,8 @@ export function registerSubagentFeature(pi: ExtensionAPI): void {
 	if (isSubagentChildProcess()) {
 		return;
 	}
+
+	installSubagentCardClock();
 
 	const activeRuns = new Set<AbortController>();
 	const sendWakeup: SubagentWakeupSender = (message, options) => {

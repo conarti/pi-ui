@@ -107,17 +107,7 @@ function getRegistryState(): BackgroundRegistryState {
 	if (typeof state.compactionActive !== "boolean") {
 		state.compactionActive = false;
 	}
-	clearLegacyCardClockTimer(state);
 	return state;
-}
-
-function clearLegacyCardClockTimer(state: BackgroundRegistryState): void {
-	const legacy = state as BackgroundRegistryState & {
-		cardClockTimer?: ReturnType<typeof setInterval>;
-	};
-	if (legacy.cardClockTimer === undefined) return;
-	clearInterval(legacy.cardClockTimer);
-	legacy.cardClockTimer = undefined;
 }
 
 function clearPendingFlushTimer(state: BackgroundRegistryState): void {
@@ -153,17 +143,10 @@ function syncRunningCardClock(state: BackgroundRegistryState): void {
  * Registers the UI repaint callback for running background cards.
  * The registry must not import `requestRender` (ADR-0010).
  */
-export function bindSubagentCardClock(sync: () => void): () => void {
+export function bindSubagentCardClock(sync: () => void): void {
 	const state = getRegistryState();
-	const previous = state.cardClockSync;
 	state.cardClockSync = sync;
 	sync();
-	return () => {
-		const current = getRegistryState();
-		if (current.cardClockSync !== sync) return;
-		current.cardClockSync = previous;
-		previous?.();
-	};
 }
 
 /**

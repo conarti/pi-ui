@@ -6,11 +6,8 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { formatCompactDuration, themeFgRgb } from "../../shared/ansi.ts";
+import { themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
-import { installSubagentCardClock } from "./card-clock.ts";
-
-installSubagentCardClock();
 import {
 	getLiveBackgroundCardDetails,
 	getRunningBackgroundElapsedMs,
@@ -58,7 +55,6 @@ interface RenderCache {
 	readonly isPartial: boolean;
 	readonly isError: boolean;
 	readonly stoppable: boolean;
-	readonly clockLabel: string | undefined;
 	readonly footerElapsedMs: number | undefined;
 	readonly lines: readonly string[];
 	readonly stopHit?: SubagentStopHit;
@@ -360,23 +356,25 @@ interface CacheKeySnapshot {
 	readonly isPartial: boolean;
 	readonly isError: boolean;
 	readonly stoppable: boolean;
-	readonly clockLabel: string | undefined;
 	readonly footerElapsedMs: number | undefined;
 }
 
-interface RunningFooterClock {
-	readonly elapsedMs: number;
-	readonly clockLabel: string;
+/**
+ * Holds a running footer on a whole second so 30 fps frames reuse the same `string[]` (ADR-0008).
+ */
+export function quantizeRunningFooterElapsed(elapsedMs: number): number {
+	const safe = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
+	return Math.floor(safe / 1000) * 1000;
 }
 
-function resolveRunningFooterClock(
+function resolveRunningFooterElapsed(
 	persisted: SubagentDetails | undefined,
 	details: SubagentDetails | undefined,
 	now = Date.now(),
-): RunningFooterClock | undefined {
+): number | undefined {
 	if (!isBackgroundLaunchDetails(persisted) || details?.status !== "running") return undefined;
 	const elapsedMs = getRunningBackgroundElapsedMs(details.runId, now) ?? details.elapsedMs;
-	return { elapsedMs, clockLabel: formatCompactDuration(elapsedMs) };
+	return quantizeRunningFooterElapsed(elapsedMs);
 }
 
 function handleCardMouseEvent(
@@ -434,7 +432,7 @@ function createCachedCardComponent(
 				cache.isPartial === key.isPartial &&
 				cache.isError === key.isError &&
 				cache.stoppable === key.stoppable &&
-				cache.clockLabel === key.clockLabel
+				cache.footerElapsedMs === key.footerElapsedMs
 			) {
 				return cache.lines as string[];
 			}
@@ -474,7 +472,6 @@ export function createSubagentCallComponent(
 				isPartial: state.isPartial === true,
 				isError: state.isError === true || effective?.status === "failed",
 				stoppable: false,
-				clockLabel: undefined,
 				footerElapsedMs: undefined,
 			};
 		},
@@ -525,15 +522,13 @@ export function createSubagentResultComponent(
 			if (!stoppable && state.unsubscribe) {
 				clearCardSubscription(state);
 			}
-			const footerClock = resolveRunningFooterClock(persisted, details);
 			return {
 				details,
 				expanded: options.expanded,
 				isPartial: options.isPartial,
 				isError: errFlag,
 				stoppable,
-				clockLabel: footerClock?.clockLabel,
-				footerElapsedMs: footerClock?.elapsedMs,
+				footerElapsedMs: resolveRunningFooterElapsed(persisted, details),
 			};
 		},
 		(width, pal, key) => {
@@ -597,7 +592,6 @@ export function createSubagentNotificationComponent(
 			isPartial: false,
 			isError: details?.status === "failed",
 			stoppable: false,
-			clockLabel: undefined,
 			footerElapsedMs: undefined,
 		}),
 		(width, pal, key) => {
