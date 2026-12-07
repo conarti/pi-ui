@@ -17,6 +17,7 @@ import {
 	endBackgroundCompactionDeferral,
 	failBackgroundRunUnexpectedly,
 	formatBackgroundAutoDetachText,
+	createInitialBatchBackgroundDetails,
 	getActiveBackgroundRunIds,
 	getBackgroundListResult,
 	getBackgroundStatusResult,
@@ -2100,6 +2101,174 @@ describe("Subagent pure core — background input normalization and prompt guida
 		expect(formatCompactDuration(quantizeRunningFooterElapsed(61_000))).toBe("1m 1s");
 		expect(formatCompactDuration(quantizeRunningFooterElapsed(90_200))).toBe("1m 30s");
 		expect(formatCompactDuration(quantizeRunningFooterElapsed(91_000))).toBe("1m 31s");
+	});
+
+	it("keeps the same running-card lines across a sub-second advance and shows wall-clock elapsed on a batch footer", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const { dark } = await loadPackageThemes();
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-04-11T12:00:00.000Z"));
+		const startedAt = Date.now() - 90_000;
+		const single: SubagentRunDetails = {
+			roleLabel: "explorer",
+			task: "Scan src/features/subagent",
+			cwd: "/repo",
+			status: "running",
+			planMode: false,
+			steps: [],
+			turns: 64,
+			maxTurns: 200,
+			toolCalls: 121,
+			elapsedMs: 5_000,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+		try {
+			const launched = launchBackgroundRunInRegistry({
+				initialDetails: single,
+				controller: new AbortController(),
+				completionPromise: Promise.resolve(),
+				startedAt,
+				createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			});
+			expect(launched.ok).toBe(true);
+			if (!launched.ok) return;
+			const card = createSubagentResultComponent(
+				launched.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				{},
+			);
+			const atMinute = card.render(120);
+			expect(atMinute.map((line) => stripTerminalSequences(line)).join("\n")).toContain("1m 30s");
+			vi.setSystemTime(Date.now() + 200);
+			expect(card.render(120)).toBe(atMinute);
+			vi.setSystemTime(Date.now() + 800);
+			const nextSecond = card.render(120);
+			expect(nextSecond).not.toBe(atMinute);
+			expect(nextSecond.map((line) => stripTerminalSequences(line)).join("\n")).toContain("1m 31s");
+
+			const batch = createInitialBatchBackgroundDetails([
+				{
+					index: 0,
+					roleLabel: "explorer",
+					task: "Inspect one subsystem",
+					cwd: "/repo",
+					status: "pending",
+					planMode: false,
+					steps: [],
+					turns: 0,
+					maxTurns: 200,
+					toolCalls: 0,
+					elapsedMs: 0,
+					usage: createEmptySubagentUsage(),
+					finalOutput: "",
+					stoppedAtMaxTurns: false,
+					totalOutputChars: 0,
+				},
+			]);
+			const launchedBatch = launchBackgroundRunInRegistry({
+				initialDetails: { ...batch, elapsedMs: 5_000 },
+				controller: new AbortController(),
+				completionPromise: Promise.resolve(),
+				startedAt: Date.now() - 90_000,
+				createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			});
+			expect(launchedBatch.ok).toBe(true);
+			if (!launchedBatch.ok) return;
+			const batchCard = createSubagentResultComponent(
+				launchedBatch.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				{},
+			);
+			const batchLines = batchCard.render(120);
+			const batchPlain = batchLines.map((line) => stripTerminalSequences(line)).join("\n");
+			expect(batchPlain).toContain("1m 30s");
+			expect(batchPlain).not.toContain("5s");
+			expect(batchPlain).toContain("[Stop]");
+			vi.setSystemTime(Date.now() + 200);
+			expect(batchCard.render(120)).toBe(batchLines);
+		} finally {
+			resetBackgroundRunsForSessionBoundary();
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps status and cancel snapshots on baked elapsed while the wall clock advances", async () => {
+		resetBackgroundRunsForSessionBoundary();
+		const { dark } = await loadPackageThemes();
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-04-11T12:00:00.000Z"));
+		const startedAt = Date.now() - 90_000;
+		const runningDetails: SubagentRunDetails = {
+			roleLabel: "explorer",
+			task: "Scan src/features/subagent",
+			cwd: "/repo",
+			status: "running",
+			planMode: false,
+			steps: [],
+			turns: 2,
+			maxTurns: 200,
+			toolCalls: 1,
+			elapsedMs: 5_000,
+			usage: createEmptySubagentUsage(),
+			finalOutput: "",
+			stoppedAtMaxTurns: false,
+			totalOutputChars: 0,
+		};
+		try {
+			const launched = launchBackgroundRunInRegistry({
+				initialDetails: runningDetails,
+				controller: new AbortController(),
+				completionPromise: Promise.resolve(),
+				startedAt,
+				createSink: (runId) => ({ outputPath: `/tmp/${runId}.md`, write() {} }),
+			});
+			expect(launched.ok).toBe(true);
+			if (!launched.ok) return;
+			const statusSnapshot = getBackgroundStatusResult(launched.runId);
+			expect(statusSnapshot.ok).toBe(true);
+			if (!statusSnapshot.ok) return;
+			const statusCard = createSubagentResultComponent(
+				statusSnapshot.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				{},
+			);
+			const statusBefore = statusCard.render(120);
+			const statusPlain = statusBefore.map((line) => stripTerminalSequences(line)).join("\n");
+			expect(statusPlain).toContain("1m 30s");
+			expect(statusPlain).not.toContain("[Stop]");
+			vi.setSystemTime(Date.now() + 2_000);
+			const statusAfter = statusCard.render(120);
+			expect(statusAfter).toBe(statusBefore);
+			expect(statusAfter.map((line) => stripTerminalSequences(line)).join("\n")).not.toContain("1m 32s");
+
+			const cancelled = await cancelBackgroundRunByModel(launched.runId);
+			expect(cancelled.ok).toBe(true);
+			if (!cancelled.ok) return;
+			const cancelCard = createSubagentResultComponent(
+				cancelled.details,
+				{ expanded: false, isPartial: false },
+				dark,
+				{},
+			);
+			const cancelBefore = cancelCard.render(120);
+			const cancelPlain = cancelBefore.map((line) => stripTerminalSequences(line)).join("\n");
+			expect(cancelPlain).toContain("1m 32s");
+			expect(cancelPlain).not.toContain("[Stop]");
+			vi.setSystemTime(Date.now() + 2_000);
+			expect(cancelCard.render(120)).toBe(cancelBefore);
+			expect(cancelCard.render(120).map((line) => stripTerminalSequences(line)).join("\n")).not.toContain(
+				"1m 34s",
+			);
+		} finally {
+			resetBackgroundRunsForSessionBoundary();
+			vi.useRealTimers();
+		}
 	});
 
 	it("clears the single background card clock immediately when the last subscriber is gone", () => {
