@@ -1,5 +1,4 @@
 import { getGlobalSlot } from "../../shared/global-slot.ts";
-import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	formatBackgroundAutoDetachText,
 	formatBackgroundLaunchText,
@@ -81,7 +80,7 @@ interface BackgroundRegistryState {
 	compactionActive: boolean;
 	pendingWakeups: QueuedSubagentWakeup[];
 	flushTimer: ReturnType<typeof setTimeout> | undefined;
-	cardClockTimer?: ReturnType<typeof setInterval>;
+	cardClockSync?: () => void;
 	readonly runs: Map<string, BackgroundRunEntry>;
 }
 
@@ -95,7 +94,7 @@ function getRegistryState(): BackgroundRegistryState {
 		compactionActive: false,
 		pendingWakeups: [],
 		flushTimer: undefined,
-		cardClockTimer: undefined,
+		cardClockSync: undefined,
 		runs: new Map<string, BackgroundRunEntry>(),
 	}));
 	/* Defensive fallback if an older hot-reloaded registry slot predated wakeup deferral fields */
@@ -108,7 +107,17 @@ function getRegistryState(): BackgroundRegistryState {
 	if (typeof state.compactionActive !== "boolean") {
 		state.compactionActive = false;
 	}
+	clearLegacyCardClockTimer(state);
 	return state;
+}
+
+function clearLegacyCardClockTimer(state: BackgroundRegistryState): void {
+	const legacy = state as BackgroundRegistryState & {
+		cardClockTimer?: ReturnType<typeof setInterval>;
+	};
+	if (legacy.cardClockTimer === undefined) return;
+	clearInterval(legacy.cardClockTimer);
+	legacy.cardClockTimer = undefined;
 }
 
 function clearPendingFlushTimer(state: BackgroundRegistryState): void {
@@ -116,12 +125,6 @@ function clearPendingFlushTimer(state: BackgroundRegistryState): void {
 		clearTimeout(state.flushTimer);
 		state.flushTimer = undefined;
 	}
-}
-
-function clearCardClockTimer(state: BackgroundRegistryState): void {
-	if (state.cardClockTimer === undefined) return;
-	clearInterval(state.cardClockTimer);
-	state.cardClockTimer = undefined;
 }
 
 function isRunningCurrentEpoch(
@@ -142,25 +145,32 @@ function hasRunningSubscribedCard(state: BackgroundRegistryState): boolean {
 	return false;
 }
 
-function tickRunningCardClock(state: BackgroundRegistryState): void {
-	if (!hasRunningSubscribedCard(state)) {
-		clearCardClockTimer(state);
-		return;
-	}
-	requestRender();
+function syncRunningCardClock(state: BackgroundRegistryState): void {
+	state.cardClockSync?.();
 }
 
-function syncRunningCardClock(state: BackgroundRegistryState): void {
-	if (!hasRunningSubscribedCard(state)) {
-		clearCardClockTimer(state);
-		return;
-	}
-	if (state.cardClockTimer !== undefined) return;
-	const timer = setInterval(() => {
-		tickRunningCardClock(state);
-	}, 1000);
-	timer.unref?.();
-	state.cardClockTimer = timer;
+/**
+ * Registers the UI repaint callback for running background cards.
+ * The registry must not import `requestRender` (ADR-0010).
+ */
+export function bindSubagentCardClock(sync: () => void): () => void {
+	const state = getRegistryState();
+	const previous = state.cardClockSync;
+	state.cardClockSync = sync;
+	sync();
+	return () => {
+		const current = getRegistryState();
+		if (current.cardClockSync !== sync) return;
+		current.cardClockSync = previous;
+		previous?.();
+	};
+}
+
+/**
+ * Returns whether a current-epoch running background card has at least one subscriber.
+ */
+export function hasRunningBackgroundCardSubscribers(): boolean {
+	return hasRunningSubscribedCard(getRegistryState());
 }
 
 function clearEntrySubscribers(entry: BackgroundRunEntry): void {

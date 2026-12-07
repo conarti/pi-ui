@@ -8,6 +8,9 @@ import {
 } from "@earendil-works/pi-tui";
 import { formatCompactDuration, themeFgRgb } from "../../shared/ansi.ts";
 import { t } from "../../shared/i18n.ts";
+import { installSubagentCardClock } from "./card-clock.ts";
+
+installSubagentCardClock();
 import {
 	getLiveBackgroundCardDetails,
 	getRunningBackgroundElapsedMs,
@@ -56,6 +59,7 @@ interface RenderCache {
 	readonly isError: boolean;
 	readonly stoppable: boolean;
 	readonly clockLabel: string | undefined;
+	readonly footerElapsedMs: number | undefined;
 	readonly lines: readonly string[];
 	readonly stopHit?: SubagentStopHit;
 }
@@ -222,13 +226,6 @@ function buildHeaderLines(
 
 type SingleBodyOptions = SubagentFooterRenderOptions;
 
-function footerTelemetry(
-	details: SubagentRunDetails,
-	elapsedMs: number | undefined,
-): SubagentRunDetails {
-	return elapsedMs === undefined ? details : { ...details, elapsedMs };
-}
-
 function appendSingleFooter(
 	out: string[],
 	details: SubagentRunDetails,
@@ -236,7 +233,11 @@ function appendSingleFooter(
 	opts: SingleBodyOptions,
 ): SubagentRenderedBody {
 	const parts: string[] = [formatStatusLabel(details.status)];
-	appendRunTelemetrySegments(parts, footerTelemetry(details, opts.elapsedMs), true);
+	appendRunTelemetrySegments(
+		parts,
+		opts.elapsedMs === undefined ? details : { ...details, elapsedMs: opts.elapsedMs },
+		true,
+	);
 	if (details.status !== "running") {
 		parts.push(expanded ? t("subagent.collapseHint") : t("subagent.expandHint"));
 	}
@@ -360,28 +361,22 @@ interface CacheKeySnapshot {
 	readonly isError: boolean;
 	readonly stoppable: boolean;
 	readonly clockLabel: string | undefined;
+	readonly footerElapsedMs: number | undefined;
 }
 
-const DISPLAY_CLOCK_QUANTUM_MS = 100;
-
-function displayClockNow(now = Date.now()): number {
-	return now - (now % DISPLAY_CLOCK_QUANTUM_MS);
+interface RunningFooterClock {
+	readonly elapsedMs: number;
+	readonly clockLabel: string;
 }
 
-function resolveDisplayedRunningElapsed(
+function resolveRunningFooterClock(
 	persisted: SubagentDetails | undefined,
 	details: SubagentDetails | undefined,
-): number | undefined {
+	now = Date.now(),
+): RunningFooterClock | undefined {
 	if (!isBackgroundLaunchDetails(persisted) || details?.status !== "running") return undefined;
-	return getRunningBackgroundElapsedMs(details.runId, displayClockNow()) ?? details.elapsedMs;
-}
-
-function resolveRunningClockLabel(
-	persisted: SubagentDetails | undefined,
-	details: SubagentDetails | undefined,
-): string | undefined {
-	const elapsed = resolveDisplayedRunningElapsed(persisted, details);
-	return elapsed === undefined ? undefined : formatCompactDuration(elapsed);
+	const elapsedMs = getRunningBackgroundElapsedMs(details.runId, now) ?? details.elapsedMs;
+	return { elapsedMs, clockLabel: formatCompactDuration(elapsedMs) };
 }
 
 function handleCardMouseEvent(
@@ -480,6 +475,7 @@ export function createSubagentCallComponent(
 				isError: state.isError === true || effective?.status === "failed",
 				stoppable: false,
 				clockLabel: undefined,
+				footerElapsedMs: undefined,
 			};
 		},
 		(width, pal) => ({ lines: buildHeaderLines(args, state, width, pal) }),
@@ -529,13 +525,15 @@ export function createSubagentResultComponent(
 			if (!stoppable && state.unsubscribe) {
 				clearCardSubscription(state);
 			}
+			const footerClock = resolveRunningFooterClock(persisted, details);
 			return {
 				details,
 				expanded: options.expanded,
 				isPartial: options.isPartial,
 				isError: errFlag,
 				stoppable,
-				clockLabel: resolveRunningClockLabel(persisted, details),
+				clockLabel: footerClock?.clockLabel,
+				footerElapsedMs: footerClock?.elapsedMs,
 			};
 		},
 		(width, pal, key) => {
@@ -559,7 +557,7 @@ export function createSubagentResultComponent(
 				avail,
 				pal,
 				stopRunId,
-				elapsedMs: resolveDisplayedRunningElapsed(persisted, key.details),
+				elapsedMs: key.footerElapsedMs,
 			});
 		},
 	);
@@ -600,6 +598,7 @@ export function createSubagentNotificationComponent(
 			isError: details?.status === "failed",
 			stoppable: false,
 			clockLabel: undefined,
+			footerElapsedMs: undefined,
 		}),
 		(width, pal, key) => {
 			const safeWidth = Math.max(1, width);
