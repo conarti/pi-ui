@@ -205,7 +205,7 @@ export default function (pi) {
 		}
 	});
 
-	it("renders per-step TTFT and tok/s on both intermediate toolUse steps and final response rows without requiring hover, excludes tool wait and unstreamed reasoning from speed, and keeps quiet timestamp fallback when responseMetrics = false", async () => {
+	it("renders per-step TTFT and end-to-end tok/s on toolUse and final rows without hover, and keeps a quiet timestamp when responseMetrics = false", async () => {
 		vi.useFakeTimers();
 		const baseTime = new Date(2026, 10, 25, 19, 56, 0).getTime();
 		vi.setSystemTime(baseTime);
@@ -261,7 +261,7 @@ export default function (pi) {
 		const stream2 = await queue.nextStream();
 		const midScreenText = harness.screen().text();
 		expect(midScreenText).not.toContain("Worked for");
-		expect(midScreenText).toContain("ttft 0.4s · 40 tok/s");
+		expect(midScreenText).toContain("ttft* 0.4s · 40 tok/s");
 
 		const tStep2Start = Date.now();
 		stream2.push({
@@ -302,14 +302,15 @@ export default function (pi) {
 		const screenAtRest = harness.screen();
 		const workedMatches = screenAtRest.text().match(/Worked for/g) ?? [];
 		expect(workedMatches).toHaveLength(1);
-		expect(screenAtRest.text()).toContain("ttft 0.4s · 40 tok/s");
+		expect(screenAtRest.text()).toContain("ttft* 0.4s · 40 tok/s");
 
 		const workedHit = screenAtRest.findText("Worked for 4s");
 		expect(workedHit).toBeDefined();
 		expect(workedHit!.col).toBe(4);
 
 		const rowAtRest = screenAtRest.rowText(workedHit!.row);
-		expect(rowAtRest).toContain("Worked for 4s · ttft 0.5s · 40 tok/s");
+		/* One text_delta is not streaming, so the final ttft is starred. 100 tokens / 2.5s = 40. */
+		expect(rowAtRest).toContain("Worked for 4s · ttft* 0.5s · 40 tok/s");
 		expect(rowAtRest.slice(width - 4)).toBe("    ");
 		const expectedTimestamp = "25 Nov, 19:56";
 		expect(rowAtRest.slice(width - 4 - expectedTimestamp.length, width - 4)).toBe(expectedTimestamp);
@@ -328,7 +329,7 @@ export default function (pi) {
 		await harness.mouseMove(workedHit!.col + 3, workedHit!.row);
 		const screenHovered = harness.screen();
 		const hoveredRow = screenHovered.rowText(workedHit!.row);
-		expect(hoveredRow).toContain("Worked for 4s · ttft 0.5s · 40 tok/s");
+		expect(hoveredRow).toContain("Worked for 4s · ttft* 0.5s · 40 tok/s");
 		expect(hoveredRow.slice(width - 4)).toBe("    ");
 		expect(hoveredRow.slice(width - 4 - expectedTimestamp.length, width - 4)).toBe(expectedTimestamp);
 		expect(screenHovered.rowText(workedHit!.row + 1)).toBe(rowCountBeforeHover);
@@ -344,15 +345,16 @@ export default function (pi) {
 		expect(modalText).toContain("Model calls:");
 		expect(modalText).toContain("Model + Effort");
 		expect(modalText).toContain("faux-1 (medium)");
-		expect(modalText).toMatch(/#1[^\n]*0\.4s/u);
+		/* Turn ttft comes from the zero-delta tool step, so the usage column is starred. */
+		expect(modalText).toMatch(/#1[^\n]*0\.4s\*/u);
 		await harness.pressKey("\x1b");
 		expect(hasBlockingModalOverlay(harness.tui)).toBe(false);
 
-		/* При responseMetrics = false (/metrics off) скрываются и промежуточные метрики, и Worked for, остаётся тихий timestamp */
 		await harness.submitInput("/metrics off");
 		const offScreen = harness.screen();
-		expect(offScreen.text()).not.toContain("Worked for 4s");
-		expect(offScreen.text()).not.toContain("ttft 0.4s");
+		expect(offScreen.text()).not.toContain("Worked for");
+		expect(offScreen.text()).not.toContain("ttft");
+		expect(offScreen.text()).not.toContain("tok/s");
 		const proseAfterOff = offScreen.findText("Summary: hello world.")!;
 		const tsOnlyRow = offScreen.rowText(proseAfterOff.row + 2);
 		expect(tsOnlyRow.slice(width - 4 - expectedTimestamp.length, width - 4)).toBe(expectedTimestamp);
@@ -495,7 +497,7 @@ export default function (pi) {
 
 		await harness.pressKey("m");
 		const mdClipboard = await getActiveHostRuntime()!.clipboard.readText?.();
-		expect(mdClipboard).toContain("| Model + Effort | Calls | Med TTFT | Stream tok/s | API time | Output (reasoning) |");
+		expect(mdClipboard).toContain("| Model + Effort | Calls | Med TTFT | Step tok/s | API time | Output (reasoning) |");
 		expect(mdClipboard).toContain("model-alpha (low)");
 		expect(mdClipboard).toContain("| Turn | Model | TTFT | tok/s | Duration | Output |");
 
@@ -682,10 +684,12 @@ export default function (pi) {
 		const screenText = harness.screen().text();
 		expect(screenText).toContain("Thought");
 		expect(screenText).toContain("Explored 3 files");
-		expect(screenText).toContain("ttft 6.5s · 43.3 tok/s");
+		/* 67 deltas measure ttft even though first content is late in the step. */
+		expect(screenText).toContain("ttft 6.5s · 28.9 tok/s");
+		expect(screenText).not.toContain("ttft* 6.5s");
 	});
 
-	it("reports consistent decode tok/s on streamed condensed thought summaries in both transcript rows and Context Inspector", async () => {
+	it("reports end-to-end tok/s for multi-delta thought summaries without starring a late first event", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 11, 1, 19, 30, 0));
 
@@ -797,16 +801,19 @@ export default function (pi) {
 		vi.runOnlyPendingTimers();
 
 		const screenText = harness.screen().text();
-		expect(screenText).toContain("ttft 5s · 100 tok/s");
-		expect(screenText).toContain("ttft 2s · 100 tok/s");
+		/* Three thinking deltas, then three more deltas on the final step: both ttfts are measured. */
+		expect(screenText).toContain("ttft 5s · 44.4 tok/s");
+		expect(screenText).toContain("ttft 2s · 66.7 tok/s");
+		expect(screenText).not.toContain("ttft*");
 
 		await openSlashWithoutWaiting(harness, "/stats");
 		const statsText = harness.screen().text();
-		expect(statsText).toMatch(/faux-1 \(high\)[^\n]*100 t\/s/u);
+		/* The modal median no longer prefers a decode window: it is the median step rate (44.4, 66.7). */
+		expect(statsText).toMatch(/faux-1 \(high\)[^\n]*55\.6 t\/s/u);
 		await harness.pressKey("\x1b");
 	});
 
-	it("hides intermediate toolUse metrics rows when no streaming decode window occurred, while still counting their tokens and API time in Session usage", async () => {
+	it("renders intermediate toolUse metrics rows with a starred ttft when no streaming decode window occurred, while still counting their tokens and API time in Session usage", async () => {
 		const projDir = allocateTempDir("pi-ui-buffered-tool-metrics-");
 		writeFileSync(join(projDir, "a.txt"), "alpha\n", "utf8");
 		writeFileSync(join(projDir, "b.txt"), "beta\n", "utf8");
@@ -926,9 +933,10 @@ export default function (pi) {
 		});
 
 		const screenText = harness.screen().text();
-		expect(screenText).not.toContain("ttft 9.5s");
-		expect(screenText).not.toContain("41.2 tok/s");
-		expect(screenText).toContain("ttft 5.7s · 123.3 tok/s");
+		/* One delta stars ttft. 83 deltas do not, even though first content arrived late. */
+		expect(screenText).toContain("ttft* 9.5s · 41.2 tok/s");
+		expect(screenText).toContain("ttft 5.7s · 53.2 tok/s");
+		expect(screenText).not.toContain("ttft* 5.7s");
 
 		await openSlashWithoutWaiting(harness, "/stats");
 		const statsText = harness.screen().text();
@@ -1112,9 +1120,11 @@ export default function (pi) {
 
 		await harness.submitInput("/metrics on");
 		const onScreen = harness.screen();
-		expect(onScreen.text()).not.toContain("ttft 2s");
-		expect(onScreen.text()).toContain("ttft 0.9s · 133.3 tok/s");
-		expect(onScreen.text()).toContain("Worked for 10s · ttft 1.9s · 100 tok/s");
+		/* The one-delta row is folded into the group. A leak would show 120 tokens / 1.95s = 61.5. */
+		expect(onScreen.text()).not.toContain("61.5 tok/s");
+		expect(onScreen.text()).toContain("ttft 0.9s · 102.6 tok/s");
+		/* 90 deltas measure the final ttft. 1900ms formats as 1.9s; 200 tokens / 3.9s = 51.282 → 51.3. */
+		expect(onScreen.text()).toContain("Worked for 10s · ttft 1.9s · 51.3 tok/s");
 
 		await harness.submitInput("/metrics off");
 		const offAgain = harness.screen();
@@ -1125,7 +1135,7 @@ export default function (pi) {
 		expect(finalHitOffAgain.row - readHitOffAgain.row).toBe(2);
 	});
 
-	it("hoists displayable legacy pi-stamp toolUse metrics over short trailing bursts, refreshes rows via config version, and matches header context count pre-turn", async () => {
+	it("hoists a historical toolUse pi-stamp above a trailing suppressed step and refreshes rows via config version", async () => {
 		const projDir = allocateTempDir("pi-ui-sealed-seam-");
 		const agentDir = allocateTempDir("pi-ui-sealed-seam-agent-");
 		writeFileSync(join(projDir, "a.txt"), "alpha\n", "utf8");
@@ -1152,7 +1162,7 @@ export default function (pi) {
 		await harness.dispose();
 		harness = undefined;
 
-		/* Группа из 2 шагов: исторический pi-stamp с реальным стримингом, затем короткая вспышка (< 250ms decodeMs, но streamDeltaCount = 5) */
+		/* Two file reads: a displayable historical pi-stamp, then a suppressed toolUse row with no tokens. */
 		const t0 = new Date(2026, 11, 2, 7, 10, 0).getTime();
 		const entries: unknown[] = [
 			makeUserEntry("u-seam", null, "Check both files", t0),
@@ -1201,7 +1211,7 @@ export default function (pi) {
 			},
 			{
 				type: "message",
-				id: "a-short-burst",
+				id: "a-suppressed",
 				parentId: "s-legacy-tool",
 				timestamp: new Date(t0 + 5_200).toISOString(),
 				message: {
@@ -1209,14 +1219,14 @@ export default function (pi) {
 					model: "gemini-4-carbon",
 					stopReason: "toolUse",
 					content: [{ type: "toolCall", id: "tc-s2", name: "read", arguments: { path: "b.txt" } }],
-					usage: { input: 900, cacheRead: 2_100, cacheWrite: 0, output: 90, reasoning: 0, totalTokens: 3_090 },
+					usage: { input: 900, cacheRead: 2_100, cacheWrite: 0, output: 0, reasoning: 0, totalTokens: 3_000 },
 					timestamp: t0 + 4_200,
 				},
 			},
 			{
 				type: "message",
-				id: "tr-short-burst",
-				parentId: "a-short-burst",
+				id: "tr-suppressed",
+				parentId: "a-suppressed",
 				timestamp: new Date(t0 + 5_210).toISOString(),
 				message: {
 					role: "toolResult",
@@ -1229,17 +1239,15 @@ export default function (pi) {
 			},
 			{
 				type: "custom",
-				id: "m-short-burst",
-				parentId: "tr-short-burst",
+				id: "m-suppressed",
+				parentId: "tr-suppressed",
 				timestamp: new Date(t0 + 5_220).toISOString(),
 				customType: METRICS_ENTRY_TYPE,
 				data: {
 					version: 1,
 					timestamp: t0 + 4_200,
-					firstContentAt: t0 + 5_120,
-					completedAt: t0 + 5_200,
-					streamDeltaCount: 5,
-					outputTokens: 90,
+					completedAt: t0 + 4_250,
+					streamDeltaCount: 1,
 					model: "gemini-4-carbon",
 					thinkingLevel: "medium",
 					stopReason: "toolUse",
@@ -1248,7 +1256,7 @@ export default function (pi) {
 			{
 				type: "message",
 				id: "a-seam-final",
-				parentId: "m-short-burst",
+				parentId: "m-suppressed",
 				timestamp: new Date(t0 + 8_300).toISOString(),
 				message: {
 					role: "assistant",
@@ -1290,10 +1298,14 @@ export default function (pi) {
 			initialEntries: entries as never,
 		});
 
-		/* Под свёрнутую группу "2 files" поднимается информативная строка pi-stamp (ttft 1s · 100 tok/s) */
-		expect(harness.screen().text()).toContain("2 files");
-		expect(harness.screen().text()).toContain("ttft 1s · 100 tok/s");
-		expect(harness.screen().text()).toContain("Worked for 8.3s · ttft 1s · 75 tok/s");
+		/* 300 tokens / 4s = 75. No streamDeltaCount on a legacy stamp, so ttft stays starred. */
+		const groupHit = harness.screen().findText("2 files");
+		const stampHit = harness.screen().findText("ttft* 1s · 75 tok/s");
+		expect(groupHit).toBeDefined();
+		expect(stampHit).toBeDefined();
+		expect(stampHit!.row).toBeGreaterThan(groupHit!.row);
+		/* 40 deltas measure the final ttft. 150 tokens / 3s = 50. */
+		expect(harness.screen().text()).toContain("Worked for 8.3s · ttft 1s · 50 tok/s");
 
 		/* Прямое обновление pi-ui.json + requestRender() скрывает и возвращает строки без обхода chatContainer */
 		updatePiUiUserConfig({ responseMetrics: false, timestamps: "off" });
@@ -1305,8 +1317,298 @@ export default function (pi) {
 		updatePiUiUserConfig({ responseMetrics: true, timestamps: "time" });
 		requestRender();
 		await harness.flush();
-		expect(harness.screen().text()).toContain("ttft 1s · 100 tok/s");
-		expect(harness.screen().text()).toContain("Worked for 8.3s · ttft 1s · 75 tok/s");
+		expect(harness.screen().text()).toContain("ttft* 1s · 75 tok/s");
+		expect(harness.screen().text()).toContain("Worked for 8.3s · ttft 1s · 50 tok/s");
 		expect(harness.screen().text()).toContain("07:10");
+	});
+
+	it("stars ttft from the source that supplied the number, and uses step duration when first content was never recorded", async () => {
+		const projDir = allocateTempDir("pi-ui-ttft-source-");
+		const t0 = new Date(2026, 11, 3, 8, 0, 0).getTime();
+		const entries: unknown[] = [
+			makeUserEntry("u-src", null, "Ask for a summary", t0),
+			{
+				type: "message",
+				id: "a-src-tool",
+				parentId: "u-src",
+				timestamp: new Date(t0 + 2_100).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "tc-src", name: "read", arguments: { path: "a.txt" } }],
+					usage: { input: 10, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 50 },
+					timestamp: t0 + 100,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-src-tool",
+				parentId: "a-src-tool",
+				timestamp: new Date(t0 + 2_110).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 100,
+					firstContentAt: t0 + 500,
+					completedAt: t0 + 2_100,
+					streamDeltaCount: 8,
+					outputTokens: 40,
+					model: "gemini-4-carbon",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "message",
+				id: "a-src-final",
+				parentId: "m-src-tool",
+				timestamp: new Date(t0 + 5_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+					content: [{ type: "text", text: "Fallback keeps the streamed mark." }],
+					usage: { input: 10, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 90 },
+					timestamp: t0 + 3_000,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-src-final",
+				parentId: "a-src-final",
+				timestamp: new Date(t0 + 5_010).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 3_000,
+					completedAt: t0 + 5_000,
+					timeSinceUserMs: 5_000,
+					streamDeltaCount: 1,
+					outputTokens: 80,
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 104,
+			height: 28,
+			initialEntries: entries as never,
+		});
+
+		/* Turn ttft is 400ms from the 8-delta step, so the final row must not inherit that step's missing flag. */
+		expect(harness.screen().text()).toContain("Worked for 5s · ttft 0.4s · 40 tok/s");
+		expect(harness.screen().text()).not.toContain("ttft* 0.4s");
+		await harness.dispose();
+		harness = undefined;
+
+		const lone: unknown[] = [
+			makeUserEntry("u-lone", null, "No first event", t0),
+			{
+				type: "message",
+				id: "a-lone",
+				parentId: "u-lone",
+				timestamp: new Date(t0 + 2_500).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+					content: [{ type: "text", text: "Tokens without a first event." }],
+					usage: { input: 10, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 50 },
+					timestamp: t0,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-lone",
+				parentId: "a-lone",
+				timestamp: new Date(t0 + 2_510).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0,
+					completedAt: t0 + 2_500,
+					timeSinceUserMs: 2_500,
+					outputTokens: 40,
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 104,
+			height: 24,
+			initialEntries: lone as never,
+		});
+		/* 40 tokens / 2.5s = 16. No firstContentAt, so ttft is the whole step and starred. */
+		expect(harness.screen().text()).toContain("Worked for 2.5s · ttft* 2.5s · 16 tok/s");
+	});
+
+	it("hides intermediate toolUse metric rows while Silent Mode is on and restores them when it turns off", async () => {
+		const projDir = allocateTempDir("pi-ui-silent-metrics-");
+		writeFileSync(join(projDir, "a.txt"), "alpha\n", "utf8");
+		const t0 = new Date(2026, 11, 4, 9, 0, 0).getTime();
+		const entries: unknown[] = [
+			makeUserEntry("u-silent", null, "Read the file", t0),
+			{
+				type: "message",
+				id: "a-silent-tool",
+				parentId: "u-silent",
+				timestamp: new Date(t0 + 2_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "tc-silent", name: "read", arguments: { path: "a.txt" } }],
+					usage: { input: 10, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 50 },
+					timestamp: t0 + 100,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-silent",
+				parentId: "a-silent-tool",
+				timestamp: new Date(t0 + 2_010).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-silent",
+					toolName: "read",
+					content: [{ type: "text", text: "alpha\n" }],
+					isError: false,
+					timestamp: t0 + 2_010,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-silent-tool",
+				parentId: "tr-silent",
+				timestamp: new Date(t0 + 2_020).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 100,
+					firstContentAt: t0 + 500,
+					completedAt: t0 + 2_100,
+					streamDeltaCount: 8,
+					outputTokens: 40,
+					model: "gemini-4-carbon",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "message",
+				id: "a-silent-final",
+				parentId: "m-silent-tool",
+				timestamp: new Date(t0 + 4_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+					content: [{ type: "text", text: "The file says alpha." }],
+					usage: { input: 10, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 90 },
+					timestamp: t0 + 2_200,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-silent-final",
+				parentId: "a-silent-final",
+				timestamp: new Date(t0 + 4_010).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 2_200,
+					firstContentAt: t0 + 2_600,
+					completedAt: t0 + 4_000,
+					timeSinceUserMs: 4_000,
+					streamDeltaCount: 6,
+					outputTokens: 80,
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 104,
+			height: 28,
+			initialEntries: entries as never,
+		});
+
+		/* 40 tokens / 2s = 20. This intermediate row must disappear under /silent on. */
+		expect(harness.screen().text()).toContain("ttft 0.4s · 20 tok/s");
+		expect(harness.screen().text()).toContain("Worked for 4s");
+
+		await harness.submitInput("/silent on");
+		expect(harness.screen().text()).not.toContain("20 tok/s");
+		expect(harness.screen().text()).toContain("The file says alpha.");
+		expect(harness.screen().text()).toContain("Worked for 4s");
+
+		await harness.submitInput("/silent off");
+		expect(harness.screen().text()).toContain("ttft 0.4s · 20 tok/s");
+		expect(harness.screen().text()).toContain("Worked for 4s");
+	});
+
+	it("keeps the unmeasured ttft star when the duration is longer than the old 7-column", async () => {
+		const projDir = allocateTempDir("pi-ui-long-ttft-");
+		const t0 = new Date(2026, 0, 15, 12, 0, 0).getTime();
+		const entries: unknown[] = [
+			makeUserEntry("u-long", null, "Wait for a long first event", t0),
+			{
+				type: "message",
+				id: "a-long",
+				parentId: "u-long",
+				timestamp: new Date(t0 + 36_620_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+					content: [{ type: "text", text: "Late first event." }],
+					usage: { input: 10, output: 366_200, cacheRead: 0, cacheWrite: 0, totalTokens: 366_210 },
+					timestamp: t0,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-long",
+				parentId: "a-long",
+				timestamp: new Date(t0 + 36_620_010).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0,
+					firstContentAt: t0 + 36_610_000,
+					completedAt: t0 + 36_620_000,
+					timeSinceUserMs: 36_620_000,
+					streamDeltaCount: 1,
+					outputTokens: 366_200,
+					model: "gemini-4-carbon",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 140,
+			height: 28,
+			initialEntries: entries as never,
+		});
+
+		/* 36610s is 10h 10m 10s. One delta stars it. 366200 tokens / 36620s = 10 tok/s. */
+		const workedHit = harness.screen().findText("Worked for 10h 10m 20s");
+		expect(workedHit).toBeDefined();
+		expect(harness.screen().text()).toContain("ttft* 10h 10m 10s · 10 tok/s");
+		await harness.mouseClick(workedHit!.col + 3, workedHit!.row);
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		expect(harness.screen().text()).toContain("10h 10m 10s*");
 	});
 });

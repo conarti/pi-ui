@@ -57,7 +57,7 @@ The transcript verbosity preset (`Balanced` by default, `Compact`, `Grouped`, `D
 _Avoid_: Tool theme, compact mode, vendor style
 
 **Response Metrics**:
-The quiet summary row beneath each assistant step and turn reply showing first-token latency (`ttft`), streaming throughput (`tok/s`), and total turn duration (`Worked for …` on final steps), opening session usage statistics on click. When consecutive tool steps fold into a collapsed group, intermediate step rows fold with them and only the last displayable step row surfaces beneath the group.
+The quiet summary row beneath each assistant step and turn reply showing time to the first provider event (`ttft`, starred as `ttft*` when that instant is not the first token), end-to-end step throughput (`tok/s`), and total turn duration (`Worked for …` on final steps), opening session usage statistics on click. When consecutive tool steps fold into a collapsed group, intermediate step rows fold with them and only the last displayable step row surfaces beneath the group.
 _Avoid_: Stamp footer, step timer, token footer
 
 **Silent Mode**:

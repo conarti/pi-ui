@@ -35,14 +35,17 @@ import {
 } from "../../shared/modal-card.ts";
 import {
 	aggregateSessionTelemetry,
-	buildSessionUsageMarkdownTable,
 	formatIntegerCount,
 	formatMetricsDuration,
-	formatMetricsRate,
-	type ModelEffortSummary,
 	type SessionTelemetrySummary,
-	type TurnTelemetrySummary,
 } from "./telemetry.ts";
+import {
+	buildSessionUsageMarkdownTable,
+	buildSessionUsageTables,
+	USAGE_MISSING_CELL,
+	type UsageColumnId,
+	type UsageTable,
+} from "./usage-table.ts";
 
 export type ContextInspectorTab = "context" | "usage" | "session";
 
@@ -65,6 +68,15 @@ function padLeft(text: string, width: number): string {
 	const w = visibleWidth(text);
 	if (w >= width) return truncateToWidth(text, width, "…");
 	return " ".repeat(width - w) + text;
+}
+
+function columnWidth(floor: number, cells: readonly string[]): number {
+	let width = floor;
+	for (const cell of cells) {
+		const cellWidth = visibleWidth(cell);
+		if (cellWidth > width) width = cellWidth;
+	}
+	return width;
 }
 
 function renderDiamondGridRows(
@@ -181,36 +193,141 @@ function appendTitledTableSection(opts: {
 	opts.lines.push("", opts.paint.bright(opts.title), opts.paint.dim(opts.headerRow), ...opts.bodyRows);
 }
 
-function buildModelGroupSection(
-	groups: readonly ModelEffortSummary[],
-	innerWidth: number,
-	paint: InspectorPaint,
-): { headerRow: string; bodyRows: string[] } {
-	const modelCol = Math.max(14, Math.min(28, innerWidth - 36));
-	const headerRow = `${padRight(t("context.usage.byModel"), modelCol)}  ${padLeft(t("context.usage.column.calls"), 5)}  ${padLeft(t("context.usage.column.ttft"), 7)}  ${padLeft(t("context.usage.column.rate"), 9)}  ${padLeft(t("context.usage.column.api"), 7)}`;
-	const bodyRows = groups.map((group) => {
-		const ttft = group.medianTtftMs !== undefined ? formatMetricsDuration(group.medianTtftMs) : "-";
-		const rateVal = group.medianStreamTps ?? group.medianEffectiveTps;
-		const rate = rateVal !== undefined ? `${formatMetricsRate(rateVal)} t/s` : "-";
-		const api = formatMetricsDuration(group.apiTimeMs);
-		return `${paint.val(padRight(group.label, modelCol))}  ${paint.val(padLeft(String(group.calls), 5))}  ${paint.dim(padLeft(ttft, 7))}  ${paint.accent(padLeft(rate, 9))}  ${paint.dim(padLeft(api, 7))}`;
-	});
-	return { headerRow, bodyRows };
+export interface UsageModalPaint {
+	readonly dim: (text: string) => string;
+	readonly val: (text: string) => string;
+	readonly accent: (text: string) => string;
 }
 
-function buildTurnSummarySection(
-	turns: readonly TurnTelemetrySummary[],
+type UsageCellTone = "value" | "dim" | "accent";
+type UsageColumnAlign = "left" | "right";
+type ModalColumnWidth =
+	| { readonly kind: "flex"; readonly min: number; readonly max: number; readonly offset: number }
+	| { readonly kind: "grow"; readonly floor: number };
+
+interface ModalColumnLayout {
+	readonly headerKey: Parameters<typeof t>[0];
+	readonly align: UsageColumnAlign;
+	readonly tone: UsageCellTone;
+	readonly width: ModalColumnWidth;
+	readonly formatCell?: (cell: string) => string;
+}
+
+/* Exhaustive modal layout per semantic column; offsets reserve space for fixed numeric columns and gaps. */
+const MODAL_COLUMN_LAYOUTS: Record<UsageColumnId, ModalColumnLayout | null> = {
+	modelGroup: {
+		headerKey: "context.usage.byModel",
+		align: "left",
+		tone: "value",
+		width: { kind: "flex", min: 14, max: 28, offset: 36 },
+	},
+	calls: {
+		headerKey: "context.usage.column.calls",
+		align: "right",
+		tone: "value",
+		width: { kind: "grow", floor: 5 },
+	},
+	ttft: {
+		headerKey: "context.usage.column.ttft",
+		align: "right",
+		tone: "dim",
+		width: { kind: "grow", floor: 7 },
+	},
+	rate: {
+		headerKey: "context.usage.column.rate",
+		align: "right",
+		tone: "accent",
+		width: { kind: "grow", floor: 9 },
+		formatCell: (cell) =>
+			cell === USAGE_MISSING_CELL ? cell : t("context.usage.modalRate", { rate: cell }),
+	},
+	apiTime: {
+		headerKey: "context.usage.column.api",
+		align: "right",
+		tone: "dim",
+		width: { kind: "grow", floor: 7 },
+	},
+	turn: {
+		headerKey: "context.usage.column.turn",
+		align: "left",
+		tone: "dim",
+		width: { kind: "grow", floor: 5 },
+	},
+	model: {
+		headerKey: "context.usage.column.model",
+		align: "left",
+		tone: "value",
+		width: { kind: "flex", min: 12, max: 24, offset: 34 },
+	},
+	duration: {
+		headerKey: "context.usage.column.duration",
+		align: "right",
+		tone: "dim",
+		width: { kind: "grow", floor: 7 },
+	},
+	output: null,
+};
+
+interface ModalColumnSlot {
+	readonly index: number;
+	readonly layout: ModalColumnLayout;
+}
+
+function resolveModalColumns(table: UsageTable): ModalColumnSlot[] {
+	const slots: ModalColumnSlot[] = [];
+	for (let index = 0; index < table.columns.length; index += 1) {
+		const layout = MODAL_COLUMN_LAYOUTS[table.columns[index]!];
+		if (layout !== null) slots.push({ index, layout });
+	}
+	return slots;
+}
+
+function modalCellText(cell: string, layout: ModalColumnLayout): string {
+	return layout.formatCell ? layout.formatCell(cell) : cell;
+}
+
+function modalColumnWidth(
+	spec: ModalColumnWidth,
+	cells: readonly string[],
 	innerWidth: number,
-	paint: InspectorPaint,
+): number {
+	if (spec.kind === "flex") {
+		return Math.max(spec.min, Math.min(spec.max, innerWidth - spec.offset));
+	}
+	return columnWidth(spec.floor, cells);
+}
+
+function padAligned(text: string, width: number, align: UsageColumnAlign): string {
+	return align === "left" ? padRight(text, width) : padLeft(text, width);
+}
+
+function paintUsageTone(paint: UsageModalPaint, tone: UsageCellTone, text: string): string {
+	if (tone === "dim") return paint.dim(text);
+	if (tone === "accent") return paint.accent(text);
+	return paint.val(text);
+}
+
+export function renderUsageModalSection(
+	table: UsageTable,
+	innerWidth: number,
+	paint: UsageModalPaint,
 ): { headerRow: string; bodyRows: string[] } {
-	const turnModelCol = Math.max(12, Math.min(24, innerWidth - 34));
-	const headerRow = `${padRight(t("context.usage.column.turn"), 5)}  ${padRight(t("context.usage.column.model"), turnModelCol)}  ${padLeft(t("context.usage.column.ttft"), 7)}  ${padLeft(t("context.usage.column.rate"), 9)}  ${padLeft(t("context.usage.column.duration"), 7)}`;
-	const bodyRows = turns.map((turn) => {
-		const ttft = turn.ttftMs !== undefined ? formatMetricsDuration(turn.ttftMs) : "-";
-		const tps = turn.tps !== undefined ? `${formatMetricsRate(turn.tps)} t/s` : "-";
-		const dur = formatMetricsDuration(turn.durationMs);
-		return `${paint.dim(padRight(`#${turn.turnIndex}`, 5))}  ${paint.val(padRight(turn.model, turnModelCol))}  ${paint.dim(padLeft(ttft, 7))}  ${paint.accent(padLeft(tps, 9))}  ${paint.dim(padLeft(dur, 7))}`;
+	const slots = resolveModalColumns(table);
+	const widths = slots.map(({ index, layout }) => {
+		const cells = table.rows.map((row) => modalCellText(row[index]!, layout));
+		return modalColumnWidth(layout.width, cells, innerWidth);
 	});
+	const headerRow = slots
+		.map(({ layout }, slot) => padAligned(t(layout.headerKey), widths[slot]!, layout.align))
+		.join("  ");
+	const bodyRows = table.rows.map((row) =>
+		slots
+			.map(({ index, layout }, slot) => {
+				const padded = padAligned(modalCellText(row[index]!, layout), widths[slot]!, layout.align);
+				return paintUsageTone(paint, layout.tone, padded);
+			})
+			.join("  "),
+	);
 	return { headerRow, bodyRows };
 }
 
@@ -248,7 +365,8 @@ function buildSessionUsageLines(
 		return lines;
 	}
 
-	const modelSec = buildModelGroupSection(telemetry.modelGroups, innerWidth, paint);
+	const tables = buildSessionUsageTables(telemetry);
+	const modelSec = renderUsageModalSection(tables.modelGroups, innerWidth, paint);
 	appendTitledTableSection({
 		lines,
 		title: t("context.usage.byModel"),
@@ -257,7 +375,7 @@ function buildSessionUsageLines(
 		paint,
 	});
 
-	const turnSec = buildTurnSummarySection(telemetry.turnSummaries, innerWidth, paint);
+	const turnSec = renderUsageModalSection(tables.turns, innerWidth, paint);
 	appendTitledTableSection({
 		lines,
 		title: t("context.usage.byTurn"),

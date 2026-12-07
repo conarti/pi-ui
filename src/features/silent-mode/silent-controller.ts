@@ -13,6 +13,7 @@ import { preserveViewportAnchor } from "../../shared/fullscreen-layout.ts";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { findChatContainer, isHostComponentKind } from "../../shared/host-tui-tree.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
+import { getSilentState, isSilentModeActive } from "../../shared/silent-state.ts";
 import { isThinkingBlock } from "../transcript/index.ts";
 import { SilentActivityAnimator } from "./activity.ts";
 
@@ -20,17 +21,10 @@ const STATUS_KEY = "compact-tools";
 const COMMAND_ARGUMENTS = ["on", "off"] as const;
 export const SILENT_SHORTCUT = "ctrl+'";
 
-const STATE_KEY = Symbol.for("pi-compact-tools.silent.state");
 const ORIGINAL_RENDER = Symbol.for("pi-compact-tools.silent.originalRender.v2");
 const OVERRIDES_KEY = Symbol.for("pi-compact-tools.silent.overrides.v2");
 
 export type SilentDisplayMode = "normal" | "silent";
-
-interface SilentState {
-	active: boolean;
-	enabled: boolean;
-	overridden: boolean;
-}
 
 interface Renderable {
 	render(width: number): readonly string[];
@@ -48,24 +42,6 @@ interface RenderOverrides {
 	tool: RenderOverride;
 	assistant: RenderOverride;
 	notice: RenderOverride;
-}
-
-function sharedState(): SilentState {
-	const holder = globalThis as Record<symbol, SilentState | undefined>;
-	let state = holder[STATE_KEY];
-	if (!state) {
-		state = { active: false, enabled: false, overridden: false };
-		holder[STATE_KEY] = state;
-	}
-	return state;
-}
-
-/**
- * Показывает, скрывает ли `Silent Mode` промежуточные шаги и строки вызовов прямо сейчас.
- */
-export function isSilentModeActive(): boolean {
-	const state = sharedState();
-	return state.active && state.enabled;
 }
 
 export function isIntermediateAssistant(target: AssistantLike): boolean {
@@ -163,8 +139,7 @@ function hookChatNotices(host: HostRuntimeHandle | undefined): void {
 	const chat = host?.chatContainer ?? (host ? findChatContainer(host.tui, host.scroll) : undefined);
 	if (!chat) return;
 	hookMethod(chat, "render", "silent.chatNotices", (self, args, original) => {
-		const state = sharedState();
-		if (!state.active || !state.enabled) return original.apply(self, args);
+		if (!isSilentModeActive()) return original.apply(self, args);
 		return renderWithoutNotices(self, args[0] as number, (width) => original.call(self, width));
 	});
 }
@@ -195,8 +170,7 @@ function sharedOverrides(): RenderOverrides | undefined {
 }
 
 function publishOverrides(): void {
-	const state = sharedState();
-	const silent = () => state.active && state.enabled;
+	const silent = isSilentModeActive;
 	(globalThis as Record<symbol, RenderOverrides | undefined>)[OVERRIDES_KEY] = {
 		tool: (_target, width, render) => (silent() ? [] : render(width)),
 		assistant: (target, width, render) => {
@@ -269,7 +243,7 @@ export class SilentModeController {
 				return items.length > 0 ? items : null;
 			},
 			handler: async (args, ctx) => {
-				const state = sharedState();
+				const state = getSilentState();
 				const enabled = parseSilentArgument(args, state.enabled);
 				if (enabled === undefined) {
 					ctx.ui.notify("Usage: /silent [on|off]", "warning");
@@ -280,18 +254,18 @@ export class SilentModeController {
 		});
 		pi.registerShortcut(SILENT_SHORTCUT, {
 			description: "Toggle silent mode",
-			handler: () => this.choose(!sharedState().enabled),
+			handler: () => this.choose(!getSilentState().enabled),
 		});
 	}
 
 	private choose(enabled: boolean): void {
-		sharedState().overridden = true;
+		getSilentState().overridden = true;
 		this.apply(enabled);
-		if (!sharedState().enabled && this.context) this.onVisible?.(this.context);
+		if (!getSilentState().enabled && this.context) this.onVisible?.(this.context);
 	}
 
 	isEnabled(): boolean {
-		return sharedState().enabled;
+		return getSilentState().enabled;
 	}
 
 	bind(ctx: ExtensionContext, options: SilentBindOptions): void {
@@ -300,7 +274,7 @@ export class SilentModeController {
 		this.host = resolvedHost;
 		this.activity.bind(ctx, options.resume === true, resolvedHost);
 		hookChatNotices(resolvedHost);
-		const state = sharedState();
+		const state = getSilentState();
 		if (!options.reload) state.overridden = false;
 		this.apply(state.overridden ? state.enabled : options.mode === "silent");
 	}
@@ -309,7 +283,7 @@ export class SilentModeController {
 		const context = this.context;
 		this.context = undefined;
 		this.host = undefined;
-		sharedState().active = false;
+		getSilentState().active = false;
 		try {
 			this.activity.dispose();
 		} finally {
@@ -318,7 +292,7 @@ export class SilentModeController {
 	}
 
 	private apply(enabled: boolean): boolean {
-		const state = sharedState();
+		const state = getSilentState();
 		if (enabled && !installPatches()) {
 			state.active = false;
 			state.enabled = false;

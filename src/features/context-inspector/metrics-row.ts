@@ -27,6 +27,7 @@ import { t } from "../../shared/i18n.ts";
 import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
+import { isSilentModeActive } from "../../shared/silent-state.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import { markOwnedEntryRenderer } from "../slot-arbitration/index.ts";
 import {
@@ -40,9 +41,11 @@ import {
 	METRICS_ENTRY_TYPE,
 	normalizeLegacyPiStamp,
 	normalizeResponseMetricsEntry,
+	resolveStepTtft,
 	resolveTurnTtft,
 	type ComputedStepMetrics,
 	type ResponseMetricsData,
+	type TurnTtft,
 } from "./telemetry.ts";
 
 const EMPTY_LINES: string[] = [];
@@ -55,6 +58,7 @@ interface MetricsRowRenderCache {
 	readonly light: boolean;
 	readonly hovered: boolean;
 	readonly isFullscreen: boolean;
+	readonly silent: boolean;
 	readonly configVersion: number;
 	readonly lines: string[];
 	readonly leftHitStart: number;
@@ -83,10 +87,10 @@ function extractNormalizedMetricsData(entry: Record<string, unknown>): ResponseM
 }
 
 /**
- * Классифицирует узел ленты сообщений как промежуточную (`toolUse`) строку `Response Metrics`:
- * `"displayable"` — имеет реальное окно стриминга и может подниматься под свёрнутую группу тулов;
- * `"suppressed"` — буферизованный или пустой промежуточный шаг, не разрывающий группу;
- * `undefined` — финальный ответ `Turn` или узел другого типа.
+ * Classifies a transcript node as an intermediate (`toolUse`) Response Metrics row:
+ * `"displayable"` — the step has a computable rate and may surface under a folded tool group;
+ * `"suppressed"` — a toolUse step with no rate, kept inside the group;
+ * `undefined` — a final Turn reply or a node of another type.
  */
 export function classifyIntermediateMetricsNode(
 	node: unknown,
@@ -193,7 +197,7 @@ function buildMetricsLeftParts(
 	data: ResponseMetricsData,
 	computed: ComputedStepMetrics,
 	isToolStep: boolean,
-	fallbackTurnTtft: () => number | undefined,
+	fallbackTurnTtft: () => TurnTtft | undefined,
 ): { parts: string[]; primaryText: string } {
 	const parts: string[] = [];
 	let primaryText = "";
@@ -204,12 +208,19 @@ function buildMetricsLeftParts(
 		parts.push(primaryText);
 	}
 
-	const stepTtft = computed.ttftMs ?? (!isToolStep ? fallbackTurnTtft() : undefined);
+	const stepTtft = resolveStepTtft(computed, isToolStep ? undefined : fallbackTurnTtft);
 	if (stepTtft !== undefined) {
-		parts.push(t("metrics.ttftPart", { duration: formatMetricsDuration(stepTtft) }));
+		/* A star marks time-to-first-provider-event. It follows the source of the number:
+		 * the step when it recorded first content, otherwise the turn fallback. */
+		const duration = formatMetricsDuration(stepTtft.ttftMs);
+		parts.push(
+			stepTtft.streamed
+				? t("metrics.ttftPart", { duration })
+				: t("metrics.ttftUnmeasuredPart", { duration }),
+		);
 	}
 
-	const rate = computed.streamTps ?? computed.effectiveTps;
+	const rate = computed.effectiveTps;
 	if (rate !== undefined) {
 		parts.push(t("metrics.ratePart", { rate: formatMetricsRate(rate) }));
 	}
@@ -223,7 +234,7 @@ class ResponseMetricsRowComponent implements Component {
 	private leftHitEnd = -1;
 	private themeRef: Theme;
 	private turnTtftResolved = false;
-	private cachedTurnTtft: number | undefined;
+	private cachedTurnTtft: TurnTtft | undefined;
 	private renderCache?: MetricsRowRenderCache;
 
 	constructor(
@@ -250,7 +261,7 @@ class ResponseMetricsRowComponent implements Component {
 		this.cachedTurnTtft = undefined;
 	}
 
-	private resolveCachedTurnTtft = (): number | undefined => {
+	private resolveCachedTurnTtft = (): TurnTtft | undefined => {
 		if (!this.turnTtftResolved) {
 			const branch = this.getActiveBranch();
 			if (!branch) return undefined;
@@ -260,22 +271,24 @@ class ResponseMetricsRowComponent implements Component {
 		return this.cachedTurnTtft;
 	};
 
-	private matchesRenderCache(
-		width: number,
-		theme: Theme,
-		light: boolean,
-		isFullscreen: boolean,
-		configVersion: number,
-	): MetricsRowRenderCache | undefined {
+	private matchesRenderCache(key: {
+		readonly width: number;
+		readonly theme: Theme;
+		readonly light: boolean;
+		readonly isFullscreen: boolean;
+		readonly silent: boolean;
+		readonly configVersion: number;
+	}): MetricsRowRenderCache | undefined {
 		const prev = this.renderCache;
 		if (
 			prev &&
-			prev.width === width &&
-			prev.theme === theme &&
-			prev.light === light &&
+			prev.width === key.width &&
+			prev.theme === key.theme &&
+			prev.light === key.light &&
 			prev.hovered === this.hovered &&
-			prev.isFullscreen === isFullscreen &&
-			prev.configVersion === configVersion
+			prev.isFullscreen === key.isFullscreen &&
+			prev.silent === key.silent &&
+			prev.configVersion === key.configVersion
 		) {
 			return prev;
 		}
@@ -286,9 +299,17 @@ class ResponseMetricsRowComponent implements Component {
 		const activeTheme = getActiveGlobalTheme(this.themeRef);
 		const light = isLightTheme(activeTheme);
 		const isFullscreen = Boolean(getActiveHostRuntime()?.isFullscreen);
+		const silent = isSilentModeActive();
 		const configVersion = getPiUiConfigVersion();
 
-		const hit = this.matchesRenderCache(width, activeTheme, light, isFullscreen, configVersion);
+		const hit = this.matchesRenderCache({
+			width,
+			theme: activeTheme,
+			light,
+			isFullscreen,
+			silent,
+			configVersion,
+		});
 		if (hit) {
 			this.leftHitStart = hit.leftHitStart;
 			this.leftHitEnd = hit.leftHitEnd;
@@ -305,6 +326,7 @@ class ResponseMetricsRowComponent implements Component {
 				light,
 				hovered: this.hovered,
 				isFullscreen,
+				silent,
 				configVersion,
 				lines,
 				leftHitStart: this.leftHitStart,
@@ -317,7 +339,10 @@ class ResponseMetricsRowComponent implements Component {
 
 		const config = loadPiUiUserConfig();
 		const isToolStep = this.data.stopReason === "toolUse";
-		if (isToolStep && (!config.responseMetrics || !isDisplayableToolStepMetrics(this.data))) {
+		if (
+			isToolStep &&
+			(silent || !config.responseMetrics || !isDisplayableToolStepMetrics(this.data))
+		) {
 			return commitLines(EMPTY_LINES);
 		}
 
@@ -398,7 +423,10 @@ class ResponseMetricsRowComponent implements Component {
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (!loadPiUiUserConfig().responseMetrics) return undefined;
-		if (this.data.stopReason === "toolUse" && !isDisplayableToolStepMetrics(this.data)) {
+		if (
+			this.data.stopReason === "toolUse" &&
+			(isSilentModeActive() || !isDisplayableToolStepMetrics(this.data))
+		) {
 			return undefined;
 		}
 		const inHitRange =

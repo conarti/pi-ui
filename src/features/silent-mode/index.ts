@@ -1,7 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
+import { isSilentModeActive } from "../../shared/silent-state.ts";
 import {
-	isSilentModeActive,
 	SilentModeController,
 	type SilentDisplayMode,
 } from "./silent-controller.ts";

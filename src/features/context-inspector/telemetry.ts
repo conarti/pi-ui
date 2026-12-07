@@ -2,12 +2,33 @@ import { formatTranscriptTimestamp } from "../../shared/turn-skill-format.ts";
 
 export { formatTranscriptTimestamp as formatCompletionTimestamp };
 
+export function formatMetricsRate(rate: number): string {
+	if (!Number.isFinite(rate) || rate <= 0) return "0";
+	if (rate < 0.1) return "<0.1";
+	return rate.toFixed(1).replace(/\.0$/u, "");
+}
+
+export function formatMetricsDuration(ms: number): string {
+	if (!Number.isFinite(ms) || ms < 0) return "0s";
+	if (ms < 60_000) {
+		if (Math.round(ms / 100) === 600) return "1m 0s";
+		return `${(ms / 1000).toFixed(1).replace(/\.0$/u, "")}s`;
+	}
+	const totalSeconds = Math.floor(ms / 1000);
+	const minutes = Math.floor(totalSeconds / 60);
+	if (minutes < 60) return `${minutes}m ${totalSeconds % 60}s`;
+	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${totalSeconds % 60}s`;
+}
+
+export function formatIntegerCount(value: number): string {
+	return Math.round(value).toLocaleString("en-US");
+}
+
 export const METRICS_ENTRY_TYPE = "response-metrics";
 export const LEGACY_STAMP_ENTRY_TYPE = "pi-stamp";
 
-const MIN_STREAM_DECODE_MS = 250;
 const MIN_EFFECTIVE_DURATION_MS = 100;
-const MIN_STREAM_OUTPUT_TOKENS = 2;
+const MIN_RATE_OUTPUT_TOKENS = 2;
 
 export interface ResponseMetricsData {
 	readonly version: 1;
@@ -32,10 +53,37 @@ export interface ResponseMetricsData {
 export interface ComputedStepMetrics {
 	readonly totalMs: number;
 	readonly ttftMs?: number;
-	readonly firstTextMs?: number;
-	readonly decodeMs?: number;
-	readonly streamTps?: number;
+	/** True when the provider emitted multiple stream deltas without hidden server reasoning before first content. */
+	readonly streamed: boolean;
+	readonly hasOutputTokens: boolean;
+	/** Output tokens per second of step time, minus tool wait. End to end, so a burst cannot inflate it. */
 	readonly effectiveTps?: number;
+}
+
+export interface TurnTtft {
+	readonly ttftMs: number;
+	readonly streamed: boolean;
+}
+
+/**
+ * Resolves step ttft: prefers the step's own recorded first content, then an optional
+ * turn-level fallback, and finally the unmeasured step duration when tokens were produced.
+ */
+export function resolveStepTtft(
+	computed: ComputedStepMetrics,
+	fallback?: () => TurnTtft | undefined,
+): TurnTtft | undefined {
+	if (computed.ttftMs !== undefined) {
+		return { ttftMs: computed.ttftMs, streamed: computed.streamed };
+	}
+	const turnFallback = fallback?.();
+	if (turnFallback !== undefined) {
+		return turnFallback;
+	}
+	if (computed.hasOutputTokens) {
+		return { ttftMs: computed.totalMs, streamed: false };
+	}
+	return undefined;
 }
 
 export interface StepMetricsRecord {
@@ -48,7 +96,7 @@ export interface ModelEffortSummary {
 	readonly label: string;
 	readonly calls: number;
 	readonly medianTtftMs?: number;
-	readonly medianStreamTps?: number;
+	readonly medianTtftStreamed?: boolean;
 	readonly medianEffectiveTps?: number;
 	readonly apiTimeMs: number;
 	readonly outputTokens: number;
@@ -61,6 +109,7 @@ export interface TurnTelemetrySummary {
 	readonly thinkingLevel?: string;
 	readonly stepCount: number;
 	readonly ttftMs?: number;
+	readonly ttftStreamed?: boolean;
 	readonly tps?: number;
 	readonly durationMs: number;
 	readonly outputTokens: number;
@@ -121,59 +170,11 @@ export function clampInstantToWindow(
 	return value >= startMs && value <= endMs ? value : undefined;
 }
 
-function isUnstreamedReasoning(
-	reasoningTokens: number,
-	streamedThinkingChars: number | undefined,
-	firstContentAt: number | undefined,
-	firstTextAt: number | undefined,
-): boolean {
-	if (reasoningTokens <= 0) return false;
-	const hasWindow = firstContentAt !== undefined && firstTextAt !== undefined;
-	if (streamedThinkingChars === undefined) {
-		return hasWindow && firstTextAt === firstContentAt;
-	}
-	if (streamedThinkingChars <= 0) return true;
-	return hasWindow && firstTextAt - firstContentAt < MIN_STREAM_DECODE_MS;
-}
-
-function resolveStreamThroughput(opts: {
-	outputTokens: number | undefined;
-	reasoningTokens: number;
-	streamedThinkingChars: number | undefined;
-	streamDeltaCount: number | undefined;
-	stopReason: string | undefined;
-	firstContentAt: number | undefined;
-	firstTextAt: number | undefined;
-	completedAt: number;
-	toolWaitMs: number;
-	decodeMs: number | undefined;
-}): number | undefined {
-	if (opts.outputTokens === undefined) return undefined;
-	if (opts.stopReason === "toolUse" && opts.streamDeltaCount !== undefined && opts.streamDeltaCount <= 2) {
-		return undefined;
-	}
-	/* Если провайдер не стримил размышления (0 символов thinking_delta или вспышка
-	 * сводки непосредственно перед текстом < MIN_STREAM_DECODE_MS), токены мышления
-	 * генерировались до firstContentAt и не должны раздувать скорость пост-стрима. */
-	const unstreamedReasoning = isUnstreamedReasoning(
-		opts.reasoningTokens,
-		opts.streamedThinkingChars,
-		opts.firstContentAt,
-		opts.firstTextAt,
-	);
-	const streamedTokens = unstreamedReasoning
-		? Math.max(0, opts.outputTokens - opts.reasoningTokens)
-		: opts.outputTokens;
-	if (streamedTokens < MIN_STREAM_OUTPUT_TOKENS) return undefined;
-
-	const streamDecodeMs =
-		unstreamedReasoning && opts.firstTextAt !== undefined
-			? Math.max(0, opts.completedAt - opts.firstTextAt - opts.toolWaitMs)
-			: opts.decodeMs;
-	if (streamDecodeMs === undefined || streamDecodeMs < MIN_STREAM_DECODE_MS) {
-		return undefined;
-	}
-	return streamedTokens / (streamDecodeMs / 1000);
+function hasHiddenReasoningBeforeContent(data: {
+	reasoningTokens?: number;
+	streamedThinkingChars?: number;
+}): boolean {
+	return isPositiveCount(data.reasoningTokens) && (data.streamedThinkingChars ?? 0) === 0;
 }
 
 function resolveBoundedToolWait(rawTotalMs: number, toolExecutionMs: unknown): number {
@@ -185,7 +186,7 @@ function resolveBoundedToolWait(rawTotalMs: number, toolExecutionMs: unknown): n
 function resolveEffectiveThroughput(outputTokens: number | undefined, totalMs: number): number | undefined {
 	if (
 		outputTokens === undefined ||
-		outputTokens < MIN_STREAM_OUTPUT_TOKENS ||
+		outputTokens < MIN_RATE_OUTPUT_TOKENS ||
 		totalMs < MIN_EFFECTIVE_DURATION_MS
 	) {
 		return undefined;
@@ -197,14 +198,11 @@ export function computeStepMetrics(data: {
 	timestamp: number;
 	completedAt: number;
 	firstContentAt?: number;
-	firstTextAt?: number;
-	lastContentAt?: number;
 	toolExecutionMs?: number;
 	streamedThinkingChars?: number;
 	streamDeltaCount?: number;
 	outputTokens?: number;
 	reasoningTokens?: number;
-	stopReason?: string;
 }): ComputedStepMetrics | undefined {
 	if (!isValidMs(data.timestamp) || !isValidMs(data.completedAt) || data.completedAt < data.timestamp) {
 		return undefined;
@@ -215,68 +213,29 @@ export function computeStepMetrics(data: {
 	const totalMs = Math.max(0, rawTotalMs - toolWaitMs);
 
 	const firstContentAt = clampInstantToWindow(data.firstContentAt, data.timestamp, data.completedAt);
-	const firstTextAt = clampInstantToWindow(data.firstTextAt, data.timestamp, data.completedAt);
 	const ttftMs = firstContentAt !== undefined ? firstContentAt - data.timestamp : undefined;
-	const firstTextMs = firstTextAt !== undefined ? firstTextAt - data.timestamp : undefined;
-	const decodeMs =
-		firstContentAt !== undefined
-			? Math.max(0, data.completedAt - firstContentAt - toolWaitMs)
-			: undefined;
 
 	const outputTokens = isPositiveCount(data.outputTokens) ? data.outputTokens : undefined;
-	const reasoningTokens = isPositiveCount(data.reasoningTokens) ? data.reasoningTokens : 0;
-	const streamTps = resolveStreamThroughput({
-		outputTokens,
-		reasoningTokens,
-		streamedThinkingChars: data.streamedThinkingChars,
-		streamDeltaCount: data.streamDeltaCount,
-		stopReason: data.stopReason,
-		firstContentAt,
-		firstTextAt,
-		completedAt: data.completedAt,
-		toolWaitMs,
-		decodeMs,
-	});
 	const effectiveTps = resolveEffectiveThroughput(outputTokens, totalMs);
+	const streamDeltaCount = isNonNegativeCount(data.streamDeltaCount) ? data.streamDeltaCount : 0;
+	const streamed = streamDeltaCount > 1 && !hasHiddenReasoningBeforeContent(data);
 
 	return {
 		totalMs,
+		streamed,
+		hasOutputTokens: outputTokens !== undefined,
 		...(ttftMs !== undefined ? { ttftMs } : {}),
-		...(firstTextMs !== undefined ? { firstTextMs } : {}),
-		...(decodeMs !== undefined ? { decodeMs } : {}),
-		...(streamTps !== undefined ? { streamTps } : {}),
 		...(effectiveTps !== undefined ? { effectiveTps } : {}),
 	};
 }
 
+/** Whether an intermediate toolUse row has an honest step rate to render. */
 export function isDisplayableToolStepMetrics(data: ResponseMetricsData): boolean {
 	if (data.stopReason !== "toolUse" || !isPositiveCount(data.outputTokens)) {
 		return false;
 	}
 	const computed = computeStepMetrics(data);
-	return computed?.decodeMs !== undefined && computed.decodeMs >= MIN_STREAM_DECODE_MS;
-}
-
-export function formatMetricsRate(rate: number): string {
-	if (!Number.isFinite(rate) || rate <= 0) return "0";
-	if (rate < 0.1) return "<0.1";
-	return rate.toFixed(1).replace(/\.0$/u, "");
-}
-
-export function formatMetricsDuration(ms: number): string {
-	if (!Number.isFinite(ms) || ms < 0) return "0s";
-	if (ms < 60_000) {
-		if (Math.round(ms / 100) === 600) return "1m 0s";
-		return `${(ms / 1000).toFixed(1).replace(/\.0$/u, "")}s`;
-	}
-	const totalSeconds = Math.floor(ms / 1000);
-	const minutes = Math.floor(totalSeconds / 60);
-	if (minutes < 60) return `${minutes}m ${totalSeconds % 60}s`;
-	return `${Math.floor(minutes / 60)}h ${minutes % 60}m ${totalSeconds % 60}s`;
-}
-
-export function formatIntegerCount(value: number): string {
-	return Math.round(value).toLocaleString("en-US");
+	return computed !== undefined && computed.effectiveTps !== undefined;
 }
 
 function readOptionalTimings(raw: Record<string, unknown>): Partial<ResponseMetricsData> {
@@ -395,18 +354,23 @@ function readStepMetrics(entry: Record<string, unknown>): {
 
 function computeTurnTtft(
 	steps: readonly Pick<StepMetricsRecord, "data" | "computed">[],
-): number | undefined {
-	const firstContent = steps.find((step) => step.computed.ttftMs !== undefined);
-	return (
-		firstContent &&
-		firstContent.data.timestamp - steps[0]!.data.timestamp + firstContent.computed.ttftMs!
-	);
+): TurnTtft | undefined {
+	if (steps.length === 0) return undefined;
+	const index = steps.findIndex((step) => resolveStepTtft(step.computed) !== undefined);
+	if (index < 0) return undefined;
+	const step = steps[index]!;
+	const stepTtft = resolveStepTtft(step.computed)!;
+	return {
+		ttftMs: step.data.timestamp - steps[0]!.data.timestamp + stepTtft.ttftMs,
+		/* Skipping earlier steps with no ttft spans their wait time, so turn ttft is no longer measured. */
+		streamed: index === 0 && stepTtft.streamed,
+	};
 }
 
 export function resolveTurnTtft(
 	branch: readonly unknown[],
 	finalEntryId: string,
-): number | undefined {
+): TurnTtft | undefined {
 	const end = branch.findLastIndex((entry) => isRecord(entry) && entry.id === finalEntryId);
 	const steps: NonNullable<ReturnType<typeof readStepMetrics>>[] = [];
 	for (let index = end; index >= 0; index -= 1) {
@@ -516,20 +480,21 @@ function buildModelEffortGroups(
 
 	const modelGroups: ModelEffortSummary[] = [];
 	for (const [label, group] of byModel.entries()) {
-		const ttfts = group
-			.map((item) => item.computed.ttftMs)
-			.filter((v): v is number => v !== undefined);
-		const streams = group
-			.map((item) => item.computed.streamTps)
-			.filter((v): v is number => v !== undefined);
+		const samples = group
+			.map((item) => resolveStepTtft(item.computed))
+			.filter((sample): sample is TurnTtft => sample !== undefined);
+		const ttfts = samples.map((sample) => sample.ttftMs);
+		const medianTtftStreamed =
+			samples.length === group.length && samples.every((sample) => sample.streamed);
 		const effectives = group
 			.map((item) => item.computed.effectiveTps)
 			.filter((v): v is number => v !== undefined);
 		modelGroups.push({
 			label,
 			calls: group.length,
-			...(ttfts.length > 0 ? { medianTtftMs: median(ttfts) } : {}),
-			...(streams.length > 0 ? { medianStreamTps: median(streams) } : {}),
+			...(ttfts.length > 0
+				? { medianTtftMs: median(ttfts), medianTtftStreamed }
+				: {}),
 			...(effectives.length > 0 ? { medianEffectiveTps: median(effectives) } : {}),
 			apiTimeMs: group.reduce((acc, item) => acc + item.computed.totalMs, 0),
 			outputTokens: group.reduce((acc, item) => acc + (item.data.outputTokens ?? 0), 0),
@@ -539,6 +504,19 @@ function buildModelEffortGroups(
 	return modelGroups;
 }
 
+function resolveTurnThroughput(steps: readonly StepMetricsRecord[]): number | undefined {
+	let outputTokens = 0;
+	let totalMs = 0;
+	for (const step of steps) {
+		const tokens = step.data.outputTokens;
+		/* Match the per-step gate so sub-100ms timestamp glitches cannot inflate turn tok/s. */
+		if (!isPositiveCount(tokens) || step.computed.totalMs < MIN_EFFECTIVE_DURATION_MS) continue;
+		outputTokens += tokens;
+		totalMs += step.computed.totalMs;
+	}
+	return resolveEffectiveThroughput(outputTokens > 0 ? outputTokens : undefined, totalMs);
+}
+
 function summarizeTurnSteps(
 	turnIndex: number,
 	steps: readonly StepMetricsRecord[],
@@ -546,25 +524,20 @@ function summarizeTurnSteps(
 	fallbackModel: string,
 ): TurnTelemetrySummary {
 	const finalStep = steps[steps.length - 1]!;
-	const firstStep = steps[0]!;
 	const durationMs = isValidMs(finalStep.data.timeSinceUserMs)
 		? finalStep.data.timeSinceUserMs
 		: userTs !== undefined && finalStep.data.completedAt >= userTs
 			? finalStep.data.completedAt - userTs
 			: steps.reduce((acc, s) => acc + s.computed.totalMs, 0);
-	const ttftMs = computeTurnTtft(steps);
-	const tps =
-		finalStep.computed.streamTps ??
-		finalStep.computed.effectiveTps ??
-		firstStep.computed.streamTps ??
-		firstStep.computed.effectiveTps;
+	const turnTtft = computeTurnTtft(steps);
+	const tps = resolveTurnThroughput(steps);
 
 	return {
 		turnIndex,
 		model: finalStep.data.model ?? fallbackModel,
 		...(finalStep.data.thinkingLevel ? { thinkingLevel: finalStep.data.thinkingLevel } : {}),
 		stepCount: steps.length,
-		...(ttftMs !== undefined ? { ttftMs } : {}),
+		...(turnTtft !== undefined ? { ttftMs: turnTtft.ttftMs, ttftStreamed: turnTtft.streamed } : {}),
 		...(tps !== undefined ? { tps } : {}),
 		durationMs,
 		outputTokens: steps.reduce((acc, s) => acc + (s.data.outputTokens ?? 0), 0),
@@ -610,37 +583,4 @@ export function aggregateSessionTelemetry(
 		modelGroups: buildModelEffortGroups(records, fallbackModel),
 		turnSummaries: buildTurnSummaries(records, turnUserTimestamp, fallbackModel),
 	};
-}
-
-export function buildSessionUsageMarkdownTable(summary: SessionTelemetrySummary): string {
-	const lines: string[] = [
-		"| Model + Effort | Calls | Med TTFT | Stream tok/s | API time | Output (reasoning) |",
-		"|---|---:|---:|---:|---:|---:|",
-	];
-
-	for (const group of summary.modelGroups) {
-		const ttft = group.medianTtftMs !== undefined ? formatMetricsDuration(group.medianTtftMs) : "-";
-		const rateValue = group.medianStreamTps ?? group.medianEffectiveTps;
-		const rate = rateValue !== undefined ? formatMetricsRate(rateValue) : "-";
-		const apiTime = formatMetricsDuration(group.apiTimeMs);
-		const output =
-			group.outputTokens > 0
-				? `${formatIntegerCount(group.outputTokens)}${group.reasoningTokens > 0 ? ` (${formatIntegerCount(group.reasoningTokens)})` : ""}`
-				: "-";
-		lines.push(`| ${group.label} | ${group.calls} | ${ttft} | ${rate} | ${apiTime} | ${output} |`);
-	}
-
-	lines.push("");
-	lines.push("| Turn | Model | TTFT | tok/s | Duration | Output |");
-	lines.push("|---:|---|---:|---:|---:|---:|");
-
-	for (const turn of summary.turnSummaries) {
-		const ttft = turn.ttftMs !== undefined ? formatMetricsDuration(turn.ttftMs) : "-";
-		const tps = turn.tps !== undefined ? formatMetricsRate(turn.tps) : "-";
-		const dur = formatMetricsDuration(turn.durationMs);
-		const out = turn.outputTokens > 0 ? formatIntegerCount(turn.outputTokens) : "-";
-		lines.push(`| #${turn.turnIndex} | ${turn.model} | ${ttft} | ${tps} | ${dur} | ${out} |`);
-	}
-
-	return lines.join("\n");
 }

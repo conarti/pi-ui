@@ -4,38 +4,37 @@ import { classifyIntermediateMetricsNode } from "../src/features/context-inspect
 import { createResponseMetricsRecorder } from "../src/features/context-inspector/step-recorder.ts";
 import {
 	aggregateSessionTelemetry,
-	buildSessionUsageMarkdownTable,
 	computeStepMetrics,
 	formatCompletionTimestamp,
 	formatMetricsDuration,
 	formatMetricsRate,
 	isDisplayableToolStepMetrics,
+	resolveTurnTtft,
 	LEGACY_STAMP_ENTRY_TYPE,
 	METRICS_ENTRY_TYPE,
 	normalizeLegacyPiStamp,
 	type ResponseMetricsData,
 } from "../src/features/context-inspector/telemetry.ts";
+import { buildSessionUsageMarkdownTable } from "../src/features/context-inspector/usage-table.ts";
 import {
 	buildContextWindowSnapshot,
 	measureContextWindowUsage,
 } from "../src/shared/context-window.ts";
 
 describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (pure seam)", () => {
-	it("computes TTFT, decode duration, stream tok/s, and effective tok/s accurately with safety bounds", () => {
+	it("computes step duration, ttft, and end-to-end tok/s with safety bounds", () => {
 		const computed = computeStepMetrics({
 			timestamp: 1_000,
 			firstContentAt: 1_500,
-			firstTextAt: 2_000,
 			completedAt: 5_500,
 			outputTokens: 200,
 		});
 		expect(computed).toBeDefined();
 		expect(computed!.totalMs).toBe(4_500);
 		expect(computed!.ttftMs).toBe(500);
-		expect(computed!.firstTextMs).toBe(1_000);
-		expect(computed!.decodeMs).toBe(4_000);
-		expect(computed!.streamTps).toBeCloseTo(50, 5);
-		expect(computed!.effectiveTps).toBeCloseTo(200 / 4.5, 5);
+		/* 200 tokens / 4.5s = 44.444 tok/s. No stream deltas were recorded, so ttft is unmeasured. */
+		expect(computed!.effectiveTps).toBeCloseTo(44.444, 3);
+		expect(computed!.streamed).toBe(false);
 
 		const tooShort = computeStepMetrics({
 			timestamp: 1_000,
@@ -43,7 +42,6 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 			completedAt: 1_050,
 			outputTokens: 100,
 		});
-		expect(tooShort?.streamTps).toBeUndefined();
 		expect(tooShort?.effectiveTps).toBeUndefined();
 
 		expect(computeStepMetrics({ timestamp: 5_000, completedAt: 4_000 })).toBeUndefined();
@@ -236,22 +234,300 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		expect(summary.modelGroups[0]!.label).toBe("alpha-model (medium)");
 		expect(summary.modelGroups[0]!.calls).toBe(2);
 		expect(summary.modelGroups[0]!.medianTtftMs).toBe(600);
-		expect(summary.modelGroups[0]!.medianStreamTps).toBe(50);
+		/* Neither step recorded stream deltas, so the median of both ttfts is unmeasured. */
+		expect(summary.modelGroups[0]!.medianTtftStreamed).toBe(false);
+		/* Step rates 80/2s = 40 and 180/4.4s = 40.909; median is 40.455. */
+		expect(summary.modelGroups[0]!.medianEffectiveTps).toBeCloseTo(40.455, 3);
 
 		expect(summary.turnSummaries).toHaveLength(2);
 		expect(summary.turnSummaries[0]!.turnIndex).toBe(1);
 		expect(summary.turnSummaries[0]!.durationMs).toBe(7_400);
 		expect(summary.turnSummaries[0]!.stepCount).toBe(2);
+		expect(summary.turnSummaries[0]!.ttftStreamed).toBe(false);
+		/* (80 + 180) tokens / (2s + 4.4s) = 40.625, not the final step's 40.909. */
+		expect(summary.turnSummaries[0]!.tps).toBeCloseTo(40.625, 3);
 		expect(summary.turnSummaries[1]!.turnIndex).toBe(2);
 		expect(summary.turnSummaries[1]!.durationMs).toBe(3_700);
 		expect(summary.turnSummaries[1]!.model).toBe("beta-model");
 
 		const md = buildSessionUsageMarkdownTable(summary);
-		expect(md).toContain("| Model + Effort | Calls | Med TTFT | Stream tok/s | API time | Output (reasoning) |");
-		expect(md).toContain("| alpha-model (medium) | 2 | 0.6s | 50 | 6.4s | 260 (70) |");
+		expect(md).toContain("| Model + Effort | Calls | Med TTFT | Step tok/s | API time | Output (reasoning) |");
+		expect(md).toContain("| alpha-model (medium) | 2 | 0.6s* | 40.5 | 6.4s | 260 (70) |");
 		expect(md).toContain("| Turn | Model | TTFT | tok/s | Duration | Output |");
-		expect(md).toContain("| #1 | alpha-model | 0.4s | 50 | 7.4s | 260 |");
-		expect(md).toContain("| #2 | beta-model | 0.6s | 40 | 3.7s | 120 |");
+		/* 40.625 formats as 40.6; unmeasured ttft keeps the star. */
+		expect(md).toContain("| #1 | alpha-model | 0.4s* | 40.6 | 7.4s | 260 |");
+		expect(md).toContain("| #2 | beta-model | 0.6s* | 33.3 | 3.7s | 120 |");
+	});
+
+	it("uses the step-duration ttft fallback in aggregates and does not call a later step measured", () => {
+		const t0 = 10_000;
+		const metrics = (id: string, data: ResponseMetricsData): unknown => ({
+			type: "custom",
+			id,
+			customType: METRICS_ENTRY_TYPE,
+			data,
+		});
+		const lone = aggregateSessionTelemetry([
+			{ type: "message", id: "u-lone", message: { role: "user", content: "one", timestamp: t0 } },
+			metrics("no-first", {
+				version: 1,
+				timestamp: t0,
+				completedAt: t0 + 2_500,
+				timeSinceUserMs: 2_500,
+				outputTokens: 40,
+				model: "fallback-model",
+				stopReason: "stop",
+			}),
+		]);
+		/* No firstContentAt. 2.5s of step time is the unmeasured ttft, not a dash. */
+		expect(lone.turnSummaries[0]).toMatchObject({ ttftMs: 2_500, ttftStreamed: false });
+		expect(lone.modelGroups[0]).toMatchObject({ medianTtftMs: 2_500, medianTtftStreamed: false });
+		expect(buildSessionUsageMarkdownTable(lone)).toContain("| fallback-model | 1 | 2.5s* |");
+		expect(buildSessionUsageMarkdownTable(lone)).toContain("| #1 | fallback-model | 2.5s* |");
+
+		const skipped = [
+			{ type: "message", id: "u-skip", message: { role: "user", content: "two", timestamp: t0 } },
+			metrics("empty", {
+				version: 1,
+				timestamp: t0,
+				completedAt: t0 + 4_000,
+				model: "skip-model",
+				stopReason: "aborted",
+			}),
+			metrics("later", {
+				version: 1,
+				timestamp: t0 + 7_000,
+				firstContentAt: t0 + 7_500,
+				completedAt: t0 + 9_000,
+				streamDeltaCount: 8,
+				outputTokens: 100,
+				model: "skip-model",
+				stopReason: "stop",
+			}),
+		];
+		/* First content is 7.5s after the turn start (7s gap + 0.5s), and it is not steps[0]. */
+		expect(resolveTurnTtft(skipped, "later")).toEqual({ ttftMs: 7_500, streamed: false });
+		expect(aggregateSessionTelemetry(skipped).turnSummaries[0]).toMatchObject({
+			ttftMs: 7_500,
+			ttftStreamed: false,
+		});
+	});
+
+	it("keeps tokenless steps out of the turn throughput numerator and denominator", () => {
+		const t0 = 1_000;
+		const metrics = (id: string, data: ResponseMetricsData): unknown => ({
+			type: "custom",
+			id,
+			customType: METRICS_ENTRY_TYPE,
+			data,
+		});
+		const branch: unknown[] = [
+			{ type: "message", id: "u", message: { role: "user", content: "go", timestamp: t0 } },
+			metrics("tool", {
+				version: 1,
+				timestamp: t0,
+				firstContentAt: t0 + 400,
+				completedAt: t0 + 14_234,
+				outputTokens: 282,
+				model: "rate-model",
+				stopReason: "toolUse",
+			}),
+			metrics("aborted", {
+				version: 1,
+				timestamp: t0 + 15_000,
+				completedAt: t0 + 15_000 + 32_147,
+				model: "rate-model",
+				stopReason: "aborted",
+			}),
+		];
+
+		const summary = aggregateSessionTelemetry(branch);
+		/* 282 tokens / 14.234s = 19.812 tok/s. The 32.147s aborted step has no output tokens. */
+		expect(summary.turnSummaries[0]!.tps).toBeCloseTo(19.812, 3);
+
+		const tokenless = aggregateSessionTelemetry([
+			{ type: "message", id: "u2", message: { role: "user", content: "stop", timestamp: t0 } },
+			metrics("only-aborted", {
+				version: 1,
+				timestamp: t0,
+				completedAt: t0 + 5_000,
+				stopReason: "error",
+			}),
+		]);
+		expect(tokenless.turnSummaries[0]!.tps).toBeUndefined();
+
+		const belowGate = aggregateSessionTelemetry([
+			{ type: "message", id: "u3", message: { role: "user", content: "tiny", timestamp: t0 } },
+			metrics("one-token", {
+				version: 1,
+				timestamp: t0,
+				completedAt: t0 + 5_000,
+				outputTokens: 1,
+				stopReason: "stop",
+			}),
+		]);
+		/* One output token is below the 2-token gate, so the turn still has no rate. */
+		expect(belowGate.turnSummaries[0]!.tps).toBeUndefined();
+
+		const withSubGateStep = aggregateSessionTelemetry([
+			{ type: "message", id: "u4", message: { role: "user", content: "glitch", timestamp: t0 } },
+			metrics("glitch-tool", {
+				version: 1,
+				timestamp: t0,
+				completedAt: t0 + 6,
+				outputTokens: 1_431,
+				model: "rate-model",
+				stopReason: "toolUse",
+			}),
+			metrics("normal-stop", {
+				version: 1,
+				timestamp: t0 + 1_000,
+				firstContentAt: t0 + 1_500,
+				completedAt: t0 + 6_000,
+				outputTokens: 200,
+				model: "rate-model",
+				stopReason: "stop",
+			}),
+		]);
+		/* The 6ms step is below the 100ms gate and excluded; 200 tokens / 5s = 40 tok/s. */
+		expect(withSubGateStep.turnSummaries[0]!.tps).toBe(40);
+	});
+
+	it("aggregates turn throughput across steps and stars a mixed model ttft median", () => {
+		const t0 = 1_000;
+		const metrics = (
+			id: string,
+			data: ResponseMetricsData,
+		): unknown => ({
+			type: "custom",
+			id,
+			customType: METRICS_ENTRY_TYPE,
+			data,
+		});
+		const branch: unknown[] = [
+			{ type: "message", id: "u", message: { role: "user", content: "go", timestamp: t0 } },
+			metrics("slow", {
+				version: 1,
+				timestamp: t0,
+				firstContentAt: t0 + 400,
+				completedAt: t0 + 4_000,
+				streamDeltaCount: 8,
+				outputTokens: 100,
+				model: "measured-model",
+				stopReason: "toolUse",
+			}),
+			metrics("fast", {
+				version: 1,
+				timestamp: t0 + 5_000,
+				firstContentAt: t0 + 5_200,
+				completedAt: t0 + 6_000,
+				streamDeltaCount: 1,
+				outputTokens: 100,
+				model: "measured-model",
+				stopReason: "stop",
+			}),
+			{ type: "message", id: "u2", message: { role: "user", content: "again", timestamp: t0 + 10_000 } },
+			metrics("only-burst", {
+				version: 1,
+				timestamp: t0 + 10_000,
+				firstContentAt: t0 + 12_000,
+				completedAt: t0 + 13_000,
+				streamDeltaCount: 1,
+				outputTokens: 40,
+				model: "burst-model",
+				stopReason: "stop",
+			}),
+		];
+
+		const summary = aggregateSessionTelemetry(branch);
+		/* (100 + 100) / (4s + 1s) = 40, not the final step's 100 tok/s. */
+		expect(summary.turnSummaries[0]!.tps).toBe(40);
+		expect(summary.turnSummaries[0]!.ttftMs).toBe(400);
+		expect(summary.turnSummaries[0]!.ttftStreamed).toBe(true);
+		/* Samples are 400ms and 200ms. Median is 300, starred because the single-delta step is unmeasured. */
+		expect(summary.modelGroups.find((group) => group.label === "measured-model")!.medianTtftMs).toBe(300);
+		expect(summary.modelGroups.find((group) => group.label === "measured-model")!.medianTtftStreamed).toBe(
+			false,
+		);
+		/* No streamed step: median of the only ttft (2000ms) and flagged unmeasured. */
+		expect(summary.modelGroups.find((group) => group.label === "burst-model")!.medianTtftMs).toBe(2_000);
+		expect(summary.modelGroups.find((group) => group.label === "burst-model")!.medianTtftStreamed).toBe(
+			false,
+		);
+
+		const turnTtft = resolveTurnTtft(branch, "fast");
+		expect(turnTtft).toEqual({ ttftMs: 400, streamed: true });
+		const md = buildSessionUsageMarkdownTable(summary);
+		expect(md).toContain("| measured-model | 2 | 0.3s* |");
+		expect(md).toContain("| burst-model | 1 | 2s* |");
+		expect(md).toContain("| #1 | measured-model | 0.4s | 40 |");
+	});
+
+	it("medians ttft over every step and stars the group when any step is unmeasured", () => {
+		const t0 = 2_000;
+		const metrics = (id: string, data: ResponseMetricsData): unknown => ({
+			type: "custom",
+			id,
+			customType: METRICS_ENTRY_TYPE,
+			data,
+		});
+		const summary = aggregateSessionTelemetry([
+			{ type: "message", id: "u", message: { role: "user", content: "go", timestamp: t0 } },
+			metrics("measured", {
+				version: 1,
+				timestamp: t0,
+				firstContentAt: t0 + 400,
+				completedAt: t0 + 4_000,
+				streamDeltaCount: 8,
+				outputTokens: 100,
+				model: "mixed-model",
+				stopReason: "toolUse",
+			}),
+			metrics("burst", {
+				version: 1,
+				timestamp: t0 + 5_000,
+				firstContentAt: t0 + 5_200,
+				completedAt: t0 + 6_000,
+				streamDeltaCount: 1,
+				outputTokens: 100,
+				model: "mixed-model",
+				stopReason: "stop",
+			}),
+			{ type: "message", id: "u2", message: { role: "user", content: "again", timestamp: t0 + 10_000 } },
+			metrics("only-measured", {
+				version: 1,
+				timestamp: t0 + 10_000,
+				firstContentAt: t0 + 10_400,
+				completedAt: t0 + 11_000,
+				streamDeltaCount: 6,
+				outputTokens: 40,
+				model: "with-gap",
+				stopReason: "stop",
+			}),
+			metrics("no-tokens", {
+				version: 1,
+				timestamp: t0 + 12_000,
+				completedAt: t0 + 13_000,
+				model: "with-gap",
+				stopReason: "aborted",
+			}),
+		]);
+
+		const mixed = summary.modelGroups.find((group) => group.label === "mixed-model")!;
+		/* Samples are 400ms and 200ms. Median is 300, and the single-delta step stars the group. */
+		expect(mixed.calls).toBe(2);
+		expect(mixed.medianTtftMs).toBe(300);
+		expect(mixed.medianTtftStreamed).toBe(false);
+
+		const withGap = summary.modelGroups.find((group) => group.label === "with-gap")!;
+		/* The aborted step has no ttft, so the 400ms median stays but the group is unmeasured. */
+		expect(withGap.calls).toBe(2);
+		expect(withGap.medianTtftMs).toBe(400);
+		expect(withGap.medianTtftStreamed).toBe(false);
+
+		const md = buildSessionUsageMarkdownTable(summary);
+		expect(md).toContain("| mixed-model | 2 | 0.3s* |");
+		expect(md).toContain("| with-gap | 2 | 0.4s* |");
 	});
 
 	it("formats durations, rates, and assistant completion timestamps across datetime, cross-year, time, and off modes", () => {
@@ -275,8 +551,7 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		expect(formatCompletionTimestamp(sameYear, "off", now)).toBe("");
 	});
 
-	it("excludes tool execution wait and unstreamed reasoning tokens from model generation speed", () => {
-		/* Инструмент выполнялся 10 секунд между toolcall_delta и завершением шага */
+	it("subtracts tool wait from step time and still counts every output token in the rate", () => {
 		const withToolWait = computeStepMetrics({
 			timestamp: 1_000,
 			firstContentAt: 2_000,
@@ -286,15 +561,13 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 			reasoningTokens: 0,
 			streamedThinkingChars: 0,
 			streamDeltaCount: 6,
-			stopReason: "toolUse",
 		});
 		expect(withToolWait).toBeDefined();
 		expect(withToolWait!.totalMs).toBe(2_000);
-		expect(withToolWait!.decodeMs).toBe(1_000);
-		expect(withToolWait!.streamTps).toBeCloseTo(100, 5);
+		/* 100 tokens / 2s of non-tool time = 50 tok/s. Six deltas measure ttft. */
 		expect(withToolWait!.effectiveTps).toBeCloseTo(50, 5);
+		expect(withToolWait!.streamed).toBe(true);
 
-		/* Провайдер сгенерировал 200 скрытых reasoning-токенов до firstContentAt и буферизованно сбросил вызов инструмента */
 		const bufferedToolStep = computeStepMetrics({
 			timestamp: 0,
 			firstContentAt: 6_000,
@@ -303,15 +576,15 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 			reasoningTokens: 193,
 			streamedThinkingChars: 42,
 			streamDeltaCount: 2,
-			stopReason: "toolUse",
 		});
 		expect(bufferedToolStep).toBeDefined();
-		expect(bufferedToolStep!.streamTps).toBeUndefined();
-		expect(bufferedToolStep!.effectiveTps).toBeCloseTo(288 / 6.5, 5);
+		/* 288 tokens / 6.5s = 44.308 tok/s, reasoning included. Two deltas still stream. */
+		expect(bufferedToolStep!.effectiveTps).toBeCloseTo(44.308, 3);
+		expect(bufferedToolStep!.streamed).toBe(true);
 	});
 
-	it("keeps reasoning tokens in streamTps when condensed thought summaries stream live, while excluding unstreamed or post-hoc reasoning bursts", () => {
-		/* Стриминговые thought summaries (Gemini/Antigravity): 251 символ сводки на 354 reasoning-токена за 4.33s decode */
+	it("reports end-to-end step throughput and marks ttft from stream deltas, not first-content share", () => {
+		/* Streamed thought summaries: 251 thinking chars for 354 reasoning tokens. Rate is the whole step. */
 		const toolSummaryStep = computeStepMetrics({
 			timestamp: 0,
 			firstContentAt: 5_715,
@@ -320,60 +593,89 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 			reasoningTokens: 354,
 			streamedThinkingChars: 251,
 			streamDeltaCount: 83,
-			stopReason: "toolUse",
 		});
 		expect(toolSummaryStep).toBeDefined();
-		expect(toolSummaryStep!.streamTps).toBeCloseTo(534 / 4.33, 2);
-		expect(toolSummaryStep!.streamTps!).toBeGreaterThan(toolSummaryStep!.effectiveTps!);
+		/* 534 tokens / 10.045s = 53.161 tok/s. 83 deltas measure ttft even though content arrived late. */
+		expect(toolSummaryStep!.effectiveTps).toBeCloseTo(53.161, 3);
+		expect(toolSummaryStep!.streamed).toBe(true);
 
-		/* Финальный stop-шаг со стримившейся сводкой мыслей (~1 символ/токен) перед длинным текстовым ответом */
+		/* Final stop step: streamed thinking summary, then a long text answer. Rate still uses the whole step. */
 		const stopSummaryStep = computeStepMetrics({
 			timestamp: 0,
 			firstContentAt: 5_927,
-			firstTextAt: 60_693,
 			completedAt: 97_271,
 			outputTokens: 5_716,
 			reasoningTokens: 3_508,
 			streamedThinkingChars: 3_518,
 			streamDeltaCount: 2_976,
-			stopReason: "stop",
 		});
 		expect(stopSummaryStep).toBeDefined();
-		expect(stopSummaryStep!.streamTps).toBeCloseTo(5_716 / 91.344, 2);
-		expect(stopSummaryStep!.streamTps!).toBeGreaterThan(stopSummaryStep!.effectiveTps!);
+		/* 5716 tokens / 97.271s = 58.764 tok/s. */
+		expect(stopSummaryStep!.effectiveTps).toBeCloseTo(58.764, 3);
+		expect(stopSummaryStep!.streamed).toBe(true);
 
-		/* Постфактум-вспышка сводки прямо перед текстом (< 250ms до firstTextAt): reasoning шёл до firstContentAt */
+		/* Thinking summary arrived just before text. Those chars were streamed, so ttft stays measured. */
 		const postHocBurstStop = computeStepMetrics({
 			timestamp: 0,
 			firstContentAt: 6_000,
-			firstTextAt: 6_120,
 			completedAt: 6_966,
 			outputTokens: 163,
 			reasoningTokens: 108,
 			streamedThinkingChars: 205,
 			streamDeltaCount: 11,
-			stopReason: "stop",
 		});
 		expect(postHocBurstStop).toBeDefined();
-		expect(postHocBurstStop!.streamTps).toBeCloseTo((163 - 108) / 0.846, 2);
+		/* 163 tokens / 6.966s = 23.399 tok/s. */
+		expect(postHocBurstStop!.effectiveTps).toBeCloseTo(23.399, 3);
+		expect(postHocBurstStop!.streamed).toBe(true);
 
-		/* Полностью нестримившиеся размышления (0 символов thinking_delta) по-прежнему исключаются из пост-стрима */
 		const silentReasoningStop = computeStepMetrics({
 			timestamp: 0,
 			firstContentAt: 7_248,
-			firstTextAt: 7_248,
 			completedAt: 17_149,
 			outputTokens: 780,
 			reasoningTokens: 94,
 			streamedThinkingChars: 0,
 			streamDeltaCount: 526,
-			stopReason: "stop",
 		});
 		expect(silentReasoningStop).toBeDefined();
-		expect(silentReasoningStop!.streamTps).toBeCloseTo((780 - 94) / 9.901, 2);
+		/* 780 tokens / 17.149s = 45.484 tok/s. Silent reasoning is not stripped from output tokens. */
+		expect(silentReasoningStop!.effectiveTps).toBeCloseTo(45.484, 3);
+		/* firstContentAt is the first text chunk after 94 unstreamed reasoning tokens, so ttft is not measured. */
+		expect(silentReasoningStop!.streamed).toBe(false);
+
+		/* 59 reasoning tokens, 0 thinking chars, 40 text deltas. 12079ms is not a measured first token. */
+		const hiddenBeforeText = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 12_079,
+			completedAt: 12_763,
+			outputTokens: 80,
+			reasoningTokens: 59,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 40,
+		});
+		expect(hiddenBeforeText?.ttftMs).toBe(12_079);
+		expect(hiddenBeforeText!.streamed).toBe(false);
+
+		/* Hidden reasoning before a tool call followed by later text still un-measures ttft. */
+		const hiddenToolAndTextRecord: ResponseMetricsData = {
+			version: 1,
+			timestamp: 0,
+			firstContentAt: 8_000,
+			firstTextAt: 9_000,
+			completedAt: 10_000,
+			outputTokens: 100,
+			reasoningTokens: 80,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 12,
+		};
+		const hiddenBeforeToolAndText = computeStepMetrics(hiddenToolAndTextRecord);
+		/* 100 tokens / 10s = 10 tok/s. Zero streamed thinking chars means ttft waited for server reasoning. */
+		expect(hiddenBeforeToolAndText?.effectiveTps).toBe(10);
+		expect(hiddenBeforeToolAndText!.streamed).toBe(false);
 	});
 
-	it("suppresses intermediate toolUse transcript rows when no streaming decode window occurred", () => {
+	it("renders intermediate toolUse rows whenever a step rate is computable, including buffered single-chunk steps", () => {
 		expect(
 			isDisplayableToolStepMetrics({
 				version: 1,
@@ -386,7 +688,7 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 				reasoningTokens: 104,
 				stopReason: "toolUse",
 			}),
-		).toBe(false);
+		).toBe(true);
 
 		expect(
 			isDisplayableToolStepMetrics({
@@ -399,7 +701,7 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 				outputTokens: 192,
 				stopReason: "toolUse",
 			}),
-		).toBe(false);
+		).toBe(true);
 
 		expect(
 			isDisplayableToolStepMetrics({
@@ -423,7 +725,6 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		recorder.onAgentStart();
 		recorder.onMessageStart({ role: "user", timestamp: 10_000 });
 
-		/* Шаг 1 (toolUse): стриминг мысли + toolcall_delta с паузой replay >= 50ms + выполнение тула */
 		now = 10_100;
 		recorder.onTurnStart("high");
 		const step1Msg = {
@@ -467,7 +768,6 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 			stopReason: "toolUse",
 		});
 
-		/* Шаг 2 (финальный stop): незакрытый toolExecutionStartedAt закрывается по completedAt, timeSinceUserMs сохраняется */
 		now = 12_000;
 		recorder.onTurnStart("medium");
 		const step2Msg = {
@@ -524,7 +824,7 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 			}),
 		).toBe("displayable");
 
-		/* Короткая вспышка (< 250ms decodeMs) подавляется даже при streamDeltaCount > 2 */
+		/* A short burst stays visible: 80 tokens over a 1.0s step still have an honest rate */
 		expect(
 			classifyIntermediateMetricsNode({
 				entry: {
@@ -541,9 +841,9 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 					},
 				},
 			}),
-		).toBe("suppressed");
+		).toBe("displayable");
 
-		/* Исторический pi-stamp хранит stopReason во вложенном metadata */
+		/* Historical pi-stamp stores stopReason under nested metadata. */
 		expect(
 			classifyIntermediateMetricsNode({
 				entry: {
@@ -618,7 +918,7 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 				"cwd" | "model" | "getSystemPrompt" | "getContextUsage" | "sessionManager"
 			> as ExtensionContext;
 
-		/* До первого хода хост может вернуть usage.tokens === 0: шапка и инспектор оба считают системный промпт + ветку */
+		/* Before the first turn, the host may report usage.tokens === 0; header and inspector both count system prompt + branch. */
 		const zeroCtx = makeCtx(0);
 		const zeroHeader = measureContextWindowUsage(zeroCtx);
 		const zeroSnap = buildContextWindowSnapshot(fakePi, zeroCtx, branch);
@@ -628,7 +928,7 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		expect(zeroSnap.skillCount).toBe(2);
 		expect(zeroSnap.toolCount).toBe(2);
 
-		/* При отсутствии usage и при точном usage.tokens > 0 оба представления также полностью совпадают */
+		/* Missing usage and explicit usage.tokens > 0 also match identically across both views. */
 		const missingCtx = makeCtx(undefined);
 		expect(measureContextWindowUsage(missingCtx).usedTokens).toBe(
 			buildContextWindowSnapshot(fakePi, missingCtx, branch).totalTokens,
