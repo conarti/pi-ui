@@ -1,11 +1,6 @@
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import type {
-	Component,
-	ScrollView,
-	TUI,
-	TuiMouseEvent,
-	TuiMouseEventResult,
-} from "@earendil-works/pi-tui";
+import type { Component, ScrollView, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { EMPTY_RENDER_LINES } from "./ansi.ts";
 import {
 	getActiveHostRuntime,
 	type HostModeSnapshot,
@@ -254,7 +249,7 @@ class ViewportChromeCompositor implements CompositorHookTarget {
 				const pinnedActive = header.isVisible
 					? header.isVisible({ width, height: rows })
 					: width >= 24 && rows >= 8;
-				return pinnedActive ? [] : [...origRender(width)];
+				return pinnedActive ? EMPTY_RENDER_LINES : [...origRender(width)];
 			};
 			restoreDocHeader = () => {
 				headerContainer.render = origRender;

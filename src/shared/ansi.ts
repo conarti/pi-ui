@@ -7,6 +7,9 @@ let lastLightPassId = -1;
 let lastLightThemeRef: unknown;
 let lastLightResult = false;
 
+/** Shared immutable-by-convention empty render output for referential cache hits (ADR-0008). */
+export const EMPTY_RENDER_LINES: string[] = [];
+
 export interface HitBox {
 	id: string;
 	xStart: number;

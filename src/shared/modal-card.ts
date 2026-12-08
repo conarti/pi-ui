@@ -14,16 +14,9 @@ import {
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import {
-	fgRgb,
-	getThemeSurfacePalette,
-	paintThemeSurfaceRow,
-	renderCloseButton,
-	renderPill,
-	themeFgRgb,
-	type HitBox,
-	type PillVariant,
-	type RgbTuple,
-	type ThemeSurfacePalette,
+	EMPTY_RENDER_LINES, fgRgb, getThemeSurfacePalette, paintThemeSurfaceRow,
+	renderCloseButton, renderPill, themeFgRgb,
+	type HitBox, type PillVariant, type RgbTuple, type ThemeSurfacePalette,
 } from "./ansi.ts";
 import { getGlobalSlot } from "./global-slot.ts";
 import { getTopmostVisibleOverlay } from "./host-tui-tree.ts";
@@ -78,7 +71,7 @@ export function hasBlockingModalOverlay(tui: TUI): boolean {
 const NOOP_COMPONENT: Component = {
 	invalidate() {},
 	render() {
-		return [];
+		return EMPTY_RENDER_LINES;
 	},
 };
 

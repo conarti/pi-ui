@@ -6,6 +6,7 @@ import {
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import {
+	EMPTY_RENDER_LINES,
 	fgRgb,
 	isLightTheme,
 	renderCloseButton,
@@ -372,7 +373,7 @@ class PendingQueueStripComponent implements Component {
 	render(width: number): string[] {
 		this.hits = [];
 		const theme = this.getTheme();
-		if (!theme || this.entries.length === 0 || width < 12) return [];
+		if (!theme || this.entries.length === 0 || width < 12) return EMPTY_RENDER_LINES;
 
 		const light = isLightTheme(theme);
 		const outerPad = computeOuterCanvasMargin(width);

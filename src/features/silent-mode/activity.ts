@@ -6,7 +6,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ScrollView, TUI } from "@earendil-works/pi-tui";
 import { subscribePeriodicTicks } from "../../shared/animation-scheduler.ts";
-import { themeFgRgb } from "../../shared/ansi.ts";
+import { EMPTY_RENDER_LINES, themeFgRgb } from "../../shared/ansi.ts";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
 import {
@@ -190,7 +190,7 @@ function patchEditorGap(tui: TUI): void {
 		"activity.editorGap",
 		(self: ContainerLike, args, original) => {
 			if (!sharedActivityState().active) return original.apply(self, args);
-			return (self.children ?? []).every(isSpacer) ? [] : original.apply(self, args);
+			return (self.children ?? []).every(isSpacer) ? EMPTY_RENDER_LINES : original.apply(self, args);
 		},
 		[LEGACY_GAP_RENDER],
 	);

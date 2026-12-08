@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertIsolatedAgentDirInvariant } from "./harness/frame-invariants.ts";
 import {
 	createInteractiveHarness,
@@ -26,6 +26,47 @@ describe("InteractiveHarness and Vitest PI_CODING_AGENT_DIR isolation", () => {
 		const agentDir = process.env.PI_CODING_AGENT_DIR;
 		expect(agentDir).toBeTruthy();
 		expect(resolve(agentDir!)).not.toBe(resolve(join(homedir(), ".pi", "agent")));
+	});
+
+	it("settles highlight.js pre-warm before returning so tui.invalidate does not fire mid-test", async () => {
+		const harness = await createInteractiveHarness({ width: 90, height: 24 });
+		activeHarnesses.push(harness);
+
+		const invalidateSpy = vi.spyOn(harness.tui, "invalidate");
+		await new Promise<void>((resolveTimer) => setTimeout(resolveTimer, 350));
+
+		expect(invalidateSpy).toHaveBeenCalledTimes(0);
+	});
+
+	it("fails fast on extension load errors, releases the env lease, and supports allowExtensionLoadErrors opt-out", async () => {
+		const extDir = mkdtempSync(join(tmpdir(), "pi-ui-broken-ext-"));
+		tempDirs.push(extDir);
+		const brokenExtPath = join(extDir, "broken-ext.ts");
+		writeFileSync(
+			brokenExtPath,
+			'throw new Error("synthetic extension load explosion");\n',
+			"utf8",
+		);
+
+		const baselineAgentDir = process.env.PI_CODING_AGENT_DIR;
+
+		await expect(
+			createInteractiveHarness({
+				loadDefaultExtension: false,
+				additionalExtensionPaths: [brokenExtPath],
+			}),
+		).rejects.toThrow(/\[InteractiveHarness\] Extension or runtime load failed:[\s\S]*broken-ext\.ts[\s\S]*synthetic extension load explosion/u);
+
+		/* Failed startup must release its PI_CODING_AGENT_DIR lease instead of leaking onto the stack */
+		expect(process.env.PI_CODING_AGENT_DIR).toBe(baselineAgentDir);
+
+		const allowedHarness = await createInteractiveHarness({
+			loadDefaultExtension: false,
+			allowExtensionLoadErrors: true,
+			additionalExtensionPaths: [brokenExtPath],
+		});
+		activeHarnesses.push(allowedHarness);
+		expect(allowedHarness.session).toBeDefined();
 	});
 
 	it("does not clobber a newer harness's PI_CODING_AGENT_DIR or leak /metrics off into $HOME/.pi/agent/pi-ui.json when an earlier harness disposes late", async () => {

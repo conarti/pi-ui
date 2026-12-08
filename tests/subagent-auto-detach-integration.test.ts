@@ -898,18 +898,15 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			await harness.waitForIdle();
 		}
 
-		writeFileSync(abortRaceFinishGate, "done", "utf8");
-		await new Promise<void>((r) => setTimeout(r, 120));
-		await waitForCondition(() => !harness.session.isStreaming, 4_000);
-
 		const toolResults = harness.session.messages.filter((m) => m.role === "toolResult");
 		expect(toolResults).toHaveLength(boundaryRaceDelays.length + abortDelays.length);
 
-		const wakeups = harness.session.messages.filter(
-			(m): m is typeof m & { role: "custom"; customType: string; content: string; details?: { runId?: string } } =>
-				(m as { role: string; customType?: string }).role === "custom" &&
-				(m as { customType?: string }).customType === SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
-		);
+		const readWakeups = () =>
+			harness.session.messages.filter(
+				(m): m is typeof m & { role: "custom"; customType: string; content: string; details?: { runId?: string } } =>
+					(m as { role: string; customType?: string }).role === "custom" &&
+					(m as { customType?: string }).customType === SUBAGENT_NOTIFICATION_CUSTOM_TYPE,
+			);
 
 		const detachedRunIds: string[] = [];
 		for (const tr of toolResults) {
@@ -931,6 +928,15 @@ describe("Subagent soft-deadline auto-detach integration & Command Palette (#62)
 			}
 		}
 
+		writeFileSync(abortRaceFinishGate, "done", "utf8");
+		await waitForCondition(
+			() => readWakeups().length >= detachedRunIds.length && !harness.session.isStreaming,
+			4_000,
+		);
+		await new Promise<void>((r) => setTimeout(r, 120));
+		await waitForCondition(() => !harness.session.isStreaming, 4_000);
+
+		const wakeups = readWakeups();
 		const wakeupRunIds = wakeups.map((w) => w.details?.runId);
 		expect(new Set(wakeupRunIds).size).toBe(wakeups.length);
 		expect(wakeupRunIds.sort()).toEqual(detachedRunIds.sort());

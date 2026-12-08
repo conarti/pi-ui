@@ -8,6 +8,7 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	CLOSE_BUTTON_LABEL,
+	EMPTY_RENDER_LINES,
 	getThemeSurfacePalette,
 	paintRawThemeSurfaceRow,
 	paintThemeSurfaceRow,
@@ -295,7 +296,7 @@ class FramedHoverPopupCard implements FramedHoverPopupComponent {
 		const safeWidth = Math.max(6, width);
 		const textWidth = Math.max(1, safeWidth - 4);
 		const spec = this.options.buildSpec(textWidth);
-		if (!spec) return [];
+		if (!spec) return EMPTY_RENDER_LINES;
 		this.lastDismissOnBodyClick = Boolean(spec.dismissOnBodyClick);
 		this.lastInteractive = spec.interactive !== false;
 		const theme = this.options.getTheme();

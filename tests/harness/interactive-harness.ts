@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
 	contentText,
@@ -82,6 +82,7 @@ import {
 } from "../../src/shared/host-os-adapters.ts";
 import { captureTerminalScreen, type TerminalScreenSnapshot } from "./terminal-screen.ts";
 import { assertFrameInvariants } from "./frame-invariants.ts";
+import { findHostPiCodingAgentDir } from "../../scripts/resolve-host-pi.mjs";
 
 export {
 	contentText,
@@ -114,6 +115,15 @@ const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HARNESS_DIR, "../..");
 export const DEFAULT_EXTENSION_ENTRY = resolve(REPO_ROOT, "src/index.ts");
 export const DEFAULT_THEMES_DIR = resolve(REPO_ROOT, "themes");
+
+/* Pre-warm host highlight.js at module load under real timers before tests call vi.useFakeTimers() or InteractiveMode.init() */
+const hostSyntaxHighlightUrl = pathToFileURL(
+	join(findHostPiCodingAgentDir(), "dist", "utils", "syntax-highlight.js"),
+).href;
+const hostSyntaxHighlight = (await import(hostSyntaxHighlightUrl)) as {
+	loadAllHighlightLanguages?: () => Promise<void>;
+};
+await hostSyntaxHighlight.loadAllHighlightLanguages?.();
 
 let cachedTruecolorThemes: Promise<{ dark: Theme; light: Theme }> | undefined;
 
@@ -381,6 +391,7 @@ export interface InteractiveHarnessOptions {
 	settings?: Record<string, unknown>;
 	flags?: Record<string, boolean | string>;
 	loadDefaultExtension?: boolean;
+	allowExtensionLoadErrors?: boolean;
 	additionalExtensionPaths?: string[];
 	extensionFactories?: InlineExtension[];
 	additionalSkillPaths?: string[];
@@ -480,6 +491,34 @@ async function flushMicrotasksAndTicks(cycles = 3): Promise<void> {
 		await Promise.resolve();
 		await new Promise<void>((resolveTick) => process.nextTick(resolveTick));
 	}
+}
+
+function assertNoExtensionLoadErrors(
+	services: Awaited<ReturnType<typeof createAgentSessionServices>>,
+): void {
+	const extensionErrors = services.resourceLoader.getExtensions().errors;
+	const diagnosticErrors = services.diagnostics.filter((diag) => diag.type === "error");
+	if (extensionErrors.length === 0 && diagnosticErrors.length === 0) {
+		return;
+	}
+	const seen = new Set<string>();
+	const details: string[] = [];
+	for (const entry of extensionErrors) {
+		const formatted = `${entry.path}: ${entry.error}`;
+		if (!seen.has(formatted)) {
+			seen.add(formatted);
+			details.push(formatted);
+		}
+	}
+	for (const diag of diagnosticErrors) {
+		if (!seen.has(diag.message)) {
+			seen.add(diag.message);
+			details.push(diag.message);
+		}
+	}
+	throw new Error(
+		`[InteractiveHarness] Extension or runtime load failed:\n${details.join("\n")}`,
+	);
 }
 
 function isHostClipboardProvider(
@@ -662,6 +701,24 @@ export async function createInteractiveHarness(
 	seedManagedToolBinaries(agentDir);
 
 	const releaseEnvLease = acquireHarnessEnvLease(agentDir, options?.trueColor);
+	let startupSucceeded = false;
+	const startupCleanups: Array<() => void | Promise<void>> = [
+		() => {
+			releaseEnvLease();
+			if (activeHarnessEnvStack.length === 0) {
+				setHostClipboardProvider(undefined);
+				setHostExternalOpener(undefined);
+			}
+			if (ownsCwd) {
+				rmSync(cwd, { recursive: true, force: true });
+			}
+			if (ownsAgentDir) {
+				rmSync(agentDir, { recursive: true, force: true });
+			}
+		},
+	];
+
+	try {
 
 	const resolvedThemeName =
 		options?.theme === "light"
@@ -893,6 +950,9 @@ export async function createInteractiveHarness(
 		},
 		compatSourceId,
 	);
+	startupCleanups.push(() => {
+		unregisterApiProviders(compatSourceId);
+	});
 
 	const clipboardState: MutableClipboardState = isHostClipboardProvider(options?.clipboard)
 		? {}
@@ -982,6 +1042,9 @@ export async function createInteractiveHarness(
 				noContextFiles: true,
 			},
 		});
+		if (!options?.allowExtensionLoadErrors) {
+			assertNoExtensionLoadErrors(services);
+		}
 		const result = await createAgentSessionFromServices({
 			services,
 			sessionManager,
@@ -1051,6 +1114,9 @@ export async function createInteractiveHarness(
 		agentDir,
 		sessionManager: initialSessionManager,
 	});
+	startupCleanups.push(async () => {
+		await runtimeHost.dispose();
+	});
 
 	const terminal = new VirtualTerminal({
 		columns: options?.width ?? 120,
@@ -1068,6 +1134,15 @@ export async function createInteractiveHarness(
 	const internals = mode as unknown as InteractiveModeInternals;
 	/* Отключаем глобальные обработчики TTY-сигналов и uncaughtCrash -> process.exit(1), чтобы Vitest видел реальный стектрейс */
 	internals.registerSignalHandlers = () => {};
+	startupCleanups.push(() => {
+		internals.themeController?.dispose?.();
+		internals.unregisterSignalHandlers?.();
+		try {
+			mode.stop("resume-hint");
+		} catch {
+			/* Ignore partial stop errors during failed startup */
+		}
+	});
 
 	await mode.init();
 	internals.unregisterSignalHandlers?.();
@@ -1198,6 +1273,16 @@ export async function createInteractiveHarness(
 			cancelTurnWait = undefined;
 		}
 	})();
+	startupCleanups.push(async () => {
+		stopped = true;
+		cancelInputWait?.();
+		cancelTurnWait?.();
+		for (const waiter of [...pumpIdleWaiters]) {
+			pumpIdleWaiters.delete(waiter);
+			waiter();
+		}
+		await pumpLoop;
+	});
 
 	const waitForIdlePump = async (): Promise<void> => {
 		await flushMicrotasksAndTicks(2);
@@ -1497,5 +1582,13 @@ export async function createInteractiveHarness(
 		},
 	};
 
+	startupSucceeded = true;
 	return harness;
+	} finally {
+		if (!startupSucceeded) {
+			for (const cleanup of startupCleanups.reverse()) {
+				await cleanup();
+			}
+		}
+	}
 }

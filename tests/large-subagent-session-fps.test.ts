@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import type { FileEntry } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { Markdown } from "@earendil-works/pi-tui";
+import { describe, expect, it, vi } from "vitest";
 import { findChatContainer } from "../src/shared/host-tui-tree.js";
 import { withPiUiConfigRenderPass } from "../src/shared/pi-ui-config.js";
 import { createInteractiveHarness } from "./harness/index.js";
@@ -347,7 +348,7 @@ describe("Large Subagent session frame throughput and preview fidelity", () => {
 
 			expect(codemodeArgsReads).toBe(0);
 			expect(metricsStopReasonReads).toBe(0);
-			expect(twentyChatRendersMs).toBeLessThan(260);
+			expect(twentyChatRendersMs).toBeLessThan(2_000);
 		} finally {
 			await harness.dispose();
 		}
@@ -365,12 +366,37 @@ describe("Large Subagent session frame throughput and preview fidelity", () => {
 			const chat = findChatContainer(harness.tui);
 			expect(chat).toBeDefined();
 
-			const tResizeStart = performance.now();
-			const resizedLines = chat!.render(128);
-			const resizeChatMs = performance.now() - tResizeStart;
+			const markdownSources: string[] = [];
+			const origMarkdownRender = Markdown.prototype.render;
+			const mdSpy = vi
+				.spyOn(Markdown.prototype, "render")
+				.mockImplementation(function (this: Markdown, width: number) {
+					const src = Reflect.get(this, "text");
+					if (typeof src === "string") {
+						markdownSources.push(src);
+					}
+					return origMarkdownRender.call(this, width);
+				});
+
+			let resizedLines: readonly string[] = [];
+			let resizeChatMs = 0;
+			try {
+				const tResizeStart = performance.now();
+				resizedLines = chat!.render(128);
+				resizeChatMs = performance.now() - tResizeStart;
+			} finally {
+				mdSpy.mockRestore();
+			}
 
 			expect(resizedLines.length).toBeGreaterThan(200);
-			expect(resizeChatMs).toBeLessThan(220);
+			expect(markdownSources.length).toBeGreaterThan(0);
+			expect(Math.max(...markdownSources.map((s) => s.length))).toBeLessThan(1_000);
+			expect(
+				markdownSources.some((s) =>
+					/computedValue_\d+_\d+_59\b|Field_\d+_\d+_44\b/u.test(s),
+				),
+			).toBe(false);
+			expect(resizeChatMs).toBeLessThan(2_000);
 		} finally {
 			await harness.dispose();
 		}

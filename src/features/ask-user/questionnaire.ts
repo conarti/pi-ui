@@ -17,7 +17,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { blueBgRgb, fgRgb, getThemeSurfacePalette, type HitBox } from "../../shared/ansi.ts";
+import { EMPTY_RENDER_LINES, blueBgRgb, fgRgb, getThemeSurfacePalette, type HitBox } from "../../shared/ansi.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
@@ -596,7 +596,7 @@ export class Questionnaire implements Component, Focusable {
 
 	render(width: number): string[] {
 		this.hits = [];
-		if (width < 1) return [];
+		if (width < 1) return EMPTY_RENDER_LINES;
 		const { state, theme } = this;
 		const palette = getThemeSurfacePalette(theme);
 		const height = Math.max(1, this.tui.terminal.rows - RESERVED_ROWS);

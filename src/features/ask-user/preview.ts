@@ -1,5 +1,6 @@
 import { getMarkdownTheme } from "@earendil-works/pi-coding-agent";
 import { Markdown, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { EMPTY_RENDER_LINES } from "../../shared/ansi.ts";
 import { display, editorDisplay } from "./display.ts";
 
 export class Preview {
@@ -18,7 +19,7 @@ export class Preview {
   invalidate(): void { this.markdown = undefined; }
   scroll(direction: number): void { this.offset = Math.max(0, Math.min(this.length - this.page, this.offset + direction * this.page)); }
   render(width: number, height: number): string[] {
-    if (height < 1 || width < 1) return [];
+    if (height < 1 || width < 1) return EMPTY_RENDER_LINES;
     this.markdown ??= new Markdown(display(this.text), 0, 0, getMarkdownTheme());
     const lines = this.markdown.render(width).flatMap(line => {
       const links = line.replace(/\x1b\]8;[^;]*;([^\x07\x1b]*)(?:\x07|\x1b\\)/g, (_match, url: string) => url ? `(${display(url)}) ` : "");

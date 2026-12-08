@@ -105,7 +105,21 @@ describe("static analysis and repository guardrails", () => {
 
 			writeFileSync(
 				join(tmpRoot, "src", "features", "alpha", "alpha-card.ts"),
-				'export const cardLabel = "card";\n',
+				[
+					"const EMPTY_LINES: string[] = [];",
+					"const hookMethod = (_t: unknown, _m: string, _id: string, fn: () => string[]) => fn();",
+					"export const badConciseRender = { render: () => [] };",
+					"export class BadRenderCard {",
+					"\trender(width: number): string[] {",
+					"\t\tconst localScratch: string[] = [];",
+					"\t\tvoid localScratch;",
+					"\t\tif (width <= 0) return [];",
+					"\t\treturn EMPTY_LINES;",
+					"\t}",
+					"}",
+					'hookMethod({}, "render", "test.render", () => []);',
+					'export const cardLabel = "card";',
+				].join("\n"),
 				"utf8",
 			);
 
@@ -185,11 +199,16 @@ describe("static analysis and repository guardrails", () => {
 			expect(codes.has("pi-ui(no-host-backdoors)")).toBe(true);
 			expect(codes.has("pi-ui(standardized-close-glyph)")).toBe(true);
 			expect(codes.has("pi-ui(self-rendered-tool-exposure)")).toBe(true);
+			expect(codes.has("pi-ui(no-fresh-empty-render-lines)")).toBe(true);
 			expect(codes.has("pi-ui(comment-discipline)")).toBe(true);
 			expect(codes.has("pi-ui(no-uncaught-void-promise)")).toBe(true);
 			expect(codes.has("pi-ui(core-ui-boundary)")).toBe(true);
 			expect(codes.has("pi-ui(max-code-line-length)")).toBe(true);
 			expect(codes.has("vitest(no-focused-tests)")).toBe(true);
+
+			expect(
+				diagnostics.filter((d) => d.code === "pi-ui(no-fresh-empty-render-lines)"),
+			).toHaveLength(3);
 
 			expect(
 				diagnostics.filter((d) => d.code === "pi-ui(no-uncaught-void-promise)"),

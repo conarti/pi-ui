@@ -11,7 +11,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { fgRgb, isLightTheme, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
+import { EMPTY_RENDER_LINES, fgRgb, isLightTheme, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
@@ -88,7 +88,7 @@ class ShortcutsBarComponent implements Component {
 		const config = loadPiUiUserConfig();
 		/* When showShortcutsBar = false, occupy strictly 0 rows below Composer. */
 		if (!config.showShortcutsBar || width < 8) {
-			return [];
+			return EMPTY_RENDER_LINES;
 		}
 
 		const theme = this.getTheme();
@@ -197,7 +197,7 @@ export function mountShortcutsBar(pi: ExtensionAPI, ctx: ExtensionContext): void
 		(self, args, original) => {
 			const slot = getBarSlotState();
 			return slot.ctx && !slot.registered && isSlotOwnedByPiUi("footer")
-				? []
+				? EMPTY_RENDER_LINES
 				: original.apply(self, args);
 		},
 	);

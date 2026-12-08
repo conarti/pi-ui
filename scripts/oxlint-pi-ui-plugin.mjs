@@ -49,6 +49,114 @@ function isTuiTypeAnnotation(typeAnn) {
 	);
 }
 
+function unwrapTypeAndParens(node) {
+	let cur = node;
+	while (
+		cur &&
+		(cur.type === "ParenthesizedExpression" ||
+			cur.type === "TSAsExpression" ||
+			cur.type === "TSSatisfiesExpression" ||
+			cur.type === "TSNonNullExpression")
+	) {
+		cur = cur.expression;
+	}
+	return cur;
+}
+
+function getCalleeName(callNode) {
+	const callee = unwrapExpression(callNode?.callee);
+	if (callee?.type === "Identifier") return callee.name;
+	return getMemberPropertyName(callee);
+}
+
+function isNamedRenderKey(node) {
+	if (!node) return false;
+	if (!node.computed && node.key?.type === "Identifier" && node.key.name === "render") {
+		return true;
+	}
+	return node.key?.type === "Literal" && node.key.value === "render";
+}
+
+function isRenderBoundaryFunction(fnNode) {
+	let child = fnNode;
+	let parent = fnNode?.parent;
+	while (
+		parent &&
+		(parent.type === "ParenthesizedExpression" ||
+			parent.type === "TSAsExpression" ||
+			parent.type === "TSSatisfiesExpression")
+	) {
+		child = parent;
+		parent = parent.parent;
+	}
+	if (!parent) return false;
+	if (
+		(parent.type === "MethodDefinition" || parent.type === "Property") &&
+		parent.value === child &&
+		isNamedRenderKey(parent)
+	) {
+		return true;
+	}
+	if (
+		parent.type === "AssignmentExpression" &&
+		parent.right === child &&
+		getMemberPropertyName(unwrapExpression(parent.left)) === "render"
+	) {
+		return true;
+	}
+	if (parent.type === "CallExpression") {
+		const calleeName = getCalleeName(parent);
+		const args = parent.arguments ?? [];
+		if (
+			calleeName === "hookMethod" &&
+			args.includes(child) &&
+			args.some((arg) => {
+				const unwrapped = unwrapTypeAndParens(arg);
+				return unwrapped?.type === "Literal" && unwrapped.value === "render";
+			})
+		) {
+			return true;
+		}
+		if (calleeName === "patchRender" && args[1] === child) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function findNearestEnclosingFunction(node) {
+	let cur = node?.parent;
+	while (cur) {
+		if (
+			cur.type === "FunctionExpression" ||
+			cur.type === "ArrowFunctionExpression" ||
+			cur.type === "FunctionDeclaration"
+		) {
+			return cur;
+		}
+		cur = cur.parent;
+	}
+	return null;
+}
+
+function collectReturnedEmptyArrayLiterals(expr, out) {
+	const cur = unwrapTypeAndParens(expr);
+	if (!cur) return;
+	if (cur.type === "ArrayExpression" && (cur.elements?.length ?? 0) === 0) {
+		out.push(cur);
+		return;
+	}
+	if (cur.type === "ConditionalExpression") {
+		collectReturnedEmptyArrayLiterals(cur.consequent, out);
+		collectReturnedEmptyArrayLiterals(cur.alternate, out);
+		return;
+	}
+	if (cur.type === "LogicalExpression") {
+		collectReturnedEmptyArrayLiterals(cur.left, out);
+		collectReturnedEmptyArrayLiterals(cur.right, out);
+	}
+}
+
 export default {
 	meta: {
 		name: "pi-ui",
@@ -408,6 +516,35 @@ export default {
 								message:
 									'registerTool with renderShell: "self" must declare exposure: "model-only" so codemode does not swallow custom transcript cards',
 							});
+						}
+					},
+				};
+			},
+		},
+
+		"no-fresh-empty-render-lines": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				const message =
+					"do not return a fresh empty array literal [] from render() or a render hook; return EMPTY_RENDER_LINES (src/shared/ansi.ts) or a shared module-level constant for referential cache hits (ADR-0008)";
+				return {
+					ReturnStatement(node) {
+						if (!node.argument) return;
+						const fn = findNearestEnclosingFunction(node);
+						if (!fn || !isRenderBoundaryFunction(fn)) return;
+						const found = [];
+						collectReturnedEmptyArrayLiterals(node.argument, found);
+						for (const emptyArr of found) {
+							context.report({ node: emptyArr, message });
+						}
+					},
+					ArrowFunctionExpression(node) {
+						if (!node.body || node.body.type === "BlockStatement") return;
+						if (!isRenderBoundaryFunction(node)) return;
+						const found = [];
+						collectReturnedEmptyArrayLiterals(node.body, found);
+						for (const emptyArr of found) {
+							context.report({ node: emptyArr, message });
 						}
 					},
 				};

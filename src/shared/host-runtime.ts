@@ -11,6 +11,7 @@ import {
 	type ScrollView,
 	type TUI,
 } from "@earendil-works/pi-tui";
+import { EMPTY_RENDER_LINES } from "./ansi.ts";
 import { getGlobalSlot } from "./global-slot.ts";
 import {
 	defaultHostClipboardProvider,
@@ -289,7 +290,7 @@ async function acquireHostTuiFromExtensionUi(
 				keybindings,
 				theme: () => ctx.ui.theme,
 			};
-			return { render: () => [], invalidate() {} };
+			return { render: () => EMPTY_RENDER_LINES, invalidate() {} };
 		},
 		{
 			overlay: true,

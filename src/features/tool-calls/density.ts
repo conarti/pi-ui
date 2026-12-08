@@ -15,11 +15,7 @@ import {
 	sampleBreathingWaveRgb,
 } from "../../shared/animation-scheduler.ts";
 import {
-	formatCompactDuration,
-	getActiveGlobalTheme,
-	isLightTheme,
-	themeFgRgb,
-	type RgbTuple,
+	EMPTY_RENDER_LINES, formatCompactDuration, getActiveGlobalTheme, isLightTheme, themeFgRgb, type RgbTuple,
 } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
@@ -307,7 +303,7 @@ class DensityLiveLines implements Component {
 	) {}
 
 	render(width: number): string[] {
-		if (width <= 0) return [];
+		if (width <= 0) return EMPTY_RENDER_LINES;
 		const outer = computeOuterCanvasMargin(width);
 		const leftPad = outer + 1;
 		const safeWidth = Math.max(1, width - leftPad - outer);
