@@ -294,10 +294,10 @@ function readLegacyToolDensity(legacyPath: string): ToolDensityPreset | undefine
 }
 
 export function loadPiUiUserConfig(): PiUiUserConfig {
-	const path = getPiUiConfigPath();
-	if (renderPassDepth > 0 && renderPassValidated && cachedConfig && cachedConfigPath === path) {
+	if (renderPassDepth > 0 && renderPassValidated && cachedConfig) {
 		return cachedConfig;
 	}
+	const path = getPiUiConfigPath();
 
 	const legacyPath = getLegacyToolDisplayConfigPath();
 	const primaryStat = readStatSnapshot(path);

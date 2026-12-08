@@ -23,7 +23,7 @@ import { formatAllGroupedSummary } from "./group-core.ts";
 import { getTextResult, shellOutcome, type ExploreAction } from "./invocation.ts";
 import { paintIndicator } from "./palette.ts";
 import type { ToolRuntime } from "./runtime.ts";
-import type { CanRun, ToolRowLike } from "./grouping.ts";
+import type { CanRun, ToolRowLike } from "./group-cache.ts";
 
 export interface GroupPaint {
 	readonly theme: Theme;

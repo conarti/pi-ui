@@ -19,7 +19,7 @@ import {
 import { toggleSkillPreviewPopup } from "../transcript/index.ts";
 import { asRecordArgs } from "./group-core.ts";
 import { getTextResult, pathOf } from "./invocation.ts";
-import type { ToolRowLike } from "./grouping.ts";
+import type { ToolRowLike } from "./group-cache.ts";
 
 export interface AgentSkillInvocation {
 	readonly skill: ParsedSkillInvocation;

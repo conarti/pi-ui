@@ -52,9 +52,12 @@ export function rememberLiveToolSummary(
 	summary: string | undefined,
 	source: SessionSummarySource | readonly unknown[],
 ): void {
-	const cleaned = cleanStepSummaryText(summary);
-	if (!toolCallId || !cleaned) return;
+	if (!toolCallId || !summary) return;
 	const entries = liveEntries(source);
+	if (entries.get(toolCallId) === summary) return;
+	const cleaned = cleanStepSummaryText(summary);
+	if (!cleaned) return;
+	if (entries.get(toolCallId) === cleaned) return;
 	entries.set(toolCallId, cleaned);
 	if (entries.size > MAX_LIVE_OVERRIDES) {
 		const oldest = entries.keys().next().value;

@@ -1,14 +1,12 @@
 import {
 	AssistantMessageComponent,
 	ToolExecutionComponent,
-	type AgentToolResult,
 	type ExtensionContext,
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
 	Container,
 	Spacer,
-	Text,
 	stripTerminalSequences,
 	truncateToWidth,
 	type Component,
@@ -25,22 +23,32 @@ import {
 } from "../../shared/host-tui-tree.ts";
 import { withPiUiConfigRenderPass } from "../../shared/pi-ui-config.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
-import { classifyIntermediateMetricsNode } from "../context-inspector/index.ts";
 import { isSilentModeActive } from "../silent-mode/index.ts";
 import { classicFailure, lookHint } from "./classic-rows.ts";
 import type { RowStatus } from "./core.ts";
 import { densityPalette } from "./density.ts";
 import { tailDisclosure } from "./exploration-tail.ts";
 import {
+	captureChildGroupingSnapshot,
+	classifyTranscriptChild,
+	exploreOf,
+	isSettledRow,
+	isThinkingOnlyAssistant,
+	kindOf,
+	matchesGroupedLayoutCache,
+	rowArgsFingerprint,
+	type CanRun,
+	type GroupedLayoutCache,
+	type ToolRowLike,
+} from "./group-cache.ts";
+import {
 	asRecordArgs,
 	partitionTranscriptNodes,
 	reconcileGroupExpansion,
-	resolveToolBucket,
 	summarizeClassicGroup,
 	toggleGroupExpansion,
 	translateCompactTreeMouse,
 	type GroupBucket,
-	type GroupCandidateNode,
 	type GroupExpansionState,
 	type GroupStyle,
 } from "./group-core.ts";
@@ -51,40 +59,16 @@ import {
 	type GroupHeaderDrawContext,
 	type GroupPaint,
 } from "./group-headers.ts";
-import {
-	classifyExploration,
-	exploreActions,
-	getTextResult,
-	hasImageContent,
-	pathOf,
-	type ExploreAction,
-	type LookKind,
-} from "./invocation.ts";
+import { getTextResult } from "./invocation.ts";
 import { outputPadLines } from "./layout.ts";
 import { chromePainter } from "./palette.ts";
 import type { ToolRuntime } from "./runtime.ts";
 import { classifyAgentSkillInvocation, createAgentSkillRowComponent } from "./skill-rows.ts";
 import type { ToolDensity } from "./types.ts";
 
-export { type GroupStyle };
+export { type CanRun, type GroupStyle, type ToolRowLike };
 
 export const EXPAND_HINT = "(click to expand)";
-
-export interface ToolRowLike {
-	toolName: string;
-	toolCallId: string;
-	args: unknown;
-	result?: AgentToolResult<unknown> & { isError?: boolean; durationMs?: number };
-	isPartial: boolean;
-	expanded: boolean;
-	outputPad?: number;
-	render(width: number): string[];
-	handleMouse?(event: unknown): unknown;
-	invalidate(): void;
-	setExpanded?(expanded: boolean): void;
-}
-
-export type CanRun = (row: ToolRowLike) => boolean;
 
 const ALWAYS_RUNS: CanRun = () => true;
 const PAINT_COLORS = [
@@ -101,37 +85,6 @@ const PAINT_COLORS = [
 export function memberStatus(row: ToolRowLike, canRun: CanRun = ALWAYS_RUNS): RowStatus {
 	if (!row.result || row.isPartial) return canRun(row) ? "running" : "pending";
 	return row.result.isError ? "error" : "success";
-}
-
-function rowArgsFingerprint(row: ToolRowLike): string {
-	const a = asRecordArgs(row.args);
-	const cmd = typeof a.command === "string" ? a.command : "";
-	const pat = typeof a.pattern === "string" ? a.pattern : "";
-	return `${pathOf(a)}\0${cmd}\0${pat}`;
-}
-
-const kindsCache = new WeakMap<
-	object,
-	{ args: unknown; fingerprint: string; kind: LookKind | undefined }
->();
-
-function kindOf(row: ToolRowLike): LookKind | undefined {
-	const fingerprint = rowArgsFingerprint(row);
-	const cached = kindsCache.get(row);
-	if (cached && cached.args === row.args && cached.fingerprint === fingerprint) return cached.kind;
-	const kind = classifyExploration(row.toolName, asRecordArgs(row.args));
-	kindsCache.set(row, { args: row.args, fingerprint, kind });
-	return kind;
-}
-
-const explorationsCache = new WeakMap<object, { args: unknown; actions: ExploreAction[] | undefined }>();
-
-function exploreOf(row: ToolRowLike): ExploreAction[] | undefined {
-	const cached = explorationsCache.get(row);
-	if (cached && cached.args === row.args) return cached.actions;
-	const actions = exploreActions(row.toolName, asRecordArgs(row.args));
-	explorationsCache.set(row, { args: row.args, actions });
-	return actions;
 }
 
 function lastRunning(rows: readonly ToolRowLike[], canRun: CanRun): ToolRowLike | undefined {
@@ -225,8 +178,8 @@ function headerStill(
 		(row, index) =>
 			row === cache.rows[index] &&
 			row.args === cache.args[index] &&
-			rowArgsFingerprint(row) === cache.fingerprints[index] &&
-			row.result === cache.results[index],
+			row.result === cache.results[index] &&
+			(isSettledRow(row) || rowArgsFingerprint(row) === cache.fingerprints[index]),
 	);
 }
 
@@ -359,86 +312,6 @@ export class ToolGroupComponent extends Container {
 	}
 }
 
-const imageResultCache = new WeakMap<object, boolean>();
-
-function hasCachedImageContent(result: ToolRowLike["result"]): boolean {
-	if (!result || typeof result !== "object") return false;
-	const cached = imageResultCache.get(result);
-	if (cached !== undefined) return cached;
-	const computed = hasImageContent(result);
-	imageResultCache.set(result, computed);
-	return computed;
-}
-
-interface AssistantNodeLike {
-	isStreaming?: boolean;
-	thinkingVisibilityOverrides?: Map<number, boolean>;
-	lastMessage?: { content?: Array<{ type: string; text?: string; thinking?: string }> };
-}
-
-function unexpandedTextlessAssistant(child: unknown): AssistantNodeLike | undefined {
-	if (!isHostComponentKind(child, AssistantMessageComponent)) return undefined;
-	const assistant = child as AssistantNodeLike;
-	if (assistant.isStreaming) return undefined;
-	if (assistant.thinkingVisibilityOverrides) {
-		for (const hidden of assistant.thinkingVisibilityOverrides.values()) {
-			if (hidden === false) return undefined;
-		}
-	}
-	const content = assistant.lastMessage?.content ?? [];
-	if (content.some((block) => block.type === "text" && block.text?.trim())) return undefined;
-	return assistant;
-}
-
-function isThinkingOnlyAssistant(child: unknown): boolean {
-	const assistant = unexpandedTextlessAssistant(child);
-	if (!assistant) return false;
-	const content = assistant.lastMessage?.content ?? [];
-	return content.some((block) => block.type === "thinking" && block.thinking?.trim());
-}
-
-function classifyTranscriptChild(
-	child: unknown,
-	style: GroupStyle,
-	density: ToolDensity,
-	cwd: string,
-): GroupCandidateNode<unknown, ToolRowLike> {
-	if (isHostComponentKind(child, ToolExecutionComponent)) {
-		const row = child as ToolRowLike;
-		const agentSkill = classifyAgentSkillInvocation(row, cwd);
-		const bucket = resolveToolBucket({
-			toolName: row.toolName,
-			hasImage: hasCachedImageContent(row.result),
-			lookKind: kindOf(row),
-			hasExploreActions: exploreOf(row) !== undefined,
-			isAgentSkill: agentSkill !== undefined,
-			isAgentSkillError: agentSkill?.isError,
-			style,
-			density,
-		});
-		if (bucket !== undefined) {
-			return { kind: "tool", node: child, row, bucket };
-		}
-	}
-	const metricsKind = classifyIntermediateMetricsNode(child);
-	if (metricsKind !== undefined) {
-		return { kind: "metrics", node: child, displayable: metricsKind === "displayable" };
-	}
-	if (
-		unexpandedTextlessAssistant(child) !== undefined ||
-		isHostComponentKind(child, Text) ||
-		isHostComponentKind(child, Spacer)
-	) {
-		return {
-			kind: "foldable",
-			node: child,
-			isThinkingOnly: isThinkingOnlyAssistant(child),
-			isSpacer: isHostComponentKind(child, Spacer),
-		};
-	}
-	return { kind: "other", node: child };
-}
-
 export function groupChildren(
 	children: readonly unknown[],
 	makeGroup: (rows: ToolRowLike[], members: unknown[], bucket: GroupBucket) => Component,
@@ -446,7 +319,8 @@ export function groupChildren(
 	density: ToolDensity = "balanced",
 	cwd: string = process.cwd(),
 ): unknown[] {
-	const candidates = children.map((child) => classifyTranscriptChild(child, style, density, cwd));
+	const ctx = { style, density, cwd, classifySkill: classifyAgentSkillInvocation };
+	const candidates = children.map((child) => classifyTranscriptChild(child, ctx));
 	const partitioned = partitionTranscriptNodes(candidates, { style, density });
 	return partitioned.map((entry) =>
 		entry.kind === "single"
@@ -459,10 +333,22 @@ function isGroupStyle(style: string): style is GroupStyle {
 	return style === "density" || style === "classic-rows" || style === "exploration-tail";
 }
 
+interface CachedPaintEntry {
+	readonly theme: Theme;
+	readonly style: string;
+	readonly density: ToolDensity;
+	readonly colorMode: string;
+	readonly fgText: string;
+	readonly paint: GroupPaint;
+}
+
 export class ToolGroupController {
 	private context: ExtensionContext | undefined;
 	private readonly slots = new WeakMap<object, GroupSlot>();
 	private paint: GroupPaint | undefined;
+	private paintCache: CachedPaintEntry | undefined;
+	private layoutCache: GroupedLayoutCache | undefined;
+	private groupRevision = 0;
 	private readonly canRun: CanRun = (row) => this.runtime.canRun(row.toolCallId);
 
 	constructor(private readonly runtime: ToolRuntime) {}
@@ -483,15 +369,40 @@ export class ToolGroupController {
 					return original.apply(self, args);
 				}
 				const children = self.children as unknown[];
+				const density = this.runtime.config.density;
+				const cwd = this.context.cwd;
 				this.paint = this.resolvePaint();
-				this.runtime.clearGroupedExplorations();
-				self.children = groupChildren(
-					children,
-					(rows, members, bucket) => this.makeGroup(rows, members, resolvedHost.tui, bucket),
-					style,
-					this.runtime.config.density,
-					this.context.cwd,
-				);
+				if (
+					!matchesGroupedLayoutCache(this.layoutCache, {
+						chat: self,
+						tui: resolvedHost.tui,
+						style,
+						density,
+						cwd,
+						revision: this.groupRevision,
+						children,
+					})
+				) {
+					this.runtime.clearGroupedExplorations();
+					const grouped = groupChildren(
+						children,
+						(rows, members, bucket) => this.makeGroup(rows, members, resolvedHost.tui, bucket),
+						style,
+						density,
+						cwd,
+					);
+					this.layoutCache = {
+						chat: self,
+						tui: resolvedHost.tui,
+						style,
+						density,
+						cwd,
+						revision: this.groupRevision,
+						snapshots: children.map(captureChildGroupingSnapshot),
+						grouped,
+					};
+				}
+				self.children = this.layoutCache!.grouped;
 				try {
 					return original.apply(self, args);
 				} finally {
@@ -519,6 +430,8 @@ export class ToolGroupController {
 
 	dispose(): void {
 		this.context = undefined;
+		this.layoutCache = undefined;
+		this.paintCache = undefined;
 	}
 
 	private createTailFooter(rows: readonly ToolRowLike[]): (width: number) => string[] {
@@ -617,7 +530,10 @@ export class ToolGroupController {
 						members,
 						slot,
 						draw,
-						onToggle: () => tui.requestRender(),
+						onToggle: () => {
+							this.groupRevision += 1;
+							tui.requestRender();
+						},
 						compactTree: style === "density",
 					})
 				: new ToolGroupComponent({
@@ -626,6 +542,7 @@ export class ToolGroupController {
 						slot,
 						draw,
 						onToggle: (expanded) => {
+							this.groupRevision += 1;
 							for (const row of rows) row.setExpanded?.(expanded);
 							tui.requestRender();
 						},
@@ -647,18 +564,32 @@ export class ToolGroupController {
 	private resolvePaint(): GroupPaint | undefined {
 		const theme = this.context?.ui.theme;
 		if (!theme) return undefined;
+		const style = this.runtime.config.style;
+		const density = this.runtime.config.density;
+		const colorMode = theme.getColorMode?.() ?? "truecolor";
+		const fgText = theme.getFgAnsi?.("text") ?? "";
+		const prev = this.paintCache;
+		if (
+			prev &&
+			prev.theme === theme &&
+			prev.style === style &&
+			prev.density === density &&
+			prev.colorMode === colorMode &&
+			prev.fgText === fgText
+		) {
+			return prev.paint;
+		}
 		const chrome = chromePainter(theme);
-		const densityKey =
-			this.runtime.config.style === "density"
-				? `${this.runtime.config.density}:${densityPalette(theme).key}`
-				: "";
+		const densityKey = style === "density" ? `${density}:${densityPalette(theme).key}` : "";
 		const key =
-			this.runtime.config.style +
+			style +
 			densityKey +
 			PAINT_COLORS.map((color) => theme.fg(color, "x")).join("") +
 			theme.bold("x") +
 			chrome("x");
-		return { theme, chrome, key };
+		const paint: GroupPaint = { theme, chrome, key };
+		this.paintCache = { theme, style, density, colorMode, fgText, paint };
+		return paint;
 	}
 
 	private drawPaddedCached(

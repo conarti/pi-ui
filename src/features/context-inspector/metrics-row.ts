@@ -5,6 +5,7 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
+	Container,
 	truncateToWidth,
 	visibleWidth,
 	type Component,
@@ -22,6 +23,7 @@ import {
 	computeOuterCanvasMargin,
 	markSelfMarginedComponent,
 } from "../../shared/host-margins.ts";
+import { getContainerChildLines } from "../../shared/host-tui-tree.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
@@ -92,11 +94,17 @@ function extractNormalizedMetricsData(entry: Record<string, unknown>): ResponseM
  * `"suppressed"` — a toolUse step with no rate, kept inside the group;
  * `undefined` — a final Turn reply or a node of another type.
  */
-export function classifyIntermediateMetricsNode(
-	node: unknown,
+interface CachedMetricsClassification {
+	readonly entry: unknown;
+	readonly data: unknown;
+	readonly kind: IntermediateMetricsNodeKind | undefined;
+}
+
+const intermediateMetricsCache = new WeakMap<object, CachedMetricsClassification>();
+
+function computeIntermediateMetricsKind(
+	entry: Record<string, unknown>,
 ): IntermediateMetricsNodeKind | undefined {
-	if (!isObjectRecord(node) || !isObjectRecord(node.entry)) return undefined;
-	const entry = node.entry;
 	if (entry.type !== "custom") return undefined;
 	if (entry.customType !== METRICS_ENTRY_TYPE && entry.customType !== LEGACY_STAMP_ENTRY_TYPE) {
 		return undefined;
@@ -111,18 +119,56 @@ export function classifyIntermediateMetricsNode(
 	return isDisplayableToolStepMetrics(normalized) ? "displayable" : "suppressed";
 }
 
+export function classifyIntermediateMetricsNode(
+	node: unknown,
+): IntermediateMetricsNodeKind | undefined {
+	if (!isObjectRecord(node) || !isObjectRecord(node.entry)) return undefined;
+	const entry = node.entry;
+	const cached = intermediateMetricsCache.get(node);
+	if (cached && cached.entry === entry && cached.data === entry.data) {
+		return cached.kind;
+	}
+	const kind = computeIntermediateMetricsKind(entry);
+	intermediateMetricsCache.set(node, { entry, data: entry.data, kind });
+	return kind;
+}
+
+interface CachedMetricsEntryRender {
+	readonly width: number;
+	readonly inner: ResponseMetricsRowComponent;
+	readonly innerLines: readonly string[];
+	readonly outLines: string[];
+}
+
+const metricsEntryRenderCache = new WeakMap<object, CachedMetricsEntryRender>();
+
 function hookCustomEntryPrototypeCollapse(proto: object): void {
 	hookMethod(
 		proto,
 		"render",
 		"contextInspector.collapseEmptyMetricsRow",
 		(comp, renderArgs, origRender) => {
-			const inner = (comp as { readonly customComponent?: unknown }).customComponent;
+			const target = comp as Container & { readonly customComponent?: unknown };
+			const inner = target.customComponent;
 			if (inner instanceof ResponseMetricsRowComponent) {
 				const width = typeof renderArgs[0] === "number" ? renderArgs[0] : 0;
-				if (inner.render(width).length === 0) {
+				const innerLines = inner.render(width);
+				if (innerLines.length === 0) {
 					return EMPTY_LINES;
 				}
+				const cached = metricsEntryRenderCache.get(target);
+				if (
+					cached &&
+					cached.width === width &&
+					cached.inner === inner &&
+					cached.innerLines === innerLines &&
+					getContainerChildLines(target)?.width === width
+				) {
+					return cached.outLines;
+				}
+				const outLines = origRender.apply(comp, renderArgs) as string[];
+				metricsEntryRenderCache.set(target, { width, inner, innerLines, outLines });
+				return outLines;
 			}
 			return origRender.apply(comp, renderArgs);
 		},

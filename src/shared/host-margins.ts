@@ -203,9 +203,35 @@ function hasDensityToolRenderer(child: object): boolean {
 	);
 }
 
+interface CachedToolShellState {
+	readonly toolDef: unknown;
+	readonly callComp: unknown;
+	readonly resultComp: unknown;
+	readonly selfMargined: boolean;
+}
+
+const toolShellMarginCache = new WeakMap<ToolExecutionComponent, CachedToolShellState>();
+
 function hasSelfMarginedToolShell(child: ToolExecutionComponent): boolean {
+	const toolDef: unknown = Reflect.get(child, "toolDefinition");
+	const callComp: unknown = Reflect.get(child, "callRendererComponent");
+	const resultComp: unknown = Reflect.get(child, "resultRendererComponent");
+	const cached = toolShellMarginCache.get(child);
+	if (
+		cached &&
+		cached.toolDef === toolDef &&
+		cached.callComp === callComp &&
+		cached.resultComp === resultComp
+	) {
+		return cached.selfMargined;
+	}
 	const getter: unknown = Reflect.get(child, "getRenderShell");
-	return typeof getter === "function" && Reflect.apply(getter, child, []) === "self" && hasDensityToolRenderer(child);
+	const selfMargined =
+		typeof getter === "function" &&
+		Reflect.apply(getter, child, []) === "self" &&
+		hasDensityToolRenderer(child);
+	toolShellMarginCache.set(child, { toolDef, callComp, resultComp, selfMargined });
+	return selfMargined;
 }
 
 function isDensityToolGroup(child: Component): boolean {
@@ -336,23 +362,53 @@ function getOrCreateInsetWrapper(child: Component): InsetHostComponent {
 	return wrapped;
 }
 
-function buildInsetChildren(
+interface CachedInsetList {
+	readonly source: readonly Component[];
+	readonly skipFlags: readonly boolean[];
+	readonly wrapped: Component[] | undefined;
+}
+
+function matchesCachedInsetList(
+	cache: CachedInsetList | undefined,
 	children: readonly Component[],
 	kind: ContainerKind,
 	skipChildren?: ReadonlySet<Component>,
-): Component[] | undefined {
-	let changed = false;
-	const next: Component[] = new Array<Component>(children.length);
+): boolean {
+	if (!cache || cache.source.length !== children.length) return false;
 	for (let i = 0; i < children.length; i += 1) {
 		const child = children[i]!;
-		if (shouldSkipInset(child, kind, skipChildren)) {
+		if (child !== cache.source[i]) return false;
+		if (
+			(kind === "editor" || child instanceof ToolExecutionComponent) &&
+			shouldSkipInset(child, kind, skipChildren) !== cache.skipFlags[i]
+		) {
+			return false;
+		}
+	}
+	return true;
+}
+
+function createCachedInsetList(
+	children: readonly Component[],
+	kind: ContainerKind,
+	skipChildren?: ReadonlySet<Component>,
+): CachedInsetList {
+	let changed = false;
+	const source = [...children];
+	const skipFlags = new Array<boolean>(children.length);
+	const next = new Array<Component>(children.length);
+	for (let i = 0; i < children.length; i += 1) {
+		const child = children[i]!;
+		const skip = shouldSkipInset(child, kind, skipChildren);
+		skipFlags[i] = skip;
+		if (skip) {
 			next[i] = child;
 		} else {
 			next[i] = getOrCreateInsetWrapper(child);
 			changed = true;
 		}
 	}
-	return changed ? next : undefined;
+	return { source, skipFlags, wrapped: changed ? next : undefined };
 }
 
 function bindHostContainerMargins(
@@ -361,6 +417,7 @@ function bindHostContainerMargins(
 	skipChildren?: ReadonlySet<Component>,
 ): void {
 	if (!container) return;
+	let insetCache: CachedInsetList | undefined;
 
 	hookMethod(container, "render", `hostMargins.${kind}.render`, (self, args, original) => {
 		if (kind === "editor" && !isHostComposerSlotOwned()) {
@@ -368,7 +425,10 @@ function bindHostContainerMargins(
 		}
 		const hostContainer = self as Container;
 		const originalChildren = hostContainer.children;
-		const wrapped = buildInsetChildren(originalChildren, kind, skipChildren);
+		if (!matchesCachedInsetList(insetCache, originalChildren, kind, skipChildren)) {
+			insetCache = createCachedInsetList(originalChildren, kind, skipChildren);
+		}
+		const wrapped = insetCache!.wrapped;
 		if (!wrapped) {
 			return original.apply(self, args);
 		}

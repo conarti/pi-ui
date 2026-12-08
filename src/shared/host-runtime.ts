@@ -5,9 +5,9 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
+	Container,
 	TuiAltScreen,
 	type Component,
-	type Container,
 	type ScrollView,
 	type TUI,
 } from "@earendil-works/pi-tui";
@@ -172,17 +172,38 @@ function hasLayoutHost(tui: unknown): tui is TUI & LayoutHost {
 	return Boolean(isObjectRecord(rawRoot) && typeof Reflect.get(tui, "setLayoutRoot") === "function");
 }
 
-function resolveFullscreenLayout(tui: TUI): {
+interface FullscreenLayoutResult {
 	readonly renderer: TUI;
 	readonly layoutHost: (TUI & LayoutHost) | undefined;
 	readonly scroll: ScrollView | undefined;
-} {
+}
+
+interface CachedFullscreenLayout {
+	readonly layoutRoot: Component | undefined;
+	readonly rootChildCount: number;
+	readonly result: FullscreenLayoutResult;
+}
+
+const fullscreenLayoutCache = new WeakMap<object, CachedFullscreenLayout>();
+
+function resolveFullscreenLayout(tui: TUI): FullscreenLayoutResult {
 	const renderer = unwrapHostTui(tui);
 	const layoutHost = hasLayoutHost(renderer) ? renderer : undefined;
+	const layoutRoot = layoutHost?.layoutRoot;
+	const rootChildCount = layoutRoot instanceof Container ? layoutRoot.children.length : -1;
+	const cached = fullscreenLayoutCache.get(renderer);
+	if (
+		cached &&
+		cached.layoutRoot === layoutRoot &&
+		cached.rootChildCount === rootChildCount &&
+		cached.result.scroll !== undefined
+	) {
+		return cached.result;
+	}
 	/* Search layoutRoot first because getPrimaryScrollView() returns implicitScrollView before the first doRender() */
 	let scroll: ScrollView | undefined;
 	if (layoutHost) {
-		scroll = findPrimaryScroll(layoutHost.layoutRoot);
+		scroll = findPrimaryScroll(layoutRoot);
 		if (!scroll) {
 			const getter: unknown = Reflect.get(renderer, "getPrimaryScrollView");
 			if (typeof getter === "function") {
@@ -190,7 +211,11 @@ function resolveFullscreenLayout(tui: TUI): {
 			}
 		}
 	}
-	return { renderer, layoutHost, scroll };
+	const result: FullscreenLayoutResult = { renderer, layoutHost, scroll };
+	if (scroll !== undefined) {
+		fullscreenLayoutCache.set(renderer, { layoutRoot, rootChildCount, result });
+	}
+	return result;
 }
 
 function installHostRuntimeLifecycleHooks(): void {

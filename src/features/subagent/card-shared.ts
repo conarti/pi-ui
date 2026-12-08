@@ -264,9 +264,15 @@ export function pushMarkdownRailLines(
 	rail: string,
 	opts: { readonly avail: number; readonly pal: CardPalette; readonly maxLines?: number },
 ): void {
-	const rendered = renderSanitizedMarkdownLines(text, opts.avail, opts.pal.theme, {
-		color: (s) => themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, s),
-	});
+	const rendered = renderSanitizedMarkdownLines(
+		text,
+		opts.avail,
+		opts.pal.theme,
+		{
+			color: (s) => themeFgRgb(opts.pal.theme, opts.pal.bodyRgb, s),
+		},
+		opts.maxLines !== undefined ? { maxLines: opts.maxLines } : undefined,
+	);
 	if (rendered.length === 0) return;
 
 	const truncated = opts.maxLines !== undefined && rendered.length > opts.maxLines;
@@ -291,9 +297,15 @@ export function formatMarkdownInlinePreview(
 	pal: CardPalette,
 ): string {
 	const safeAvail = Math.max(1, avail);
-	const rendered = renderSanitizedMarkdownLines(text, safeAvail, pal.theme, {
-		color: (s) => themeFgRgb(pal.theme, pal.bodyRgb, s),
-	});
+	const rendered = renderSanitizedMarkdownLines(
+		text,
+		safeAvail,
+		pal.theme,
+		{
+			color: (s) => themeFgRgb(pal.theme, pal.bodyRgb, s),
+		},
+		{ maxLines: 1 },
+	);
 	const nonEmpty = rendered.filter((line) => stripTerminalSequences(line).trim().length > 0);
 	const first = nonEmpty[0];
 	if (!first) return "";

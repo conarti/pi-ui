@@ -103,12 +103,31 @@ function paintHeadingTitle(
 	return themeFgRgb(theme, light ? [68, 86, 112] : [136, 154, 178], text);
 }
 
+interface CachedDensityPaletteEntry {
+	readonly light: boolean;
+	readonly colorMode: string;
+	readonly fgText: string;
+	readonly palette: DensityPalette;
+}
+
+const densityPaletteCache = new WeakMap<Theme, CachedDensityPaletteEntry>();
+
 export function densityPalette(fallbackTheme: Theme): DensityPalette {
 	const theme = getActiveGlobalTheme(fallbackTheme);
 	const light = isLightTheme(theme);
 	const colorMode = theme.getColorMode?.() ?? "truecolor";
+	const fgText = theme.getFgAnsi?.("text") ?? "";
+	const cached = densityPaletteCache.get(theme);
+	if (
+		cached &&
+		cached.light === light &&
+		cached.colorMode === colorMode &&
+		cached.fgText === fgText
+	) {
+		return cached.palette;
+	}
 	const themeName = typeof Reflect.get(theme, "name") === "string" ? String(Reflect.get(theme, "name")) : "";
-	const key = `${light ? "light" : "dark"}:${colorMode}:${themeName}:${theme.getFgAnsi?.("text") ?? ""}`;
+	const key = `${light ? "light" : "dark"}:${colorMode}:${themeName}:${fgText}`;
 
 	const paintTarget = (text: string, expanded: boolean): string =>
 		themeFgRgb(
@@ -117,7 +136,7 @@ export function densityPalette(fallbackTheme: Theme): DensityPalette {
 			text,
 		);
 
-	return {
+	const palette: DensityPalette = {
 		theme,
 		light,
 		key,
@@ -142,6 +161,8 @@ export function densityPalette(fallbackTheme: Theme): DensityPalette {
 			return themeFgRgb(theme, light ? [124, 140, 164] : [84, 100, 124], text);
 		},
 	};
+	densityPaletteCache.set(theme, { light, colorMode, fgText, palette });
+	return palette;
 }
 
 export function formatDensityDuration(durationMs: number | undefined): string | undefined {
@@ -367,21 +388,27 @@ function snapshotCacheTokens(snap: RowResultSnapshot | undefined): string {
 
 function computeDensityCallCacheKey(
 	options: RenderDensityCallOptions,
-	resolveHeader: (status: RowStatus, expanded: boolean) => { verb: string; target: string },
+	resolveStepSummary: (status: RowStatus) => string | undefined,
+	resolveHeader: (
+		status: RowStatus,
+		expanded: boolean,
+		stepSummary: string | undefined,
+	) => { verb: string; target: string },
 ): string {
-	const { state, getStatus, syncRunning, getStepSummary, getNestedSummary } = options;
+	const { state, getStatus, syncRunning, getNestedSummary } = options;
 	const status = getStatus();
 	syncRunning(status === "running");
 	const expanded = state.expanded === true;
 	const elapsedBucket = status === "running" ? String(getAnimationElapsedMs()) : "settled";
 	const snap = state.resultSnapshot;
-	const { verb, target } = resolveHeader(status, expanded);
+	const stepSummary = resolveStepSummary(status);
+	const { verb, target } = resolveHeader(status, expanded, stepSummary);
 	const liveNested = getNestedSummary?.() ?? snap?.nestedSummary ?? "";
 	return [
 		status,
 		expanded ? "1" : "0",
 		elapsedBucket,
-		getStepSummary?.() ?? "",
+		stepSummary ?? "",
 		verb,
 		target,
 		state.durationMs ?? "",
@@ -425,26 +452,77 @@ function appendExpandedPendingDetails(
 
 export function renderDensityCall(options: RenderDensityCallOptions): Component {
 	const { name, args, theme, state, getStatus, syncRunning, getNestedSummary, getStepSummary, cwd } = options;
-	syncRunning(getStatus() === "running");
+	let syncedRunning: boolean | undefined;
+	const syncRunningIfChanged = (running: boolean) => {
+		if (syncedRunning !== running) {
+			syncedRunning = running;
+			syncRunning(running);
+		}
+	};
+	syncRunningIfChanged(getStatus() === "running");
 
-	const resolveHeader = (status: RowStatus, expanded: boolean) =>
-		buildStepHeaderParts({
+	let settledSummary: string | undefined;
+	const resolveStepSummary = (status: RowStatus): string | undefined => {
+		if (status !== "running" && settledSummary !== undefined) {
+			return settledSummary;
+		}
+		const summary = getStepSummary?.();
+		if (status !== "running" && summary !== undefined) {
+			settledSummary = summary;
+		}
+		return summary;
+	};
+
+	let settledHeaderCache:
+		| {
+				readonly status: RowStatus;
+				readonly expanded: boolean;
+				readonly stepSummary: string | undefined;
+				readonly parts: { verb: string; target: string };
+		  }
+		| undefined;
+
+	const resolveHeader = (
+		status: RowStatus,
+		expanded: boolean,
+		stepSummary: string | undefined,
+	) => {
+		if (
+			status !== "running" &&
+			settledHeaderCache &&
+			settledHeaderCache.status === status &&
+			settledHeaderCache.expanded === expanded &&
+			settledHeaderCache.stepSummary === stepSummary
+		) {
+			return settledHeaderCache.parts;
+		}
+		const parts = buildStepHeaderParts({
 			name,
 			args,
 			status,
 			rawPath: pathOf(args),
-			stepSummary: getStepSummary?.(),
+			stepSummary,
 			cwd,
 			expanded,
 			summarizeCustomArgs: summarizeCustomArguments,
 		});
+		if (status !== "running") {
+			settledHeaderCache = { status, expanded, stepSummary, parts };
+		}
+		return parts;
+	};
+
+	const cachedOptions: RenderDensityCallOptions = {
+		...options,
+		syncRunning: syncRunningIfChanged,
+	};
 
 	return new DensityLiveLines(
-		() => computeDensityCallCacheKey(options, resolveHeader),
+		() => computeDensityCallCacheKey(cachedOptions, resolveStepSummary, resolveHeader),
 		(width, pal) => {
 			const status = getStatus();
 			const expanded = state.expanded === true;
-			const { verb, target } = resolveHeader(status, expanded);
+			const { verb, target } = resolveHeader(status, expanded, resolveStepSummary(status));
 			const meta = formatParentheticalMeta({
 				pal,
 				status,
@@ -660,10 +738,17 @@ function drawExpandedDensityResult(ctx: DrawDensityContext): string[] {
 
 export function renderDensityResult(options: RenderDensityResultOptions): Component {
 	const { snapshot, theme, state, getDensity, canRun, syncRunning, showImages = true } = options;
+	let syncedRunning: boolean | undefined;
+	const syncRunningIfChanged = (running: boolean) => {
+		if (syncedRunning !== running) {
+			syncedRunning = running;
+			syncRunning(running);
+		}
+	};
 	return new DensityLiveLines(
 		() => {
 			const running = snapshot.isPartial && canRun();
-			syncRunning(running);
+			syncRunningIfChanged(running);
 			const density = getDensity();
 			const expanded = state.expanded === true;
 			const elapsedBucket = running ? String(getAnimationElapsedMs()) : "settled";
