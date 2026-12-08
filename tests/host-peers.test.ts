@@ -42,9 +42,14 @@ describe("host-provided Pi peer package invariant", () => {
 		expect(npmrc).not.toMatch(/auto-install-peers/);
 	});
 
-	it("keeps installed host Pi runtime at or above EXPECTED_PI_HOST_VERSION", () => {
+	it("matches installed host Pi runtime with EXPECTED_PI_HOST_VERSION (unless drift is explicitly allowed)", () => {
 		const installed = readHostPiVersion();
-		expect(compareSemver(installed, EXPECTED_PI_HOST_VERSION)).toBeGreaterThanOrEqual(0);
+		const cmp = compareSemver(installed, EXPECTED_PI_HOST_VERSION);
+		if (process.env.ALLOW_HOST_VERSION_DRIFT === "1") {
+			expect(cmp).toBeGreaterThanOrEqual(0);
+		} else {
+			expect(cmp).toBe(0);
+		}
 	});
 
 	it("resolves host Pi peer packages and TypeBox cleanly in Vitest", () => {

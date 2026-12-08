@@ -1,6 +1,6 @@
 # Coding Standards
 
-Review-stage conventions for `@conarti/pi-ui`. Mechanical invariants (AST complexity and module boundaries via `oxlint` + `eslint-plugin-boundaries`, dead-code elimination via `knip`, zero-new-clones duplication baseline via `jscpd` (`.jscpd.json` + `.jscpd.semantic.json`), commit formatting via `commitlint`, host peer isolation via `scripts/check-standards.mjs`, and TypeScript types) are enforced automatically by `npm run check`.
+Review-stage conventions for `@conarti/pi-ui`. Mechanical invariants (AST complexity, English block-comment syntax via `pi-ui/comment-discipline`, and module boundaries via `oxlint` + `eslint-plugin-boundaries`, dead-code elimination via `knip`, zero-new-clones duplication baseline via `jscpd` (`.jscpd.json` + `.jscpd.semantic.json`), commit formatting via `commitlint`, host peer isolation and exact host Pi version parity via `scripts/check-standards.mjs`, and TypeScript types) are enforced automatically by `npm run check`.
 
 ## Domain Naming
 
@@ -9,7 +9,6 @@ Review-stage conventions for `@conarti/pi-ui`. Mechanical invariants (AST comple
 
 ## Comments
 
-- Write comments in English using block syntax (`/* ... */` or `/** ... */`).
 - Reserve comments for non-obvious invariants, host-runtime quirks, and protocol edge cases ("why"). Let clear function, variable, and test names express "what" without step-by-step narration comments inside test bodies.
 
 ## Overlays & Modal Guards

@@ -9,6 +9,7 @@ import {
 	checkBaselineAndAllowlistInvariants,
 	checkBugfixPrTestLock,
 	checkBugfixTestLock,
+	checkHostPiVersionParity,
 	checkRepositoryStandards,
 	hasBugfixCommitsInRange,
 	isBugfixCommitSubject,
@@ -660,9 +661,38 @@ describe("static analysis and repository guardrails", () => {
 				errors.some((e) => e.includes('UI module "src/features/demo/demo-popup.ts"')),
 			).toBe(true);
 			expect(errors.some((e) => e.includes('UI module "src/shared/demo-card.ts"'))).toBe(true);
-			expect(errors.some((e) => e.includes("demo-loader.ts"))).toBe(false);
+			expect(
+				checkBaselineAndAllowlistInvariants(tmpRoot).some((e) => e.includes("demo-loader.ts")),
+			).toBe(false);
 		} finally {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
+	});
+
+	it("enforces exact host Pi version parity unless ALLOW_HOST_VERSION_DRIFT is enabled", () => {
+		expect(
+			checkHostPiVersionParity({ installedVersion: "1.8.0", expectedVersion: "1.8.0", allowDrift: false }),
+		).toEqual([]);
+
+		const older = checkHostPiVersionParity({
+			installedVersion: "1.6.1",
+			expectedVersion: "1.8.0",
+			allowDrift: true,
+		});
+		expect(older).toHaveLength(1);
+		expect(older[0]).toContain("older than CI target 1.8.0");
+
+		const newerBlocked = checkHostPiVersionParity({
+			installedVersion: "1.8.0",
+			expectedVersion: "1.6.1",
+			allowDrift: false,
+		});
+		expect(newerBlocked).toHaveLength(1);
+		expect(newerBlocked[0]).toContain("newer than CI target 1.6.1");
+		expect(newerBlocked[0]).toContain("EXPECTED_PI_HOST_VERSION");
+
+		expect(
+			checkHostPiVersionParity({ installedVersion: "1.8.0", expectedVersion: "1.6.1", allowDrift: true }),
+		).toEqual([]);
 	});
 });

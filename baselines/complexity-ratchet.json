@@ -22,9 +22,6 @@
 	"src/features/chrome/composer-popovers.ts": {
 		"maxCyrillicComments": 1
 	},
-	"src/features/chrome/composer.ts": {
-		"maxLongLines": 1
-	},
 	"src/features/chrome/header.ts": {
 		"maxLongLines": 1
 	},

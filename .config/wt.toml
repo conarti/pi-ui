@@ -8,6 +8,14 @@ if [ ! -d node_modules ] || ! cmp -s package-lock.json "{{ primary_worktree_path
   npm ci --no-audit --no-fund
 fi
 """
+origin-drift = """
+if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+  ahead="$(git rev-list --count origin/main..main 2>/dev/null || echo 0)"
+  if [ "$ahead" -gt 0 ]; then
+    echo "[wt] Warning: local main is ahead of origin/main by $ahead unpushed commit(s); branches created from main inherit them (use --base origin/main to branch cleanly)." >&2
+  fi
+fi
+"""
 
 [pre-merge]
 lint = "npm run lint"

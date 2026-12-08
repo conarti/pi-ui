@@ -16,35 +16,26 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
-import { fgRgb, isLightTheme, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
+import { fgRgb, type HitBox, type RgbTuple } from "../../shared/ansi.ts";
 import * as port from "../../shared/composer-port.ts";
 import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
-import { claimHover } from "../../shared/runtime-hooks.ts";
-import {
-	isSlotOwnedByPiUi,
-} from "../slot-arbitration/index.ts";
+import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";
 import { runAppAction } from "../../shared/ui-action-bridge.ts";
 import { sanitizePromptDraftOrHistoryText } from "../prompt-chips/index.ts";
 import { computeChipAutoSpaceInsertion } from "./composer-atomic-nav.ts";
 import * as core from "./composer-draft-core.ts";
 import * as ei from "./composer-editor-internals.ts";
+import { dispatchComposerMouse, renderComposerFrame } from "./composer-frame-view.ts";
 import {
 	computeNextEditingSkillToken,
 	confirmSkillAwareComposerAutocomplete,
 	createSkillAwareAutocompleteProvider,
 	isTypingOrBackspaceForSkillToken,
-	tryHandleComposerSkillChipClick,
 	type EditingSkillTokenRange,
 } from "./composer-skill-chips.ts";
-import {
-	fitExactComposerWidth,
-	renderComposerBottomBorder,
-	renderComposerEmptyPlaceholderCell,
-	renderComposerTopBorder,
-	resolveComposerFrameBorderRgb,
-} from "./chrome-projection.ts";
+import { resolveComposerFrameBorderRgb } from "./chrome-projection.ts";
 import { closeActiveComposerPopover, openComposerPopover } from "./composer-popovers.ts";
 import {
 	hasQueuedMidTurnMessages,
@@ -246,7 +237,9 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 	isDraftCompletelyEmpty(): boolean { return ei.callEditorIsEmpty(this) && !port.hasComposerDraftAttachments(); }
 	getRenderedBoxHeight(): number { return Math.max(1, ei.getEditorRenderedVisibleLineCount(this) ?? 1) + 2; }
 	updateDeps(deps: PiUiComposerDeps): void { this.deps = deps; }
-	matchesKeybinding(data: string, action: string): boolean { return Boolean(ei.getEditorKeybindings(this)?.matches(data, action as AppKeybinding)); }
+	matchesKeybinding(data: string, action: string): boolean {
+		return Boolean(ei.getEditorKeybindings(this)?.matches(data, action as AppKeybinding));
+	}
 	override getPaddingX(): number { return 0; }
 	override setPaddingX(_padding: number): void { super.setPaddingX(0); }
 	clearPopoverHoverState(): void { if (this.hoveredBadge?.startsWith("popover-")) this.hoveredBadge = null; }
@@ -572,238 +565,58 @@ export class PiUiComposerEditor extends CustomEditor implements core.ChromeCompo
 		this.tui.requestRender();
 	}
 
-	private renderBodyCell(params: {
-		readonly rowIdx: number;
-		readonly visualIdx: number;
-		readonly rawLine: string;
-		readonly visualLines: readonly core.ComposerVisualLineEntry[];
-		readonly innerWidth: number;
-		readonly isEmpty: boolean;
-		readonly activePlaceholder: string | undefined;
-		readonly theme: Theme;
-	}): string {
-		if (params.isEmpty && params.rowIdx === 0) {
-			return renderComposerEmptyPlaceholderCell({
-				innerWidth: params.innerWidth,
-				theme: params.theme,
-				focused: this.focused,
-				placeholderText: params.activePlaceholder ?? port.COMPOSER_PLACEHOLDER,
-			});
-		}
-		const decorated = ei.decorateComposerBodyLine({
-			editor: this,
-			rawLine: params.rawLine,
-			visualIdx: params.visualIdx,
-			visualLines: params.visualLines,
-			theme: params.theme,
-		});
-		return fitExactComposerWidth(decorated, params.innerWidth);
-	}
-
 	override render(width: number): string[] {
-		if (width <= 0) return [];
-		const bLine = (s: string) => this.paintBorder(s);
-		if (width < 9) {
-			const compact = ei.renderComposerCompactBox({
+		const rendered = renderComposerFrame(
+			{
 				editor: this,
-				width,
-				paintBorder: bLine,
+				tui: this.tui,
+				pi: this.deps.pi,
+				ctx: this.deps.ctx,
+				theme: this.deps.getTheme(),
+				focused: this.focused,
+				manualScrollActive: this.manualScrollActive,
+				hoveredBadge: this.hoveredBadge,
+				transientHint: this.getTransientHint(),
+				isDraftCompletelyEmpty: () => this.isDraftCompletelyEmpty(),
+				paintBorder: (text) => this.paintBorder(text),
 				renderBase: (w) => super.render(w),
-			});
-			this.totalVisualLineCount = Math.max(this.totalVisualLineCount, compact.visCount);
-			return compact.lines;
-		}
-
-		const { outerPad, boxWidth, innerWidth } = core.computeComposerBoxGeometry(width);
-		const outerMargin = " ".repeat(outerPad);
-		const plan = ei.buildComposerBodyRenderPlan({
-			editor: this,
-			innerWidth,
-			maxVisibleLines: core.computeComposerMaxVisibleLines(this.tui?.terminal?.rows ?? 24),
-			manualScrollActive: this.manualScrollActive,
-			focused: this.focused,
-			renderBase: (w) => super.render(w),
-		});
-		this.totalVisualLineCount = plan.totalVisualLineCount;
-		const theme = this.deps.getTheme();
-		const chevron = isLightTheme(theme) ? fgRgb(37, 99, 235, "›") : fgRgb(125, 207, 255, "›");
-		const isEmpty = ei.callEditorIsEmpty(this);
-		const activePlaceholder = this.isDraftCompletelyEmpty()
-			? port.resolveComposerEmptyPlaceholder(this)
-			: undefined;
-		const scrollOffset = ei.getEditorScrollOffset(this);
-
-		const topRendered = renderComposerTopBorder({
-			boxWidth,
-			outerPad,
-			pi: this.deps.pi,
-			ctx: this.deps.ctx,
-			theme,
-			paintBorder: bLine,
-			hoveredBadge: this.hoveredBadge,
-			transientHint: this.getTransientHint(),
-			statusProbe: ei.getEditorWorkingIndicatorProbe(this),
-			scrollOffset,
-			visibleRows: plan.visibleRows,
-			onAbortActiveTurn: () => this.abortActiveTurn(),
-			onScrollUp: (step) => this.scrollDraftBy(step),
-		});
-		this.topHits = topRendered.hits;
-
-		const out: string[] = [topRendered.line];
-		const { visualLines } = this.resolveBoxLayout(width);
-		for (let i = 0; i < plan.visibleRows; i += 1) {
-			const visualIdx = scrollOffset + i;
-			const leftPrefix =
-				visualIdx === 0
-					? `${outerMargin}${bLine("│")} ${chevron} `
-					: `${outerMargin}${bLine("│")}   `;
-			const cell = this.renderBodyCell({
-				rowIdx: i,
-				visualIdx,
-				rawLine: plan.visibleBodyRawLines[i] ?? "",
-				visualLines,
-				innerWidth,
-				isEmpty,
-				activePlaceholder,
-				theme,
-			});
-			out.push(`${leftPrefix}${cell} ${bLine("│")}${outerMargin}`);
-		}
-
-		const bottomRendered = renderComposerBottomBorder({
-			boxWidth,
-			outerPad,
-			hiddenBelow: plan.hiddenBelow,
-			bottomRowY: plan.visibleRows + 1,
-			visibleRows: plan.visibleRows,
-			pi: this.deps.pi,
-			ctx: this.deps.ctx,
-			theme,
-			paintBorder: bLine,
-			hoveredBadge: this.hoveredBadge,
-			onScrollDown: (step) => this.scrollDraftBy(step),
-		});
-		this.bottomHits = bottomRendered.hits;
-		out.push(bottomRendered.line);
-
-		const acLeftPad = " ".repeat(outerPad + 4);
-		const acRightPad = " ".repeat(outerPad + 2);
-		for (const acLine of plan.autocompleteLines) {
-			out.push(`${acLeftPad}${fitExactComposerWidth(acLine, innerWidth)}${acRightPad}`);
-		}
-		return out;
-	}
-
-	private handleMouseMove(
-		event: TuiMouseEvent,
-		inBox: boolean,
-		bottomBorderRow: number,
-		totalWidth: number,
-	): boolean {
-		if (!inBox) {
-			if (!this.editorHovered && !this.hoveredBadge) return false;
-			this.hoveredBadge = null;
-			this.emitPointerOrCursorChange("clear-hover");
-			return true;
-		}
-		claimHover(this, () => {
-			if (!this.editorHovered && !this.hoveredBadge) return;
-			this.hoveredBadge = null;
-			this.emitPointerOrCursorChange("clear-hover");
-			this.tui.requestRender();
-		});
-		const nextBadge = core.findComposerBorderHit(event.x, event.y, bottomBorderRow, this.topHits, this.bottomHits)?.id ?? null;
-		const changed = !this.editorHovered || nextBadge !== this.hoveredBadge;
-		this.editorHovered = true;
-		this.hoveredBadge = nextBadge;
-		this.emitPointerOrCursorChange({
-			x: event.x,
-			y: event.y,
-			screenX: event.screenX,
-			screenY: event.screenY,
-			width: totalWidth,
-		});
-		return changed;
-	}
-
-	private handleMouseWheel(
-		event: TuiMouseEvent,
-		inBox: boolean,
-		visibleRows: number,
-		visualLineCount: number,
-	): TuiMouseEventResult | undefined {
-		if (event.type !== "wheel" || !event.wheelDelta || !inBox || visualLineCount <= visibleRows) {
-			return undefined;
-		}
-		const { nextScroll, changed } = core.computeComposerWheelScroll(
-			ei.getEditorScrollOffset(this),
-			event.wheelDelta,
-			visibleRows,
-			visualLineCount,
+				resolveBoxLayout: (w) => this.resolveBoxLayout(w),
+				onAbortActiveTurn: () => this.abortActiveTurn(),
+				onScrollDraftBy: (delta) => this.scrollDraftBy(delta),
+			},
+			width,
 		);
-		this.manualScrollActive = true;
-		if (changed) ei.setEditorScrollOffset(this, nextScroll);
-		return { handled: true, render: changed };
+		this.totalVisualLineCount =
+			width < 9
+				? Math.max(this.totalVisualLineCount, rendered.totalVisualLineCount)
+				: rendered.totalVisualLineCount;
+		if (rendered.topHits) this.topHits = rendered.topHits;
+		if (rendered.bottomHits) this.bottomHits = rendered.bottomHits;
+		return rendered.lines;
 	}
 
 	override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		const totalWidth = event.width ?? 80;
-		const { compact, leftOffset, innerWidth, visualLines } = this.resolveBoxLayout(totalWidth);
-		const visibleRows = ei.getEditorRenderedVisibleLineCount(this) ?? 1;
-		const bottomBorderRow = visibleRows + 1;
-		const inBox = event.y >= 0 && event.y < visibleRows + 2;
-
-		const wheelResult = this.handleMouseWheel(event, inBox, visibleRows, visualLines.length);
-		if (wheelResult) return wheelResult;
-
-		let hoverStateChanged = false;
-		if (event.type === "move") {
-			hoverStateChanged = this.handleMouseMove(event, inBox, bottomBorderRow, totalWidth);
-			if (inBox) return hoverStateChanged ? { handled: true, render: true } : undefined;
-		}
-
-		const borderResult = core.resolveComposerBorderMouseAction({
-			event, bottomBorderRow, topHits: this.topHits, bottomHits: this.bottomHits,
-		});
-		if (borderResult) return borderResult;
-
-		const skillChipClick = tryHandleComposerSkillChipClick({
-			editor: this, event, leftOffset, visibleRows, scrollOffset: ei.getEditorScrollOffset(this),
-			lines: ei.getEditorState(this).lines, visualLines,
-			editingToken: this.editingSkillToken, cwd: this.deps.ctx.cwd,
-			onRemoveSpan: (nextLines, lineIdx, nextCol, undoSnap) => {
-				this.editingSkillToken = undefined;
-				this.setTextWithUndoSnapshot(nextLines.join("\n"), undoSnap);
-				const st = ei.getEditorState(this);
-				st.cursorLine = Math.max(0, Math.min(st.lines.length - 1, lineIdx));
-				ei.callEditorSetCursorCol(this, nextCol);
-				this.tui.requestRender();
+		return dispatchComposerMouse(
+			{
+				editor: this,
+				tui: this.tui,
+				cwd: this.deps.ctx.cwd,
+				topHits: this.topHits,
+				bottomHits: this.bottomHits,
+				getEditorHovered: () => this.editorHovered,
+				setEditorHovered: (value) => { this.editorHovered = value; },
+				getHoveredBadge: () => this.hoveredBadge,
+				setHoveredBadge: (value) => { this.hoveredBadge = value; },
+				setManualScrollActive: (value) => { this.manualScrollActive = value; },
+				getEditingSkillToken: () => this.editingSkillToken,
+				clearEditingSkillToken: () => { this.editingSkillToken = undefined; },
+				isDraftCompletelyEmpty: () => this.isDraftCompletelyEmpty(),
+				resolveBoxLayout: (w) => this.resolveBoxLayout(w),
+				emitPointerOrCursorChange: (update) => this.emitPointerOrCursorChange(update),
+				setTextWithUndoSnapshot: (text, snap) => this.setTextWithUndoSnapshot(text, snap),
+				forwardToBase: (translated) => super.handleMouse(translated),
 			},
-		});
-		if (skillChipClick) {
-			return { handled: true, focus: true, render: skillChipClick === "click" };
-		}
-
-		const bodyResult = core.resolveComposerBodyOrMarginMouseAction({
-			event, visibleRows, leftOffset, innerWidth, hoverStateChanged,
-			onBodyClick: () => { this.manualScrollActive = false; },
-			onEmptyPlaceholderClick: () =>
-				this.isDraftCompletelyEmpty() && port.dispatchComposerEmptyPlaceholderClick(this),
-		});
-		if (bodyResult) return bodyResult;
-
-		const translatedWidth = compact ? Math.max(3, innerWidth) : innerWidth;
-		const translatedX = Math.max(0, Math.min(innerWidth, event.x - leftOffset));
-		const superResult = super.handleMouse({ ...event, x: translatedX, width: translatedWidth });
-		if (event.type === "click") {
-			this.editingSkillToken = undefined;
-			this.emitPointerOrCursorChange({
-				x: event.x, y: event.y, screenX: event.screenX, screenY: event.screenY, width: totalWidth,
-			});
-		}
-		return hoverStateChanged
-			? { ...(superResult ?? { handled: true }), handled: true, render: true }
-			: superResult;
+			event,
+		);
 	}
 }

@@ -30,4 +30,9 @@ export function checkBugfixPrTestLock(
 	},
 ): string[];
 export function checkBaselineAndAllowlistInvariants(rootDir?: string): string[];
+export function checkHostPiVersionParity(options?: {
+	installedVersion?: string;
+	expectedVersion?: string;
+	allowDrift?: boolean;
+}): string[];
 export function checkRepositoryStandards(rootDir?: string): string[];

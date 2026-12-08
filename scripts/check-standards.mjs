@@ -334,6 +334,30 @@ export function checkBugfixTestLock(rootDir = ROOT_DIR, options = {}) {
 }
 
 /**
+ * Verifies exact semver parity between the installed global Pi host and CI's
+ * pinned `EXPECTED_PI_HOST_VERSION` so local runs never silently depend on
+ * newer host APIs that fail in CI. Set `ALLOW_HOST_VERSION_DRIFT=1` to bypass
+ * newer-host errors temporarily.
+ */
+export function checkHostPiVersionParity(options = {}) {
+	const installedVersion = options.installedVersion ?? readHostPiVersion();
+	const expectedVersion = options.expectedVersion ?? EXPECTED_PI_HOST_VERSION;
+	const allowDrift = options.allowDrift ?? process.env.ALLOW_HOST_VERSION_DRIFT === "1";
+	const cmp = compareSemver(installedVersion, expectedVersion);
+	if (cmp < 0) {
+		return [
+			`Host @earendil-works/pi-coding-agent (${installedVersion}) is older than CI target ${expectedVersion}; upgrade global pi for CI parity`,
+		];
+	}
+	if (cmp > 0 && !allowDrift) {
+		return [
+			`Host @earendil-works/pi-coding-agent (${installedVersion}) is newer than CI target ${expectedVersion}; bump EXPECTED_PI_HOST_VERSION in scripts/resolve-host-pi.mjs (or set ALLOW_HOST_VERSION_DRIFT=1) to prevent local/CI API drift`,
+		];
+	}
+	return [];
+}
+
+/**
  * Проверяет инварианты окружения хоста Pi и манифеста пакета (ADR-0001, ADR-0006),
  * которые не относятся к AST/графу кода: отсутствие локальных копий `@earendil-works/*`
  * в `node_modules`, версию глобального `pi`, `peerDependencies: "*"`, `pi.skills` и удаление старых фейков.
@@ -342,12 +366,7 @@ export function checkRepositoryStandards(rootDir = ROOT_DIR) {
 	const errors = [];
 
 	if (resolve(rootDir) === ROOT_DIR) {
-		const installedHostVersion = readHostPiVersion();
-		if (compareSemver(installedHostVersion, EXPECTED_PI_HOST_VERSION) < 0) {
-			errors.push(
-				`Host @earendil-works/pi-coding-agent (${installedHostVersion}) is older than CI target ${EXPECTED_PI_HOST_VERSION}; upgrade global pi for CI parity`,
-			);
-		}
+		errors.push(...checkHostPiVersionParity());
 	}
 
 	if (existsSync(join(rootDir, "node_modules", "@earendil-works"))) {
