@@ -468,4 +468,29 @@ describe("Large Subagent session frame throughput and preview fidelity", () => {
 			await harness.dispose();
 		}
 	});
+
+	it("fails the harness frame invariant when a settled transcript component clones its rendered lines", async () => {
+		const entries = createLargeSubagentSessionEntries(2, true);
+		const harness = await createInteractiveHarness({
+			width: 120,
+			height: 36,
+			initialEntries: entries,
+		});
+
+		try {
+			const chat = findChatContainer(harness.tui);
+			expect(chat).toBeDefined();
+			const promptChild = chat!.children[0]!;
+			const origRender = promptChild.render.bind(promptChild);
+			promptChild.render = (width: number) => [...origRender(width)];
+			try {
+				expect(() => harness.flushFrame()).toThrow(/[FrameInvariant].*ADR-0008/);
+			} finally {
+				promptChild.render = origRender;
+			}
+			expect(() => harness.flushFrame()).not.toThrow();
+		} finally {
+			await harness.dispose();
+		}
+	});
 });

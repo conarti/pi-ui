@@ -145,7 +145,11 @@ function renderCachedTranscriptPromptCard(params: {
 		state.copied,
 		configVersion,
 		registryVersion,
-		canonicalTurn,
+		effectiveTs,
+		messageId,
+		formattedTime,
+		canonicalTurn?.userBodyText,
+		canonicalTurn?.reconstructedPrompt,
 	] as const;
 
 	if (state.renderCache && matchesPromptCacheKey(state.renderCache.key, cacheKey)) {

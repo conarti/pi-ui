@@ -435,8 +435,10 @@ class InProcessTurnSession implements TurnSession {
 	private cachedChatRoot: Component | undefined;
 	private cachedMapVersion = -1;
 	private cachedChildLength = -1;
+	private cachedAltChildLength = -1;
 	private cachedFirstChild: unknown;
 	private cachedLastChild: unknown;
+	private cachedMountedCards: readonly MountedCardEntry[] = [];
 	private cachedComponentMap = new Map<TurnCardComponent, BranchTurn>();
 
 	constructor(options: TurnSessionOptions) {
@@ -574,6 +576,8 @@ class InProcessTurnSession implements TurnSession {
 	invalidate(): void {
 		this.lastBranchPassId = -1;
 		this.cachedMapVersion = -1;
+		this.cachedAltChildLength = -1;
+		this.cachedMountedCards = [];
 		this.cachedComponentMap.clear();
 	}
 
@@ -601,11 +605,27 @@ class InProcessTurnSession implements TurnSession {
 		return (
 			chatRoot === this.cachedChatRoot &&
 			this.branchVersion === this.cachedMapVersion &&
-			snapshot.length === this.cachedChildLength &&
+			(snapshot.length === this.cachedChildLength ||
+				snapshot.length === this.cachedAltChildLength) &&
 			snapshot.first === this.cachedFirstChild &&
 			snapshot.last === this.cachedLastChild &&
 			this.cachedComponentMap.has(component)
 		);
+	}
+
+	private matchesCachedMountedCards(next: readonly MountedCardEntry[]): boolean {
+		if (next.length !== this.cachedMountedCards.length) return false;
+		for (let i = 0; i < next.length; i += 1) {
+			const prev = this.cachedMountedCards[i]!;
+			const cur = next[i]!;
+			if (
+				prev.component !== cur.component ||
+				prev.precedingSkillTag !== cur.precedingSkillTag
+			) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	resolveTurnForComponent(component: TurnCardComponent): BranchTurn | undefined {
@@ -618,15 +638,28 @@ class InProcessTurnSession implements TurnSession {
 		}
 
 		const mountedCards = collectMountedTurnCards(chatRoot);
-		const map = buildComponentTurnMap(turns, mountedCards, (entry, ordinal) =>
-			this.projectMountedComponent(entry.component, ordinal, entry.precedingSkillTag),
-		);
-		this.cachedChatRoot = chatRoot;
-		this.cachedMapVersion = this.branchVersion;
-		this.cachedChildLength = snapshot.length;
-		this.cachedFirstChild = snapshot.first;
-		this.cachedLastChild = snapshot.last;
-		this.cachedComponentMap = map;
+		if (
+			chatRoot === this.cachedChatRoot &&
+			this.branchVersion === this.cachedMapVersion &&
+			mountedCards.length > 0 &&
+			this.matchesCachedMountedCards(mountedCards)
+		) {
+			this.cachedAltChildLength = snapshot.length;
+			this.cachedFirstChild = snapshot.first;
+			this.cachedLastChild = snapshot.last;
+		} else {
+			this.cachedComponentMap = buildComponentTurnMap(turns, mountedCards, (entry, ordinal) =>
+				this.projectMountedComponent(entry.component, ordinal, entry.precedingSkillTag),
+			);
+			this.cachedChatRoot = chatRoot;
+			this.cachedMapVersion = this.branchVersion;
+			this.cachedChildLength = snapshot.length;
+			this.cachedAltChildLength = snapshot.length;
+			this.cachedFirstChild = snapshot.first;
+			this.cachedLastChild = snapshot.last;
+			this.cachedMountedCards = mountedCards;
+		}
+		const map = this.cachedComponentMap;
 
 		const direct = map.get(component);
 		if (direct) return direct;
@@ -642,6 +675,7 @@ class InProcessTurnSession implements TurnSession {
 	dispose(): void {
 		this.pendingUser = undefined;
 		this.pendingTurn = undefined;
+		this.cachedMountedCards = [];
 		this.cachedComponentMap.clear();
 		this.cachedChatRoot = undefined;
 		const slot = getActiveTurnSessionSlot();

@@ -84,7 +84,9 @@ export function renderAnswerOnly(target: AssistantLike, width: number, render: R
 	}
 	const kept = filterAnswerChildren(children);
 	if (kept.length === children.length) return render(width);
-	if (kept.length === 0 || kept.every((child) => isHostComponentKind(child, Spacer))) return [];
+	if (kept.length === 0 || kept.every((child) => isHostComponentKind(child, Spacer))) {
+		return SILENT_EMPTY_LINES;
+	}
 	container.children = kept;
 	try {
 		return render(width);
@@ -169,16 +171,20 @@ function sharedOverrides(): RenderOverrides | undefined {
 	return (globalThis as Record<symbol, RenderOverrides | undefined>)[OVERRIDES_KEY];
 }
 
+const SILENT_EMPTY_LINES: readonly string[] = [];
+
 function publishOverrides(): void {
 	const silent = isSilentModeActive;
 	(globalThis as Record<symbol, RenderOverrides | undefined>)[OVERRIDES_KEY] = {
-		tool: (_target, width, render) => (silent() ? [] : render(width)),
+		tool: (_target, width, render) => (silent() ? SILENT_EMPTY_LINES : render(width)),
 		assistant: (target, width, render) => {
 			if (!silent()) return render(width);
 			const assistant = target as AssistantLike;
-			return isIntermediateAssistant(assistant) ? [] : renderAnswerOnly(assistant, width, render);
+			return isIntermediateAssistant(assistant)
+				? SILENT_EMPTY_LINES
+				: renderAnswerOnly(assistant, width, render);
 		},
-		notice: (_target, width, render) => (silent() ? [] : render(width)),
+		notice: (_target, width, render) => (silent() ? SILENT_EMPTY_LINES : render(width)),
 	};
 }
 

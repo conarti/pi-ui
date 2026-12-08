@@ -1,7 +1,14 @@
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import {
+	AssistantMessageComponent,
+	SkillInvocationMessageComponent,
+	ToolExecutionComponent,
+	UserMessageComponent,
+} from "@earendil-works/pi-coding-agent";
+import {
 	Container,
+	Spacer,
 	sliceByColumn,
 	stripTerminalSequences,
 	visibleWidth,
@@ -25,8 +32,10 @@ import {
 	type ContainerChildLinesLayout,
 	type RenderedOverlayLayout,
 } from "../../src/shared/host-tui-tree.ts";
+import { withPiUiConfigRenderPass } from "../../src/shared/pi-ui-config.ts";
 import { isTurnComponent, isWalkableTurnContainer } from "../../src/shared/turn-session.ts";
 import { isSlotOwnedByPiUi } from "../../src/features/slot-arbitration/index.ts";
+import { hasRunningBackgroundCardSubscribers } from "../../src/features/subagent/background.ts";
 import { getActiveComposerEditor } from "../../src/features/chrome/composer.ts";
 import { parseTerminalFrame } from "./terminal-screen.ts";
 
@@ -236,6 +245,145 @@ function assertStickyTurnAlignment(params: {
  * Гарантирует, что на каждом кадре `InteractiveHarness` переменная `PI_CODING_AGENT_DIR`
  * остаётся заданной и не указывает в реальный `~/.pi/agent` разработчика (ADR-0009).
  */
+const MAX_SAMPLED_SETTLED_CHILDREN = 6;
+const MAX_FULL_CHAT_RERENDER_CHILDREN = 200;
+
+function hasMockedRenderMethod(target: unknown): boolean {
+	if (typeof target !== "object" || target === null) return false;
+	const renderFn: unknown = Reflect.get(target, "render");
+	return typeof renderFn === "function" && Reflect.get(renderFn, "_isMockFunction") === true;
+}
+
+function isTranscriptSettled(
+	runtime: NonNullable<ReturnType<typeof getActiveHostRuntime>>,
+	chat: Container,
+): boolean {
+	if (hasMockedRenderMethod(chat)) return false;
+	if (typeof runtime.ctx.isIdle === "function" && !runtime.ctx.isIdle()) {
+		return false;
+	}
+	if (hasRunningBackgroundCardSubscribers()) {
+		return false;
+	}
+	for (const rawChild of chat.children) {
+		if (hasMockedRenderMethod(rawChild)) return false;
+		if (rawChild instanceof AssistantMessageComponent) {
+			if (Reflect.get(rawChild, "isStreaming") === true) return false;
+		} else if (rawChild instanceof ToolExecutionComponent) {
+			if (
+				!Reflect.get(rawChild, "result") ||
+				Reflect.get(rawChild, "isPartial") === true ||
+				Reflect.get(rawChild, "argsPending") === true
+			) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+function shouldAssertDirectChildRef(child: Component): boolean {
+	if (child instanceof Spacer) return false;
+	if (
+		child instanceof UserMessageComponent ||
+		child instanceof AssistantMessageComponent ||
+		child instanceof SkillInvocationMessageComponent
+	) {
+		return true;
+	}
+	const ctorName = child.constructor?.name ?? "";
+	if (ctorName === "ToolGroupComponent" || ctorName === "InsetHostComponent") {
+		return true;
+	}
+	if (ctorName === "CustomEntryComponent") {
+		const inner: unknown = Reflect.get(child, "customComponent");
+		return (
+			typeof inner === "object" &&
+			inner !== null &&
+			inner.constructor?.name === "ResponseMetricsRowComponent"
+		);
+	}
+	return false;
+}
+
+function assertSelfRenderedToolInnerCache(tool: ToolExecutionComponent, width: number): void {
+	const getShell: unknown = Reflect.get(tool, "getRenderShell");
+	if (typeof getShell !== "function" || Reflect.apply(getShell, tool, []) !== "self") {
+		return;
+	}
+	const selfContainer: unknown = Reflect.get(tool, "selfRenderContainer");
+	if (!(selfContainer instanceof Container)) return;
+	for (const sub of selfContainer.children) {
+		const subName = sub.constructor?.name ?? "";
+		if (subName !== "DensityLiveLines") continue;
+		const firstLines = sub.render(width);
+		const secondLines = sub.render(width);
+		if (secondLines !== firstLines) {
+			throw new Error(
+				`[FrameInvariant] Settled tool sub-component ${subName} (${String(Reflect.get(tool, "toolName") ?? "unknown")}) allocated a new string[] reference at width=${width} (ADR-0008)`,
+			);
+		}
+	}
+}
+
+function collectSampleIndices(total: number): number[] {
+	if (total <= MAX_SAMPLED_SETTLED_CHILDREN) {
+		return Array.from({ length: total }, (_, idx) => idx);
+	}
+	const half = Math.floor(MAX_SAMPLED_SETTLED_CHILDREN / 2);
+	const indices: number[] = [];
+	for (let i = 0; i < half; i += 1) indices.push(i);
+	for (let i = total - half; i < total; i += 1) indices.push(i);
+	return indices;
+}
+
+/**
+ * Verifies referential render idempotency (ADR-0008) on settled fullscreen transcripts:
+ * re-rendering `chatContainer` and its settled children at the active viewport width without
+ * intervening state changes must return the exact cached `string[]` references.
+ */
+export function assertSettledTranscriptReferentialCache(
+	runtime: NonNullable<ReturnType<typeof getActiveHostRuntime>>,
+): void {
+	const chat = runtime.chatContainer;
+	if (!chat || chat.children.length === 0) return;
+	const layout = getContainerChildLines(chat);
+	if (!layout || layout.width <= 0 || layout.children.length === 0) return;
+	if (!isTranscriptSettled(runtime, chat)) return;
+
+	const width = layout.width;
+	if (chat.children.length <= MAX_FULL_CHAT_RERENDER_CHILDREN) {
+		const previousLines = layout.lines;
+		const reRendered = chat.render(width);
+		if (reRendered !== previousLines) {
+			throw new Error(
+				`[FrameInvariant] Settled chatContainer.render(${width}) returned a new string[] reference instead of reusing cached childLines (ADR-0008)`,
+			);
+		}
+	}
+
+	const childrenToSample = getContainerChildLines(chat)?.children ?? layout.children;
+	const sampleIndices = collectSampleIndices(childrenToSample.length);
+	withPiUiConfigRenderPass(() => {
+		for (const idx of sampleIndices) {
+			const child = childrenToSample[idx]!;
+			if (child instanceof ToolExecutionComponent) {
+				assertSelfRenderedToolInnerCache(child, width);
+				continue;
+			}
+			if (!shouldAssertDirectChildRef(child)) continue;
+			const firstPart = child.render(width);
+			const secondPart = child.render(width);
+			if (secondPart !== firstPart) {
+				const label = child.constructor?.name || "Component";
+				throw new Error(
+					`[FrameInvariant] Settled transcript component ${label} at index ${idx} allocated a new string[] reference at width=${width} (ADR-0008)`,
+				);
+			}
+		}
+	});
+}
+
 export function assertIsolatedAgentDirInvariant(): void {
 	const currentAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
 	if (!currentAgentDir) {
@@ -312,6 +460,8 @@ export function assertFrameInvariants(ctx: FrameInvariantContext): void {
 			`[FrameInvariant] ScrollView native scrollbar must stay "hidden" in fullscreen mode, got "${runtime.scroll.scrollbar}"`,
 		);
 	}
+
+	assertSettledTranscriptReferentialCache(runtime);
 
 	const overlays = getRenderedOverlayLayouts(tui);
 	const outerPad = computeOuterCanvasMargin(columns);
