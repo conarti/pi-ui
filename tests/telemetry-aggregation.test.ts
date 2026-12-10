@@ -675,6 +675,106 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		expect(hiddenBeforeToolAndText!.streamed).toBe(false);
 	});
 
+	it("keeps ttft measured when an empty <think></think> block emits 1-2 delimiter tokens, while starring >= 3 unstreamed reasoning tokens or single-delta steps", () => {
+		const singleDelimiter = computeStepMetrics({
+			timestamp: 1_000,
+			firstContentAt: 3_100,
+			completedAt: 3_550,
+			outputTokens: 64,
+			reasoningTokens: 1,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 41,
+		});
+		expect(singleDelimiter).toMatchObject({ ttftMs: 2_100, streamed: true });
+
+		const twoDelimiters = computeStepMetrics({
+			timestamp: 1_000,
+			firstContentAt: 2_200,
+			completedAt: 2_800,
+			outputTokens: 72,
+			reasoningTokens: 2,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 38,
+		});
+		expect(twoDelimiters).toMatchObject({ ttftMs: 1_200, streamed: true });
+
+		const singleDeltaEmptyDelimiter = computeStepMetrics({
+			timestamp: 1_000,
+			firstContentAt: 2_000,
+			completedAt: 2_500,
+			outputTokens: 64,
+			reasoningTokens: 1,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 1,
+		});
+		expect(singleDeltaEmptyDelimiter?.streamed).toBe(false);
+
+		const threeUnstreamedReasoning = computeStepMetrics({
+			timestamp: 1_000,
+			firstContentAt: 2_000,
+			completedAt: 2_500,
+			outputTokens: 64,
+			reasoningTokens: 3,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 25,
+		});
+		expect(threeUnstreamedReasoning?.streamed).toBe(false);
+
+		const t0 = 50_000;
+		const branch: unknown[] = [
+			{ type: "message", id: "u-qwen", message: { role: "user", content: "Read file", timestamp: t0 } },
+			{
+				type: "custom",
+				id: "m-qwen-tool",
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0,
+					firstContentAt: t0 + 2_100,
+					lastContentAt: t0 + 2_550,
+					completedAt: t0 + 2_550,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 41,
+					outputTokens: 64,
+					reasoningTokens: 1,
+					model: "qwen4-35b-a3b",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "custom",
+				id: "m-qwen-stop",
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 3_000,
+					firstContentAt: t0 + 4_900,
+					lastContentAt: t0 + 6_900,
+					completedAt: t0 + 6_900,
+					timeSinceUserMs: 6_900,
+					streamedThinkingChars: 420,
+					streamDeltaCount: 180,
+					outputTokens: 240,
+					reasoningTokens: 110,
+					model: "qwen4-35b-a3b",
+					thinkingLevel: "high",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		expect(resolveTurnTtft(branch, "m-qwen-stop")).toEqual({ ttftMs: 2_100, streamed: true });
+		const summary = aggregateSessionTelemetry(branch);
+		expect(summary.turnSummaries[0]).toMatchObject({ ttftMs: 2_100, ttftStreamed: true });
+		expect(summary.modelGroups[0]).toMatchObject({
+			label: "qwen4-35b-a3b (high)",
+			calls: 2,
+			medianTtftMs: 2_000,
+			medianTtftStreamed: true,
+		});
+	});
+
 	it("renders intermediate toolUse rows whenever a step rate is computable, including buffered single-chunk steps", () => {
 		expect(
 			isDisplayableToolStepMetrics({

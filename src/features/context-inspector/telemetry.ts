@@ -29,6 +29,8 @@ export const LEGACY_STAMP_ENTRY_TYPE = "pi-stamp";
 
 const MIN_EFFECTIVE_DURATION_MS = 100;
 const MIN_RATE_OUTPUT_TOKENS = 2;
+/* Open-weight reasoning engines emit 1-2 closing delimiter tokens for an empty <think></think> block. */
+const MAX_EMPTY_THINK_DELIMITER_TOKENS = 2;
 
 export interface ResponseMetricsData {
 	readonly version: 1;
@@ -174,7 +176,11 @@ function hasHiddenReasoningBeforeContent(data: {
 	reasoningTokens?: number;
 	streamedThinkingChars?: number;
 }): boolean {
-	return isPositiveCount(data.reasoningTokens) && (data.streamedThinkingChars ?? 0) === 0;
+	return (
+		isPositiveCount(data.reasoningTokens) &&
+		data.reasoningTokens > MAX_EMPTY_THINK_DELIMITER_TOKENS &&
+		(data.streamedThinkingChars ?? 0) === 0
+	);
 }
 
 function resolveBoundedToolWait(rawTotalMs: number, toolExecutionMs: unknown): number {

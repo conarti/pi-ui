@@ -1611,4 +1611,120 @@ export default function (pi) {
 		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
 		expect(harness.screen().text()).toContain("10h 10m 10s*");
 	});
+
+	it("renders unstarred ttft on transcript rows and Session usage when empty <think></think> blocks report 1-2 delimiter tokens", async () => {
+		const projDir = allocateTempDir("pi-ui-empty-think-delimiters-");
+		writeFileSync(join(projDir, "a.txt"), "alpha\n", "utf8");
+		const t0 = new Date(2026, 11, 8, 10, 0, 0).getTime();
+		const entries: unknown[] = [
+			makeUserEntry("u-delim", null, "Inspect a.txt", t0),
+			{
+				type: "message",
+				id: "a-delim-tool",
+				parentId: "u-delim",
+				timestamp: new Date(t0 + 2_550).toISOString(),
+				message: {
+					role: "assistant",
+					model: "qwen4-35b-a3b",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", id: "tc-delim", name: "read", arguments: { path: "a.txt" } }],
+					usage: { input: 200, output: 64, cacheRead: 400, cacheWrite: 0, reasoning: 1, totalTokens: 664 },
+					timestamp: t0,
+				},
+			},
+			{
+				type: "message",
+				id: "tr-delim",
+				parentId: "a-delim-tool",
+				timestamp: new Date(t0 + 2_600).toISOString(),
+				message: {
+					role: "toolResult",
+					toolCallId: "tc-delim",
+					toolName: "read",
+					content: [{ type: "text", text: "alpha\n" }],
+					isError: false,
+					timestamp: t0 + 2_600,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-delim-tool",
+				parentId: "tr-delim",
+				timestamp: new Date(t0 + 2_610).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0,
+					firstContentAt: t0 + 2_100,
+					lastContentAt: t0 + 2_550,
+					completedAt: t0 + 2_550,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 41,
+					outputTokens: 64,
+					reasoningTokens: 1,
+					model: "qwen4-35b-a3b",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "message",
+				id: "a-delim-final",
+				parentId: "m-delim-tool",
+				timestamp: new Date(t0 + 5_000).toISOString(),
+				message: {
+					role: "assistant",
+					model: "qwen4-35b-a3b",
+					stopReason: "stop",
+					content: [{ type: "text", text: "a.txt contains alpha." }],
+					usage: { input: 250, output: 100, cacheRead: 400, cacheWrite: 0, reasoning: 2, totalTokens: 750 },
+					timestamp: t0 + 3_000,
+				},
+			},
+			{
+				type: "custom",
+				id: "m-delim-final",
+				parentId: "a-delim-final",
+				timestamp: new Date(t0 + 5_010).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 3_000,
+					firstContentAt: t0 + 4_000,
+					lastContentAt: t0 + 5_000,
+					completedAt: t0 + 5_000,
+					timeSinceUserMs: 5_000,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 52,
+					outputTokens: 100,
+					reasoningTokens: 2,
+					model: "qwen4-35b-a3b",
+					thinkingLevel: "high",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 104,
+			height: 28,
+			initialEntries: entries as never,
+		});
+
+		const transcriptText = harness.screen().text();
+		expect(transcriptText).toContain("ttft 2.1s · 25.1 tok/s");
+		expect(transcriptText).toContain("Worked for 5s · ttft 1s · 50 tok/s");
+		expect(transcriptText).not.toContain("ttft*");
+
+		const workedHit = harness.screen().findText("Worked for 5s")!;
+		await harness.mouseClick(workedHit.col + 3, workedHit.row);
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		const usageText = harness.screen().text();
+		expect(usageText).toMatch(/qwen4-35b-a3b \(high\)\s+2\s+1\.6s\s/u);
+		expect(usageText).toMatch(/#1\s+qwen4-35b-a3b\s+2\.1s\s/u);
+		expect(usageText).not.toContain("1.6s*");
+		expect(usageText).not.toContain("2.1s*");
+	});
 });
