@@ -149,7 +149,10 @@ export function buildRowResultSnapshot(input: BuildSnapshotInput): RowResultSnap
 	const truncationMeta = resolveTruncationMeta(rawDetails, isPartial);
 	const effectiveOutput = name === "codemode" ? rawCodemodeOutputFromBlocks(result, output) : output;
 	const extractedCmd = cmdLike
-		? extractCommandOutput(name, effectiveOutput, isError, rawDetails?.calls, truncationMeta)
+		? extractCommandOutput(name, effectiveOutput, isError, rawDetails?.calls, {
+				...truncationMeta,
+				previewOnly: isPartial,
+			})
 		: undefined;
 	const diffInfo =
 		!isPartial && !isError && (name === "edit" || name === "write")

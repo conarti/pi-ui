@@ -395,23 +395,46 @@ export function rawCodemodeOutputFromBlocks(
 	return fallbackOutput;
 }
 
+function formatSingleCodemodeCall(call: {
+	name?: unknown;
+	args?: unknown;
+	status?: unknown;
+}): string {
+	const icon =
+		call.status === "ok"
+			? "✓"
+			: call.status === "error"
+				? "✗"
+				: call.status === "cancelled"
+					? "⊘"
+					: "…";
+	const tool = typeof call.name === "string" ? call.name : "tool";
+	const args = typeof call.args === "string" && call.args ? ` ${call.args}` : "";
+	return `${icon} ${tool}${args}`;
+}
+
 export function formatCodemodeCallLines(
 	detailsCalls?: readonly { name?: unknown; args?: unknown; status?: unknown }[],
 ): string[] {
 	if (!Array.isArray(detailsCalls) || detailsCalls.length === 0) return [];
-	return detailsCalls.map((call) => {
-		const icon =
-			call.status === "ok"
-				? "✓"
-				: call.status === "error"
-					? "✗"
-					: call.status === "cancelled"
-						? "⊘"
-						: "…";
-		const tool = typeof call.name === "string" ? call.name : "tool";
-		const args = typeof call.args === "string" && call.args ? ` ${call.args}` : "";
-		return `${icon} ${tool}${args}`;
-	});
+	return detailsCalls.map(formatSingleCodemodeCall);
+}
+
+/* Format only head-2 and tail-3 nested calls on streaming partial updates so N nested calls cost O(N) instead of O(N^2) string allocations. */
+function formatCodemodePreviewCallLines(
+	detailsCalls?: readonly { name?: unknown; args?: unknown; status?: unknown }[],
+): string[] {
+	if (!Array.isArray(detailsCalls) || detailsCalls.length === 0) return [];
+	const total = detailsCalls.length;
+	if (total <= 5) return detailsCalls.map(formatSingleCodemodeCall);
+	return [
+		formatSingleCodemodeCall(detailsCalls[0]!),
+		formatSingleCodemodeCall(detailsCalls[1]!),
+		"…",
+		formatSingleCodemodeCall(detailsCalls[total - 3]!),
+		formatSingleCodemodeCall(detailsCalls[total - 2]!),
+		formatSingleCodemodeCall(detailsCalls[total - 1]!),
+	];
 }
 
 function stripShellTruncationFooter(
@@ -432,12 +455,18 @@ function stripShellTruncationFooter(
 	return text;
 }
 
+export interface ExtractCommandOutputOptions {
+	readonly truncated?: boolean;
+	readonly fullOutputPath?: string;
+	readonly previewOnly?: boolean;
+}
+
 export function extractCommandOutput(
 	name: string,
 	rawOutput: string,
 	isError: boolean,
 	detailsCalls?: readonly { name?: unknown; args?: unknown; status?: unknown }[],
-	truncationMeta?: { truncated?: boolean; fullOutputPath?: string },
+	options?: ExtractCommandOutputOptions,
 ): ExtractedCommandOutput {
 	let text = normalizeLineEndings(rawOutput);
 	let exitCode: number | undefined;
@@ -451,13 +480,15 @@ export function extractCommandOutput(
 			exitCode = outcome.exitCode;
 			text = outcome.output;
 		}
-		text = stripShellTruncationFooter(text, truncationMeta);
+		text = stripShellTruncationFooter(text, options);
 	}
 
 	const cleaned = stripTerminalSequences(text).replace(/\n+$/u, "");
 	if (isEmptyOutput(cleaned)) {
 		if (name === "codemode") {
-			const callLines = formatCodemodeCallLines(detailsCalls);
+			const callLines = options?.previewOnly
+				? formatCodemodePreviewCallLines(detailsCalls)
+				: formatCodemodeCallLines(detailsCalls);
 			if (callLines.length > 0) return { lines: callLines, exitCode };
 		}
 		return { lines: [], exitCode };

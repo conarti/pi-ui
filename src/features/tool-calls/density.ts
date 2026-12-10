@@ -569,7 +569,7 @@ interface DrawDensityContext {
 
 function drawRunningDensityResult(ctx: DrawDensityContext): string[] {
 	const { options, width, pal, rail, avail } = ctx;
-	const { name, args, snapshot } = options;
+	const { name, args, result, snapshot } = options;
 	if (!isCommandLikeTool(name)) return [];
 	const expanded = options.state.expanded === true;
 	const cmdHeaderRows = expanded ? expandedCommandRows(name, args, pal, rail, width) : [];
@@ -579,7 +579,14 @@ function drawRunningDensityResult(ctx: DrawDensityContext): string[] {
 		return [...cmdHeaderRows, `   ${bar} ${pal.dim(truncateToWidth("Running…", avail, "…"))}`];
 	}
 	if (expanded) {
-		const renderedOut = renderOutput(lines.join("\n"), pal.theme, snapshot.isError, rail);
+		const detailsCalls = (
+			result.details as { calls?: readonly { name?: unknown; args?: unknown; status?: unknown }[] } | undefined
+		)?.calls;
+		const expandedLines =
+			name === "codemode" && (detailsCalls?.length ?? 0) > lines.length
+				? formatCodemodeCallLines(detailsCalls)
+				: lines;
+		const renderedOut = renderOutput(expandedLines.join("\n"), pal.theme, snapshot.isError, rail);
 		return [...cmdHeaderRows, ...(renderedOut?.render(width) ?? [])];
 	}
 	const sliced = sliceHeadTailPreview(lines);
@@ -747,7 +754,8 @@ export function renderDensityResult(options: RenderDensityResultOptions): Compon
 			syncRunningIfChanged(running);
 			const density = getDensity();
 			const expanded = state.expanded === true;
-			const elapsedBucket = running ? String(getAnimationElapsedMs()) : "settled";
+			const usesLiveWave = running && (!expanded || (snapshot.extractedCmd?.lines.length ?? 0) === 0);
+			const elapsedBucket = usesLiveWave ? String(getAnimationElapsedMs()) : "settled";
 			const imgCap = getCapabilities().images ?? "none";
 			return `${density}|${expanded ? "1" : "0"}|${running ? "1" : "0"}|${elapsedBucket}|${snapshot.nestedSummary ?? ""}|${imgCap}|${showImages ? "1" : "0"}`;
 		},

@@ -66,6 +66,40 @@ export { buildRowResultSnapshot };
 
 type AuthorResultRenderer = (expanded: boolean) => Component | undefined;
 
+/* Strip one-shot `lastComponent` pointers before passing `RenderContext` into closures so V8 shared lexical contexts never retain a linked list of superseded components and partial results across streaming tool updates. */
+function detachLastComponent<TState>(ctx: RenderContext<TState>): {
+	readonly cleanCtx: RenderContext<TState>;
+	readonly lastComponent: Component | undefined;
+} {
+	const lastComponent = ctx.lastComponent;
+	const cleanCtx =
+		lastComponent === undefined ? ctx : ({ ...ctx, lastComponent: undefined } as RenderContext<TState>);
+	return { cleanCtx, lastComponent };
+}
+
+interface AuthorResultRendererInput {
+	readonly authorRenderer: NonNullable<AnyToolDefinition["renderResult"]>;
+	readonly slotEntry: { state: RowState; component?: Component };
+	readonly result: AgentToolResult<unknown>;
+	readonly resultOptions: ToolRenderResultOptions;
+	readonly theme: Theme;
+	readonly cleanAuthorCtx: RenderContext<unknown>;
+}
+
+function createAuthorResultRenderer(input: AuthorResultRendererInput): AuthorResultRenderer {
+	const { authorRenderer, slotEntry, result, resultOptions, theme, cleanAuthorCtx } = input;
+	return (expanded) => {
+		const built = authorRenderer(
+			result,
+			{ ...resultOptions, expanded },
+			theme,
+			{ ...cleanAuthorCtx, expanded, lastComponent: slotEntry.component } as never,
+		);
+		slotEntry.component = built;
+		return built;
+	};
+}
+
 function rowKind(name: string): TailRowKind {
 	return name === "bash" || name === "powershell"
 		? "shell"
@@ -327,16 +361,21 @@ class ToolRowRendererCoordinator {
 					: undefined;
 			}
 			const renderers: RowRenderers = {
-				renderCall: (args, theme, ctx) =>
-					this.renderRowCall(row.toolName, asToolArgs(args), theme, this.builtinContext(ctx as RenderContext<unknown>)),
-				renderResult: (result, resultOpts, theme, ctx) =>
-					this.renderRowResult({
+				renderCall: (args, theme, rawCtx) => {
+					const { cleanCtx } = detachLastComponent(rawCtx as RenderContext<unknown>);
+					return this.renderRowCall(row.toolName, asToolArgs(args), theme, this.builtinContext(cleanCtx));
+				},
+				renderResult: (result, resultOpts, theme, rawCtx) => {
+					const { cleanCtx, lastComponent } = detachLastComponent(rawCtx as RenderContext<unknown>);
+					return this.renderRowResult({
 						name: row.toolName,
 						result,
 						resultOptions: resultOpts,
 						theme,
-						ctx: this.builtinContext(ctx as RenderContext<unknown>),
-					}),
+						ctx: this.builtinContext(cleanCtx),
+						lastComponent,
+					});
+				},
 			};
 			this.compactRendererDefinitions.add(renderers);
 			this.compactRendererDefinitions.add(renderers.renderResult);
@@ -424,7 +463,7 @@ class ToolRowRendererCoordinator {
 			state = {};
 			this.builtinStates.set(ctx.state, state);
 		}
-		return { ...ctx, args: asToolArgs(ctx.args), state };
+		return { ...ctx, args: asToolArgs(ctx.args), state, lastComponent: undefined };
 	}
 
 	private createCustomRenderers(
@@ -443,32 +482,33 @@ class ToolRowRendererCoordinator {
 			...ctx,
 			args: asToolArgs(ctx.args),
 			state: slot(ctx).state,
+			lastComponent: undefined,
 		});
 		return {
-			renderCall: (args, theme, ctx) =>
-				this.renderRowCall(name, asToolArgs(args), theme, own(ctx as RenderContext<unknown>)),
-			renderResult: (result, resultOpts, theme, ctx) => {
-				const typedCtx = ctx as RenderContext<unknown>;
+			renderCall: (args, theme, rawCtx) => {
+				const { cleanCtx } = detachLastComponent(rawCtx as RenderContext<unknown>);
+				return this.renderRowCall(name, asToolArgs(args), theme, own(cleanCtx));
+			},
+			renderResult: (result, resultOpts, theme, rawCtx) => {
+				const { cleanCtx, lastComponent } = detachLastComponent(rawCtx as RenderContext<unknown>);
 				const authorRenderer = hasAuthorRenderers(name, author) ? author?.renderResult : undefined;
-				const renderAuthorResult: AuthorResultRenderer | undefined = authorRenderer
-					? (expanded) => {
-							const current = slot(typedCtx);
-							const built = authorRenderer(
-								result,
-								{ ...resultOpts, expanded },
-								theme,
-								{ ...typedCtx, expanded, lastComponent: current.component } as never,
-							);
-							current.component = built;
-							return built;
-						}
+				const renderAuthorResult = authorRenderer
+					? createAuthorResultRenderer({
+							authorRenderer,
+							slotEntry: slot(cleanCtx),
+							result,
+							resultOptions: resultOpts,
+							theme,
+							cleanAuthorCtx: cleanCtx,
+						})
 					: undefined;
 				return this.renderRowResult({
 					name,
 					result,
 					resultOptions: resultOpts,
 					theme,
-					ctx: own(typedCtx),
+					ctx: own(cleanCtx),
+					lastComponent,
 					author: renderAuthorResult,
 				});
 			},
@@ -585,10 +625,11 @@ class ToolRowRendererCoordinator {
 		readonly resultOptions: ToolRenderResultOptions;
 		readonly theme: Theme;
 		readonly ctx: RenderContext;
+		readonly lastComponent?: Component;
 		readonly author?: AuthorResultRenderer;
 		readonly watchNested?: boolean;
 	}): Component {
-		const { name, result, resultOptions, theme, ctx, author, watchNested = true } = input;
+		const { name, result, resultOptions, theme, ctx, lastComponent, author, watchNested = true } = input;
 		const { runtime, nestedSummaries } = this.options;
 		const state = runtime.syncRow(ctx, !resultOptions.isPartial);
 		runtime.syncExpansion(state, ctx.expanded, name);
@@ -605,8 +646,8 @@ class ToolRowRendererCoordinator {
 			outputPad: ctx.outputPad,
 			expandKey: toolExpandKey(ctx),
 		};
-		if (ctx.lastComponent !== undefined && sameRowResultCacheKey(state.resultCacheKey, nextKey)) {
-			return ctx.lastComponent;
+		if (lastComponent !== undefined && sameRowResultCacheKey(state.resultCacheKey, nextKey)) {
+			return lastComponent;
 		}
 
 		const kind = rowKind(name);
@@ -647,10 +688,30 @@ class ToolRowRendererCoordinator {
 		});
 		const drawn = runtime.config.style === "density" ? component : withOutputPad(component, ctx.outputPad);
 		if (name !== "codemode" || resultOptions.isPartial || !watchNested) return drawn;
-		return this.wrapWithNestedRevisionWatch(drawn, ctx.toolCallId, () =>
+		return this.buildNestedWatchRow(drawn, {
+			name,
+			result,
+			resultOptions,
+			theme,
+			ctx,
+			author,
+		});
+	}
+
+	private buildNestedWatchRow(
+		drawn: Component,
+		settledInput: {
+			readonly name: string;
+			readonly result: AgentToolResult<unknown>;
+			readonly resultOptions: ToolRenderResultOptions;
+			readonly theme: Theme;
+			readonly ctx: RenderContext;
+			readonly author?: AuthorResultRenderer;
+		},
+	): Component {
+		return this.wrapWithNestedRevisionWatch(drawn, settledInput.ctx.toolCallId, () =>
 			this.renderRowResult({
-				...input,
-				ctx: { ...ctx, lastComponent: undefined },
+				...settledInput,
 				watchNested: false,
 			}),
 		);
