@@ -139,6 +139,248 @@ function findNearestEnclosingFunction(node) {
 	return null;
 }
 
+function getObjectPropertyKeyName(node) {
+	if (!node) return null;
+	if (!node.computed && node.key?.type === "Identifier") return node.key.name;
+	if (node.key?.type === "Literal" && typeof node.key.value === "string") return node.key.value;
+	return null;
+}
+
+function getToolRenderBoundaryInfo(fnNode) {
+	let child = fnNode;
+	let parent = fnNode?.parent;
+	while (
+		parent &&
+		(parent.type === "ParenthesizedExpression" ||
+			parent.type === "TSAsExpression" ||
+			parent.type === "TSSatisfiesExpression")
+	) {
+		child = parent;
+		parent = parent.parent;
+	}
+	if (
+		!parent ||
+		(parent.type !== "Property" && parent.type !== "MethodDefinition") ||
+		parent.kind === "get" ||
+		parent.kind === "set" ||
+		parent.value !== child
+	) {
+		return null;
+	}
+	const hookName = getObjectPropertyKeyName(parent);
+	const paramIdx = hookName === "renderCall" ? 2 : hookName === "renderResult" ? 3 : -1;
+	if (paramIdx === -1) return null;
+
+	let rawParam = fnNode.params?.[paramIdx];
+	if (rawParam?.type === "AssignmentPattern") rawParam = rawParam.left;
+	const tainted = new Set();
+	if (rawParam?.type === "Identifier") {
+		tainted.add(rawParam.name);
+	} else if (rawParam?.type === "ObjectPattern") {
+		for (const prop of rawParam.properties ?? []) {
+			if (prop?.type === "RestElement" && prop.argument?.type === "Identifier") {
+				tainted.add(prop.argument.name);
+			}
+		}
+	}
+	return tainted.size > 0 ? { hookName, tainted } : null;
+}
+
+function objectClearsLastComponentAfter(objNode, spreadNode) {
+	let afterSpread = false;
+	for (const prop of objNode.properties ?? []) {
+		if (prop === spreadNode) {
+			afterSpread = true;
+			continue;
+		}
+		if (!afterSpread || prop?.type !== "Property") continue;
+		if (getObjectPropertyKeyName(prop) !== "lastComponent") continue;
+		const val = unwrapTypeAndParens(prop.value);
+		if (
+			(val?.type === "Identifier" && val.name === "undefined") ||
+			(val?.type === "UnaryExpression" && val.operator === "void")
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function isTaintedContextExpression(exprNode, tainted) {
+	const cur = unwrapTypeAndParens(exprNode);
+	if (!cur) return false;
+	if (cur.type === "CallExpression" && getCalleeName(cur) === "detachLastComponent") {
+		return false;
+	}
+	if (cur.type === "Identifier") {
+		return tainted.has(cur.name);
+	}
+	if (cur.type === "ObjectExpression") {
+		for (const prop of cur.properties ?? []) {
+			if (prop?.type !== "SpreadElement") continue;
+			const arg = unwrapTypeAndParens(prop.argument);
+			if (
+				arg?.type === "Identifier" &&
+				tainted.has(arg.name) &&
+				!objectClearsLastComponentAfter(cur, prop)
+			) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+function collectPatternBoundNames(patternNode, out) {
+	if (!patternNode) return;
+	if (patternNode.type === "Identifier") {
+		out.add(patternNode.name);
+	} else if (patternNode.type === "AssignmentPattern") {
+		collectPatternBoundNames(patternNode.left, out);
+	} else if (patternNode.type === "RestElement") {
+		collectPatternBoundNames(patternNode.argument, out);
+	} else if (patternNode.type === "ObjectPattern") {
+		for (const prop of patternNode.properties ?? []) {
+			if (prop?.type === "Property") collectPatternBoundNames(prop.value, out);
+			else collectPatternBoundNames(prop, out);
+		}
+	} else if (patternNode.type === "ArrayPattern") {
+		for (const el of patternNode.elements ?? []) collectPatternBoundNames(el, out);
+	}
+}
+
+const TS_RUNTIME_EXPRESSION_WRAPPERS = new Set([
+	"TSAsExpression",
+	"TSSatisfiesExpression",
+	"TSNonNullExpression",
+	"TSTypeAssertion",
+	"TSInstantiationExpression",
+]);
+
+function isRuntimeIdentifierReference(idNode, boundaryFn) {
+	const parent = idNode.parent;
+	if (!parent) return false;
+	if (parent.type === "MemberExpression" && !parent.computed && parent.property === idNode) {
+		return false;
+	}
+	if (
+		(parent.type === "Property" ||
+			parent.type === "MethodDefinition" ||
+			parent.type === "PropertyDefinition") &&
+		!parent.computed &&
+		parent.key === idNode &&
+		(!parent.shorthand || parent.value !== idNode)
+	) {
+		return false;
+	}
+	if (
+		(parent.type === "FunctionDeclaration" ||
+			parent.type === "FunctionExpression" ||
+			parent.type === "ClassDeclaration" ||
+			parent.type === "ClassExpression" ||
+			parent.type === "LabeledStatement" ||
+			parent.type === "BreakStatement" ||
+			parent.type === "ContinueStatement") &&
+		(parent.id === idNode || parent.label === idNode)
+	) {
+		return false;
+	}
+
+	let cur = idNode;
+	let anc = parent;
+	while (anc && anc !== boundaryFn) {
+		if (anc.type === "VariableDeclarator" && anc.id === cur) return false;
+		if (anc.type === "AssignmentPattern" && anc.left === cur) return false;
+		if (
+			(anc.type === "FunctionExpression" ||
+				anc.type === "ArrowFunctionExpression" ||
+				anc.type === "FunctionDeclaration") &&
+			anc.params?.includes(cur)
+		) {
+			return false;
+		}
+		if (
+			(anc.type === "TSAsExpression" ||
+				anc.type === "TSSatisfiesExpression" ||
+				anc.type === "TSTypeAssertion") &&
+			anc.typeAnnotation === cur
+		) {
+			return false;
+		}
+		if (anc.type.startsWith("TS") && !TS_RUNTIME_EXPRESSION_WRAPPERS.has(anc.type)) {
+			return false;
+		}
+		cur = anc;
+		anc = anc.parent;
+	}
+	if (anc === boundaryFn && boundaryFn.params?.includes(cur)) return false;
+
+	let fnCur = findNearestEnclosingFunction(idNode);
+	while (fnCur && fnCur !== boundaryFn) {
+		const shadowed = new Set();
+		for (const p of fnCur.params ?? []) collectPatternBoundNames(p, shadowed);
+		if (fnCur.body?.type === "BlockStatement") {
+			for (const stmt of fnCur.body.body ?? []) {
+				if (stmt?.type === "VariableDeclaration") {
+					for (const decl of stmt.declarations ?? []) collectPatternBoundNames(decl.id, shadowed);
+				} else if (stmt?.type === "FunctionDeclaration" && stmt.id?.type === "Identifier") {
+					shadowed.add(stmt.id.name);
+				}
+			}
+		}
+		if (shadowed.has(idNode.name)) return false;
+		fnCur = findNearestEnclosingFunction(fnCur);
+	}
+	return true;
+}
+
+function isSafeTopLevelContextUse(idNode) {
+	let topExpr = idNode;
+	while (
+		topExpr.parent &&
+		(topExpr.parent.type === "ParenthesizedExpression" ||
+			(TS_RUNTIME_EXPRESSION_WRAPPERS.has(topExpr.parent.type) &&
+				topExpr.parent.expression === topExpr))
+	) {
+		topExpr = topExpr.parent;
+	}
+	const parent = topExpr.parent;
+	if (!parent) return false;
+	if (parent.type === "MemberExpression" && parent.object === topExpr) return true;
+	if (
+		parent.type === "CallExpression" &&
+		parent.arguments?.includes(topExpr) &&
+		getCalleeName(parent) === "detachLastComponent"
+	) {
+		return true;
+	}
+	if (
+		parent.type === "SpreadElement" &&
+		parent.parent?.type === "ObjectExpression" &&
+		objectClearsLastComponentAfter(parent.parent, parent)
+	) {
+		return true;
+	}
+	if (
+		parent.type === "VariableDeclarator" &&
+		parent.init === topExpr &&
+		parent.id?.type === "Identifier"
+	) {
+		return true;
+	}
+	if (parent.type === "UnaryExpression" && (parent.operator === "!" || parent.operator === "typeof")) {
+		return true;
+	}
+	if (parent.type === "BinaryExpression" && ["==", "!=", "===", "!=="].includes(parent.operator)) {
+		return true;
+	}
+	if (parent.type === "ConditionalExpression" && parent.test === topExpr) return true;
+	if (parent.type === "LogicalExpression" && parent.left === topExpr && parent.operator === "&&") {
+		return true;
+	}
+	return false;
+}
+
 function collectReturnedEmptyArrayLiterals(expr, out) {
 	const cur = unwrapTypeAndParens(expr);
 	if (!cur) return;
@@ -605,6 +847,65 @@ export default {
 									message: `code line length ${v.width} exceeds ${max} (${violations.length} > ${maxViolations}); split expressions instead of packing lines to fit eslint/max-lines`,
 								});
 							}
+						}
+					},
+				};
+			},
+		},
+
+		"no-tool-render-context-closure": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				const activeStack = [];
+
+				function enterFunction(fnNode) {
+					const info = getToolRenderBoundaryInfo(fnNode);
+					if (info) {
+						activeStack.push({ fnNode, hookName: info.hookName, tainted: info.tainted });
+					}
+				}
+
+				function exitFunction(fnNode) {
+					if (activeStack.length > 0 && activeStack[activeStack.length - 1].fnNode === fnNode) {
+						activeStack.pop();
+					}
+				}
+
+				return {
+					FunctionExpression: enterFunction,
+					ArrowFunctionExpression: enterFunction,
+					"FunctionExpression:exit": exitFunction,
+					"ArrowFunctionExpression:exit": exitFunction,
+
+					VariableDeclarator(node) {
+						if (activeStack.length === 0) return;
+						const active = activeStack[activeStack.length - 1];
+						if (findNearestEnclosingFunction(node) !== active.fnNode) return;
+						if (node.id?.type === "Identifier" && isTaintedContextExpression(node.init, active.tainted)) {
+							active.tainted.add(node.id.name);
+						}
+					},
+
+					Identifier(node) {
+						if (activeStack.length === 0) return;
+						const active = activeStack[activeStack.length - 1];
+						if (!active.tainted.has(node.name)) return;
+						if (!isRuntimeIdentifierReference(node, active.fnNode)) return;
+
+						const enclosingFn = findNearestEnclosingFunction(node);
+						if (enclosingFn !== active.fnNode) {
+							context.report({
+								node,
+								message: `do not capture ToolRenderContext "${node.name}" inside a nested function in ${active.hookName}; V8 shared closure contexts pin lastComponent and leak an O(N^2) component chain — call detachLastComponent() or hoist scalar fields first (ADR-0010)`,
+							});
+							return;
+						}
+
+						if (!isSafeTopLevelContextUse(node)) {
+							context.report({
+								node,
+								message: `do not pass or spread raw ToolRenderContext "${node.name}" in ${active.hookName} without stripping lastComponent via detachLastComponent() or { ...${node.name}, lastComponent: undefined } (ADR-0010)`,
+							});
 						}
 					},
 				};

@@ -714,4 +714,86 @@ describe("static analysis and repository guardrails", () => {
 			checkHostPiVersionParity({ installedVersion: "1.8.0", expectedVersion: "1.6.1", allowDrift: true }),
 		).toEqual([]);
 	});
+
+	it("forbids capturing or leaking raw ToolRenderContext in renderCall and renderResult", () => {
+		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-render-ctx-guard-"));
+		try {
+			for (const linked of ["node_modules", "baselines", "scripts", "oxlint.config.ts"]) {
+				symlinkSync(join(ROOT_DIR, linked), join(tmpRoot, linked));
+			}
+			mkdirSync(join(tmpRoot, "src", "features", "sample"), { recursive: true });
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "sample", "bad-renderers.ts"),
+				[
+					"interface Ctx { toolCallId: string; isError: boolean; lastComponent?: unknown; invalidate: () => void }",
+					"const forwardCtx = (value: unknown) => value;",
+					"export const badRenderers = {",
+					"\trenderCall(_args: unknown, _theme: unknown, ctx: Ctx) {",
+					"\t\treturn { render: () => [ctx.toolCallId], invalidate: () => ctx.invalidate() };",
+					"\t},",
+					"\trenderResult(_res: unknown, _opts: unknown, _theme: unknown, rawCtx: unknown) {",
+					"\t\tconst typedCtx = rawCtx as Ctx;",
+					"\t\tconst buildAuthor = (expanded: boolean) => ({ ...typedCtx, expanded });",
+					"\t\treturn forwardCtx({ rawCtx, spread: { ...typedCtx, expanded: false }, buildAuthor });",
+					"\t},",
+					"};",
+				].join("\n"),
+				"utf8",
+			);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "sample", "good-renderers.ts"),
+				[
+					"interface Ctx { toolCallId: string; isError: boolean; state: object; lastComponent?: unknown; invalidate: () => void }",
+					"function detachLastComponent(ctx: Ctx) {",
+					"\treturn { cleanCtx: { ...ctx, lastComponent: undefined }, lastComponent: ctx.lastComponent };",
+					"}",
+					"const forwardClean = (value: unknown) => value;",
+					"export const goodRenderers = {",
+					"\trenderCall(_args: unknown, _theme: unknown, rawCtx: Ctx) {",
+					"\t\tconst { cleanCtx } = detachLastComponent(rawCtx);",
+					"\t\treturn forwardClean({ clean: cleanCtx, inlineSanitized: { ...rawCtx, lastComponent: undefined } });",
+					"\t},",
+					"\trenderResult(_res: unknown, _opts: unknown, _theme: unknown, ctx: Ctx) {",
+					"\t\tconst toolCallId = ctx.toolCallId;",
+					"\t\tconst invalidate = ctx.invalidate;",
+					"\t\treturn forwardClean({ state: ctx.state, isError: ctx.isError, invalidate, getId: () => toolCallId });",
+					"\t},",
+					"};",
+				].join("\n"),
+				"utf8",
+			);
+
+			const badDiagnostics = runOxlintJson(tmpRoot, ["src/features/sample/bad-renderers.ts"]).filter(
+				(d) => d.code === "pi-ui(no-tool-render-context-closure)",
+			);
+			expect(badDiagnostics).toHaveLength(5);
+			expect(
+				badDiagnostics.some((d) =>
+					d.message.includes('do not capture ToolRenderContext "ctx" inside a nested function in renderCall'),
+				),
+			).toBe(true);
+			expect(
+				badDiagnostics.some((d) =>
+					d.message.includes('do not capture ToolRenderContext "typedCtx" inside a nested function in renderResult'),
+				),
+			).toBe(true);
+			expect(
+				badDiagnostics.some((d) =>
+					d.message.includes('do not pass or spread raw ToolRenderContext "rawCtx" in renderResult'),
+				),
+			).toBe(true);
+			expect(
+				badDiagnostics.some((d) =>
+					d.message.includes('do not pass or spread raw ToolRenderContext "typedCtx" in renderResult'),
+				),
+			).toBe(true);
+
+			const goodDiagnostics = runOxlintJson(tmpRoot, ["src/features/sample/good-renderers.ts"]);
+			expect(goodDiagnostics).toEqual([]);
+		} finally {
+			rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
 });

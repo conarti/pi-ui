@@ -48,8 +48,9 @@ export function registerAskUserFeature(pi: ExtensionAPI): void {
       const details = result.details;
       if (!details) return new Text(display(result.content.filter(item => item.type === "text").map(item => item.text).join("\n")), 0, 0);
       if (details.cancelled) return new Text(theme.fg("warning", t("askUser.cancelled")), 0, 0);
+      const questions = context?.args?.questions;
       const lines = details.answers.map(answer => {
-        const question = context?.args?.questions?.[answer.questionIndex - 1]?.question;
+        const question = questions?.[answer.questionIndex - 1]?.question;
         const label = question ? `${display(question)} ${theme.fg("muted", "→")}` : `${answer.questionIndex}.`;
         const value = theme.fg("accent", display([...answer.selected, answer.custom].filter(Boolean).join("; ")));
         return `${theme.fg("muted", "·")} ${label} ${value}${answer.notes ? `\n  ${theme.fg("muted", t("askUser.notePrefix", { note: display(answer.notes) }))}` : ""}`;
