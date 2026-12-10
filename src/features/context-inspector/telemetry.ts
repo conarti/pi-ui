@@ -28,9 +28,12 @@ export const METRICS_ENTRY_TYPE = "response-metrics";
 export const LEGACY_STAMP_ENTRY_TYPE = "pi-stamp";
 
 const MIN_EFFECTIVE_DURATION_MS = 100;
+const MIN_DECODE_WINDOW_MS = 250;
 const MIN_RATE_OUTPUT_TOKENS = 2;
 /* Open-weight reasoning engines emit 1-2 closing delimiter tokens for an empty <think></think> block. */
 const MAX_EMPTY_THINK_DELIMITER_TOKENS = 2;
+const MAX_TOKENS_PER_STREAM_DELTA = 4;
+const MIN_STREAMED_CHARS_PER_REASONING_TOKEN = 1.5;
 
 export interface ResponseMetricsData {
 	readonly version: 1;
@@ -60,6 +63,8 @@ export interface ComputedStepMetrics {
 	readonly hasOutputTokens: boolean;
 	/** Output tokens per second of step time, minus tool wait. End to end, so a burst cannot inflate it. */
 	readonly effectiveTps?: number;
+	/** Pure token generation rate across [firstContentAt, lastContentAt] when full per-token streaming is proven. */
+	readonly decodeTps?: number;
 }
 
 export interface TurnTtft {
@@ -100,6 +105,7 @@ export interface ModelEffortSummary {
 	readonly medianTtftMs?: number;
 	readonly medianTtftStreamed?: boolean;
 	readonly medianEffectiveTps?: number;
+	readonly medianDecodeTps?: number;
 	readonly apiTimeMs: number;
 	readonly outputTokens: number;
 	readonly reasoningTokens: number;
@@ -200,10 +206,51 @@ function resolveEffectiveThroughput(outputTokens: number | undefined, totalMs: n
 	return outputTokens / (totalMs / 1000);
 }
 
+function hasFullStreamedReasoning(data: {
+	reasoningTokens?: number;
+	streamedThinkingChars?: number;
+}): boolean {
+	if (
+		!isPositiveCount(data.reasoningTokens) ||
+		data.reasoningTokens <= MAX_EMPTY_THINK_DELIMITER_TOKENS
+	) {
+		return true;
+	}
+	const chars = isNonNegativeCount(data.streamedThinkingChars) ? data.streamedThinkingChars : 0;
+	return chars >= data.reasoningTokens * MIN_STREAMED_CHARS_PER_REASONING_TOKEN;
+}
+
+function resolveVerifiedDecodeThroughput(opts: {
+	outputTokens: number | undefined;
+	firstContentAt: number | undefined;
+	lastContentAt: number | undefined;
+	streamed: boolean;
+	streamDeltaCount: number;
+	reasoningTokens?: number;
+	streamedThinkingChars?: number;
+}): number | undefined {
+	const { outputTokens, firstContentAt, lastContentAt, streamed, streamDeltaCount } = opts;
+	if (
+		!streamed ||
+		outputTokens === undefined ||
+		outputTokens < MIN_RATE_OUTPUT_TOKENS ||
+		firstContentAt === undefined ||
+		lastContentAt === undefined
+	) {
+		return undefined;
+	}
+	const decodeMs = lastContentAt - firstContentAt;
+	if (decodeMs < MIN_DECODE_WINDOW_MS) return undefined;
+	if (streamDeltaCount < Math.ceil(outputTokens / MAX_TOKENS_PER_STREAM_DELTA)) return undefined;
+	if (!hasFullStreamedReasoning(opts)) return undefined;
+	return outputTokens / (decodeMs / 1000);
+}
+
 export function computeStepMetrics(data: {
 	timestamp: number;
 	completedAt: number;
 	firstContentAt?: number;
+	lastContentAt?: number;
 	toolExecutionMs?: number;
 	streamedThinkingChars?: number;
 	streamDeltaCount?: number;
@@ -219,12 +266,22 @@ export function computeStepMetrics(data: {
 	const totalMs = Math.max(0, rawTotalMs - toolWaitMs);
 
 	const firstContentAt = clampInstantToWindow(data.firstContentAt, data.timestamp, data.completedAt);
+	const lastContentAt = clampInstantToWindow(data.lastContentAt, data.timestamp, data.completedAt);
 	const ttftMs = firstContentAt !== undefined ? firstContentAt - data.timestamp : undefined;
 
 	const outputTokens = isPositiveCount(data.outputTokens) ? data.outputTokens : undefined;
 	const effectiveTps = resolveEffectiveThroughput(outputTokens, totalMs);
 	const streamDeltaCount = isNonNegativeCount(data.streamDeltaCount) ? data.streamDeltaCount : 0;
 	const streamed = streamDeltaCount > 1 && !hasHiddenReasoningBeforeContent(data);
+	const decodeTps = resolveVerifiedDecodeThroughput({
+		outputTokens,
+		firstContentAt,
+		lastContentAt,
+		streamed,
+		streamDeltaCount,
+		reasoningTokens: data.reasoningTokens,
+		streamedThinkingChars: data.streamedThinkingChars,
+	});
 
 	return {
 		totalMs,
@@ -232,6 +289,7 @@ export function computeStepMetrics(data: {
 		hasOutputTokens: outputTokens !== undefined,
 		...(ttftMs !== undefined ? { ttftMs } : {}),
 		...(effectiveTps !== undefined ? { effectiveTps } : {}),
+		...(decodeTps !== undefined ? { decodeTps } : {}),
 	};
 }
 
@@ -495,6 +553,9 @@ function buildModelEffortGroups(
 		const effectives = group
 			.map((item) => item.computed.effectiveTps)
 			.filter((v): v is number => v !== undefined);
+		const decodes = group
+			.map((item) => item.computed.decodeTps)
+			.filter((v): v is number => v !== undefined);
 		modelGroups.push({
 			label,
 			calls: group.length,
@@ -502,6 +563,7 @@ function buildModelEffortGroups(
 				? { medianTtftMs: median(ttfts), medianTtftStreamed }
 				: {}),
 			...(effectives.length > 0 ? { medianEffectiveTps: median(effectives) } : {}),
+			...(decodes.length > 0 ? { medianDecodeTps: median(decodes) } : {}),
 			apiTimeMs: group.reduce((acc, item) => acc + item.computed.totalMs, 0),
 			outputTokens: group.reduce((acc, item) => acc + (item.data.outputTokens ?? 0), 0),
 			reasoningTokens: group.reduce((acc, item) => acc + (item.data.reasoningTokens ?? 0), 0),

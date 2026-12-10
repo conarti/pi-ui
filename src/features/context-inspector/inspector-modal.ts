@@ -202,27 +202,49 @@ export interface UsageModalPaint {
 type UsageCellTone = "value" | "dim" | "accent";
 type UsageColumnAlign = "left" | "right";
 type ModalColumnWidth =
-	| { readonly kind: "flex"; readonly min: number; readonly max: number; readonly offset: number }
+	| { readonly kind: "flex"; readonly min: number; readonly max: number }
 	| { readonly kind: "grow"; readonly floor: number };
 
 interface ModalColumnLayout {
 	readonly headerKey: Parameters<typeof t>[0];
+	readonly compactHeaderKey?: Parameters<typeof t>[0];
 	readonly align: UsageColumnAlign;
 	readonly tone: UsageCellTone;
 	readonly width: ModalColumnWidth;
-	readonly formatCell?: (cell: string) => string;
+	readonly formatCell?: (cell: string, compact: boolean) => string;
 }
 
-/* Exhaustive modal layout per semantic column; offsets reserve space for fixed numeric columns and gaps. */
+function formatModalRateCell(cell: string, compact: boolean): string {
+	if (cell === USAGE_MISSING_CELL) return cell;
+	return compact ? cell : t("context.usage.modalRate", { rate: cell });
+}
+
+function createRateColumnLayout(opts: {
+	headerKey: Parameters<typeof t>[0];
+	compactHeaderKey: Parameters<typeof t>[0];
+	floor: number;
+}): ModalColumnLayout {
+	return {
+		headerKey: opts.headerKey,
+		compactHeaderKey: opts.compactHeaderKey,
+		align: "right",
+		tone: "accent",
+		width: { kind: "grow", floor: opts.floor },
+		formatCell: formatModalRateCell,
+	};
+}
+
+/* Exhaustive modal layout per semantic column; flex columns take remaining space after measured grow columns and gaps. */
 const MODAL_COLUMN_LAYOUTS: Record<UsageColumnId, ModalColumnLayout | null> = {
 	modelGroup: {
 		headerKey: "context.usage.byModel",
 		align: "left",
 		tone: "value",
-		width: { kind: "flex", min: 14, max: 28, offset: 36 },
+		width: { kind: "flex", min: 14, max: 28 },
 	},
 	calls: {
 		headerKey: "context.usage.column.calls",
+		compactHeaderKey: "context.usage.column.callsCompact",
 		align: "right",
 		tone: "value",
 		width: { kind: "grow", floor: 5 },
@@ -233,14 +255,16 @@ const MODAL_COLUMN_LAYOUTS: Record<UsageColumnId, ModalColumnLayout | null> = {
 		tone: "dim",
 		width: { kind: "grow", floor: 7 },
 	},
-	rate: {
-		headerKey: "context.usage.column.rate",
-		align: "right",
-		tone: "accent",
-		width: { kind: "grow", floor: 9 },
-		formatCell: (cell) =>
-			cell === USAGE_MISSING_CELL ? cell : t("context.usage.modalRate", { rate: cell }),
-	},
+	rate: createRateColumnLayout({
+		headerKey: "context.usage.column.stepRate",
+		compactHeaderKey: "context.usage.column.stepRateCompact",
+		floor: 9,
+	}),
+	decodeRate: createRateColumnLayout({
+		headerKey: "context.usage.column.decodeRate",
+		compactHeaderKey: "context.usage.column.decodeRateCompact",
+		floor: 10,
+	}),
 	apiTime: {
 		headerKey: "context.usage.column.api",
 		align: "right",
@@ -257,7 +281,7 @@ const MODAL_COLUMN_LAYOUTS: Record<UsageColumnId, ModalColumnLayout | null> = {
 		headerKey: "context.usage.column.model",
 		align: "left",
 		tone: "value",
-		width: { kind: "flex", min: 12, max: 24, offset: 34 },
+		width: { kind: "flex", min: 12, max: 24 },
 	},
 	duration: {
 		headerKey: "context.usage.column.duration",
@@ -273,6 +297,22 @@ interface ModalColumnSlot {
 	readonly layout: ModalColumnLayout;
 }
 
+interface ModalSectionDensity {
+	readonly gap: string;
+	readonly useFloor: boolean;
+	readonly compactCells: boolean;
+	readonly compactHeaders: boolean;
+	readonly minFlex?: number;
+}
+
+const MODAL_SECTION_DENSITIES: readonly ModalSectionDensity[] = [
+	{ gap: "  ", useFloor: true, compactCells: false, compactHeaders: false },
+	{ gap: "  ", useFloor: false, compactCells: false, compactHeaders: false, minFlex: 8 },
+	{ gap: " ", useFloor: false, compactCells: false, compactHeaders: false, minFlex: 3 },
+	{ gap: " ", useFloor: false, compactCells: true, compactHeaders: false, minFlex: 2 },
+	{ gap: " ", useFloor: false, compactCells: true, compactHeaders: true, minFlex: 1 },
+];
+
 function resolveModalColumns(table: UsageTable): ModalColumnSlot[] {
 	const slots: ModalColumnSlot[] = [];
 	for (let index = 0; index < table.columns.length; index += 1) {
@@ -282,19 +322,76 @@ function resolveModalColumns(table: UsageTable): ModalColumnSlot[] {
 	return slots;
 }
 
-function modalCellText(cell: string, layout: ModalColumnLayout): string {
-	return layout.formatCell ? layout.formatCell(cell) : cell;
+function modalHeaderText(layout: ModalColumnLayout, compactHeaders: boolean): string {
+	return t(compactHeaders && layout.compactHeaderKey ? layout.compactHeaderKey : layout.headerKey);
 }
 
-function modalColumnWidth(
-	spec: ModalColumnWidth,
-	cells: readonly string[],
+function modalCellText(cell: string, layout: ModalColumnLayout, compactCells: boolean): string {
+	return layout.formatCell ? layout.formatCell(cell, compactCells) : cell;
+}
+
+interface ResolvedModalPlan {
+	readonly density: ModalSectionDensity;
+	readonly headers: readonly string[];
+	readonly formattedRows: readonly (readonly string[])[];
+	readonly widths: readonly number[];
+}
+
+function tryBuildModalPlan(
+	table: UsageTable,
+	slots: readonly ModalColumnSlot[],
 	innerWidth: number,
-): number {
-	if (spec.kind === "flex") {
-		return Math.max(spec.min, Math.min(spec.max, innerWidth - spec.offset));
+	density: ModalSectionDensity,
+	allowOverflow: boolean,
+): ResolvedModalPlan | undefined {
+	const headers = slots.map(({ layout }) => modalHeaderText(layout, density.compactHeaders));
+	const formattedRows = table.rows.map((row) =>
+		slots.map(({ index, layout }) => modalCellText(row[index]!, layout, density.compactCells)),
+	);
+
+	let growSum = 0;
+	let flexMinSum = 0;
+	let flexCount = 0;
+	const preliminary = slots.map(({ layout }, slotIdx) => {
+		if (layout.width.kind === "flex") {
+			flexCount += 1;
+			flexMinSum += density.minFlex ?? layout.width.min;
+			return 0;
+		}
+		const cells = [headers[slotIdx]!, ...formattedRows.map((r) => r[slotIdx]!)];
+		const w = columnWidth(density.useFloor ? layout.width.floor : 0, cells);
+		growSum += w;
+		return w;
+	});
+
+	const gapSum = Math.max(0, slots.length - 1) * density.gap.length;
+	const remaining = innerWidth - growSum - gapSum;
+	if (!allowOverflow && remaining < flexMinSum) {
+		return undefined;
 	}
-	return columnWidth(spec.floor, cells);
+
+	const perFlex = flexCount > 0 ? Math.floor(remaining / flexCount) : 0;
+	const widths = slots.map(({ layout }, slotIdx) => {
+		if (layout.width.kind !== "flex") return preliminary[slotIdx]!;
+		const floorMin = density.minFlex ?? layout.width.min;
+		const floor = allowOverflow ? Math.max(1, Math.min(floorMin, perFlex)) : floorMin;
+		return Math.max(floor, Math.min(layout.width.max, perFlex));
+	});
+
+	return { density, headers, formattedRows, widths };
+}
+
+function resolveModalSectionPlan(
+	table: UsageTable,
+	slots: readonly ModalColumnSlot[],
+	innerWidth: number,
+): ResolvedModalPlan {
+	for (let i = 0; i < MODAL_SECTION_DENSITIES.length - 1; i += 1) {
+		const plan = tryBuildModalPlan(table, slots, innerWidth, MODAL_SECTION_DENSITIES[i]!, false);
+		if (plan) return plan;
+	}
+	const fallback = MODAL_SECTION_DENSITIES[MODAL_SECTION_DENSITIES.length - 1]!;
+	return tryBuildModalPlan(table, slots, innerWidth, fallback, true)!;
 }
 
 function padAligned(text: string, width: number, align: UsageColumnAlign): string {
@@ -313,20 +410,18 @@ export function renderUsageModalSection(
 	paint: UsageModalPaint,
 ): { headerRow: string; bodyRows: string[] } {
 	const slots = resolveModalColumns(table);
-	const widths = slots.map(({ index, layout }) => {
-		const cells = table.rows.map((row) => modalCellText(row[index]!, layout));
-		return modalColumnWidth(layout.width, cells, innerWidth);
-	});
+	const plan = resolveModalSectionPlan(table, slots, innerWidth);
 	const headerRow = slots
-		.map(({ layout }, slot) => padAligned(t(layout.headerKey), widths[slot]!, layout.align))
-		.join("  ");
-	const bodyRows = table.rows.map((row) =>
+		.map(({ layout }, slot) => padAligned(plan.headers[slot]!, plan.widths[slot]!, layout.align))
+		.join(plan.density.gap);
+	const bodyRows = plan.formattedRows.map((formatted, rowIdx) =>
 		slots
 			.map(({ index, layout }, slot) => {
-				const padded = padAligned(modalCellText(row[index]!, layout), widths[slot]!, layout.align);
-				return paintUsageTone(paint, layout.tone, padded);
+				const padded = padAligned(formatted[slot]!, plan.widths[slot]!, layout.align);
+				const tone = table.rows[rowIdx]![index] === USAGE_MISSING_CELL ? "dim" : layout.tone;
+				return paintUsageTone(paint, tone, padded);
 			})
-			.join("  "),
+			.join(plan.density.gap),
 	);
 	return { headerRow, bodyRows };
 }
@@ -595,6 +690,6 @@ export async function showContextInspector(
 
 			return comp;
 		},
-		{ width: 76, minWidth: 44, anchor: "center", margin: 2 },
+		{ width: 82, minWidth: 44, anchor: "center", margin: 2 },
 	);
 }

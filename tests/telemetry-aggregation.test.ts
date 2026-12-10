@@ -15,7 +15,10 @@ import {
 	normalizeLegacyPiStamp,
 	type ResponseMetricsData,
 } from "../src/features/context-inspector/telemetry.ts";
-import { buildSessionUsageMarkdownTable } from "../src/features/context-inspector/usage-table.ts";
+import {
+	buildSessionUsageMarkdownTable,
+	buildSessionUsageTables,
+} from "../src/features/context-inspector/usage-table.ts";
 import {
 	buildContextWindowSnapshot,
 	measureContextWindowUsage,
@@ -251,8 +254,10 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		expect(summary.turnSummaries[1]!.model).toBe("beta-model");
 
 		const md = buildSessionUsageMarkdownTable(summary);
-		expect(md).toContain("| Model + Effort | Calls | Med TTFT | Step tok/s | API time | Output (reasoning) |");
-		expect(md).toContain("| alpha-model (medium) | 2 | 0.6s* | 40.5 | 6.4s | 260 (70) |");
+		expect(md).toContain(
+			"| Model + Effort | Calls | Med TTFT | Step tok/s | Decode tok/s | API time | Output (reasoning) |",
+		);
+		expect(md).toContain("| alpha-model (medium) | 2 | 0.6s* | 40.5 | - | 6.4s | 260 (70) |");
 		expect(md).toContain("| Turn | Model | TTFT | tok/s | Duration | Output |");
 		/* 40.625 formats as 40.6; unmeasured ttft keeps the star. */
 		expect(md).toContain("| #1 | alpha-model | 0.4s* | 40.6 | 7.4s | 260 |");
@@ -773,6 +778,268 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 			medianTtftMs: 2_000,
 			medianTtftStreamed: true,
 		});
+	});
+
+	it("computes verified decodeTps strictly for full per-token streams and suppresses burst, buffered, summary, hidden, sub-250ms, and legacy steps", () => {
+		const nonReasoningStream = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 2_000,
+			lastContentAt: 3_000,
+			completedAt: 3_000,
+			outputTokens: 100,
+			reasoningTokens: 0,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 50,
+		});
+		expect(nonReasoningStream?.effectiveTps).toBeCloseTo(33.333, 3);
+		expect(nonReasoningStream?.decodeTps).toBeCloseTo(100, 5);
+
+		const emptyThinkToolStep = computeStepMetrics({
+			timestamp: 1_000,
+			firstContentAt: 3_100,
+			lastContentAt: 3_550,
+			completedAt: 3_550,
+			outputTokens: 64,
+			reasoningTokens: 1,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 41,
+		});
+		expect(emptyThinkToolStep?.effectiveTps).toBeCloseTo(25.098, 3);
+		expect(emptyThinkToolStep?.decodeTps).toBeCloseTo(142.222, 3);
+
+		const fullStreamedThinkStep = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 1_500,
+			lastContentAt: 3_500,
+			completedAt: 3_500,
+			outputTokens: 300,
+			reasoningTokens: 120,
+			streamedThinkingChars: 480,
+			streamDeltaCount: 240,
+		});
+		expect(fullStreamedThinkStep?.effectiveTps).toBeCloseTo(85.714, 3);
+		expect(fullStreamedThinkStep?.decodeTps).toBeCloseTo(150, 5);
+
+		/* Exact 250ms window and ceil(outputTokens / 4) delta boundary pass; 249ms and 1 delta short reject. */
+		expect(
+			computeStepMetrics({
+				timestamp: 0,
+				firstContentAt: 750,
+				lastContentAt: 1_000,
+				completedAt: 1_000,
+				outputTokens: 40,
+				streamDeltaCount: 10,
+			})?.decodeTps,
+		).toBeCloseTo(160, 5);
+		expect(
+			computeStepMetrics({
+				timestamp: 0,
+				firstContentAt: 751,
+				lastContentAt: 1_000,
+				completedAt: 1_000,
+				outputTokens: 40,
+				streamDeltaCount: 10,
+			})?.decodeTps,
+		).toBeUndefined();
+		expect(
+			computeStepMetrics({
+				timestamp: 0,
+				firstContentAt: 500,
+				lastContentAt: 1_000,
+				completedAt: 1_000,
+				outputTokens: 40,
+				streamDeltaCount: 9,
+			})?.decodeTps,
+		).toBeUndefined();
+
+		/* Buffered, post-hoc burst, thought-summary, and hidden-reasoning cloud steps return undefined decodeTps. */
+		const bufferedToolStep = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 6_000,
+			lastContentAt: 6_500,
+			completedAt: 6_500,
+			outputTokens: 288,
+			reasoningTokens: 193,
+			streamedThinkingChars: 42,
+			streamDeltaCount: 2,
+		});
+		expect(bufferedToolStep?.effectiveTps).toBeCloseTo(44.308, 3);
+		expect(bufferedToolStep?.decodeTps).toBeUndefined();
+
+		const toolSummaryStep = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 5_715,
+			lastContentAt: 10_045,
+			completedAt: 10_045,
+			outputTokens: 534,
+			reasoningTokens: 354,
+			streamedThinkingChars: 251,
+			streamDeltaCount: 83,
+		});
+		expect(toolSummaryStep?.effectiveTps).toBeCloseTo(53.161, 3);
+		expect(toolSummaryStep?.decodeTps).toBeUndefined();
+
+		const stopSummaryStep = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 5_927,
+			lastContentAt: 97_271,
+			completedAt: 97_271,
+			outputTokens: 5_716,
+			reasoningTokens: 3_508,
+			streamedThinkingChars: 3_518,
+			streamDeltaCount: 2_976,
+		});
+		expect(stopSummaryStep?.effectiveTps).toBeCloseTo(58.764, 3);
+		expect(stopSummaryStep?.decodeTps).toBeUndefined();
+
+		const postHocBurstStop = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 6_000,
+			lastContentAt: 6_966,
+			completedAt: 6_966,
+			outputTokens: 163,
+			reasoningTokens: 108,
+			streamedThinkingChars: 205,
+			streamDeltaCount: 11,
+		});
+		expect(postHocBurstStop?.effectiveTps).toBeCloseTo(23.399, 3);
+		expect(postHocBurstStop?.decodeTps).toBeUndefined();
+
+		const silentReasoningStop = computeStepMetrics({
+			timestamp: 0,
+			firstContentAt: 7_248,
+			lastContentAt: 17_149,
+			completedAt: 17_149,
+			outputTokens: 780,
+			reasoningTokens: 94,
+			streamedThinkingChars: 0,
+			streamDeltaCount: 526,
+		});
+		expect(silentReasoningStop?.effectiveTps).toBeCloseTo(45.484, 3);
+		expect(silentReasoningStop?.decodeTps).toBeUndefined();
+
+		expect(
+			computeStepMetrics({
+				timestamp: 0,
+				firstContentAt: 12_079,
+				lastContentAt: 12_763,
+				completedAt: 12_763,
+				outputTokens: 80,
+				reasoningTokens: 59,
+				streamedThinkingChars: 0,
+				streamDeltaCount: 40,
+			})?.decodeTps,
+		).toBeUndefined();
+
+		/* Group aggregation medians verified decodeTps steps, skips sub-250ms steps, and renders '-' for unverified models. */
+		const t0 = 100_000;
+		const branch: unknown[] = [
+			{ type: "message", id: "u1", message: { role: "user", content: "Run", timestamp: t0 } },
+			{
+				type: "custom",
+				id: "m-stream-1",
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0,
+					firstContentAt: t0 + 1_000,
+					lastContentAt: t0 + 2_000,
+					completedAt: t0 + 2_000,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 60,
+					outputTokens: 140,
+					reasoningTokens: 1,
+					model: "qwen4-local",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "custom",
+				id: "m-stream-short-window",
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 2_100,
+					firstContentAt: t0 + 2_900,
+					lastContentAt: t0 + 3_100,
+					completedAt: t0 + 3_100,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 15,
+					outputTokens: 30,
+					reasoningTokens: 1,
+					model: "qwen4-local",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			{
+				type: "custom",
+				id: "m-stream-2",
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 3_200,
+					firstContentAt: t0 + 4_200,
+					lastContentAt: t0 + 6_200,
+					completedAt: t0 + 6_200,
+					timeSinceUserMs: 6_200,
+					streamedThinkingChars: 360,
+					streamDeltaCount: 160,
+					outputTokens: 320,
+					reasoningTokens: 120,
+					model: "qwen4-local",
+					thinkingLevel: "high",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+			{ type: "message", id: "u2", message: { role: "user", content: "Cloud", timestamp: t0 + 10_000 } },
+			{
+				type: "custom",
+				id: "m-cloud-summary",
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 10_000,
+					firstContentAt: t0 + 15_715,
+					lastContentAt: t0 + 20_045,
+					completedAt: t0 + 20_045,
+					timeSinceUserMs: 10_045,
+					streamedThinkingChars: 251,
+					streamDeltaCount: 83,
+					outputTokens: 534,
+					reasoningTokens: 354,
+					model: "cloud-summary",
+					thinkingLevel: "high",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		const summary = aggregateSessionTelemetry(branch);
+		const localGroup = summary.modelGroups.find((g) => g.label === "qwen4-local (high)")!;
+		const cloudGroup = summary.modelGroups.find((g) => g.label === "cloud-summary (high)")!;
+		/* Step rates: 140/2s = 70, 30/1s = 30, 320/3s = 106.667 -> median 70. Decode rates: 140/1s = 140, 320/2s = 160 -> median 150. */
+		expect(localGroup.medianEffectiveTps).toBeCloseTo(70, 5);
+		expect(localGroup.medianDecodeTps).toBeCloseTo(150, 5);
+		expect(cloudGroup.medianEffectiveTps).toBeCloseTo(53.161, 3);
+		expect(cloudGroup.medianDecodeTps).toBeUndefined();
+
+		const tables = buildSessionUsageTables(summary);
+		expect(tables.modelGroups.columns).toEqual([
+			"modelGroup",
+			"calls",
+			"ttft",
+			"rate",
+			"decodeRate",
+			"apiTime",
+			"output",
+		]);
+		expect(tables.turns.columns).toEqual(["turn", "model", "ttft", "rate", "duration", "output"]);
+
+		const md = buildSessionUsageMarkdownTable(summary);
+		expect(md).toContain("| qwen4-local (high) | 3 | 1s | 70 | 150 | 6s | 490 (122) |");
+		expect(md).toContain("| cloud-summary (high) | 1 | 5.7s | 53.2 | - | 10s | 534 (354) |");
 	});
 
 	it("renders intermediate toolUse rows whenever a step rate is computable, including buffered single-chunk steps", () => {

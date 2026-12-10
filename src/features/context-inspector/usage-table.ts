@@ -15,6 +15,7 @@ export type UsageColumnId =
 	| "calls"
 	| "ttft"
 	| "rate"
+	| "decodeRate"
 	| "apiTime"
 	| "turn"
 	| "model"
@@ -85,6 +86,7 @@ const MODEL_GROUP_COLUMNS: readonly ColumnDraft<ModelEffortSummary>[] = [
 		streamed: group.medianTtftStreamed,
 		rate: group.medianEffectiveTps,
 	})),
+	{ id: "decodeRate", format: (group) => formatRateCell(group.medianDecodeTps) },
 	{ id: "apiTime", format: (group) => formatMetricsDuration(group.apiTimeMs) },
 	{ id: "output", format: (group) => formatOutputCell(group.outputTokens, group.reasoningTokens) },
 ];
@@ -118,6 +120,7 @@ const MODEL_GROUP_MARKDOWN_SPECS: Partial<Record<UsageColumnId, MarkdownColumnSp
 	calls: { headerKey: "context.usage.column.calls", align: "right" },
 	ttft: { headerKey: "context.usage.markdown.medianTtft", align: "right" },
 	rate: { headerKey: "context.usage.markdown.stepRate", align: "right" },
+	decodeRate: { headerKey: "context.usage.markdown.decodeRate", align: "right" },
 	apiTime: { headerKey: "context.usage.markdown.apiTime", align: "right" },
 	output: { headerKey: "context.usage.markdown.outputReasoning", align: "right" },
 };

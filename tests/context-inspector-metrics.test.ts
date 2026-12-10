@@ -497,7 +497,9 @@ export default function (pi) {
 
 		await harness.pressKey("m");
 		const mdClipboard = await getActiveHostRuntime()!.clipboard.readText?.();
-		expect(mdClipboard).toContain("| Model + Effort | Calls | Med TTFT | Step tok/s | API time | Output (reasoning) |");
+		expect(mdClipboard).toContain(
+			"| Model + Effort | Calls | Med TTFT | Step tok/s | Decode tok/s | API time | Output (reasoning) |",
+		);
 		expect(mdClipboard).toContain("model-alpha (low)");
 		expect(mdClipboard).toContain("| Turn | Model | TTFT | tok/s | Duration | Output |");
 
@@ -1726,5 +1728,216 @@ export default function (pi) {
 		expect(usageText).toMatch(/#1\s+qwen4-35b-a3b\s+2\.1s\s/u);
 		expect(usageText).not.toContain("1.6s*");
 		expect(usageText).not.toContain("2.1s*");
+	});
+
+	it("exposes verified Decode t/s alongside Step t/s in Session usage across standard and narrow viewports while suppressing burst and summary inflation", async () => {
+		const projDir = allocateTempDir("pi-ui-decode-tps-modal-");
+		const t0 = new Date(2026, 11, 9, 11, 0, 0).getTime();
+		const assistantEntry = (
+			id: string,
+			parentId: string,
+			text: string,
+			ts: number,
+			model: string,
+			output: number,
+			reasoning: number,
+		) => ({
+			type: "message",
+			id,
+			parentId,
+			timestamp: new Date(ts).toISOString(),
+			message: makeStreamAssistant([{ type: "text", text }], {
+				timestamp: ts,
+				model,
+				usage: { input: 200, cacheRead: 400, cacheWrite: 0, output, reasoning, totalTokens: 600 + output },
+			}),
+		});
+		const entries: unknown[] = [
+			makeUserEntry("u-stream", null, "Run local streaming turn", t0),
+			assistantEntry("a-stream-1", "u-stream", "Calling tool", t0, "qwen4-35b-a3b", 64, 1),
+			{
+				type: "custom",
+				id: "m-stream-1",
+				parentId: "a-stream-1",
+				timestamp: new Date(t0 + 2_550).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0,
+					firstContentAt: t0 + 2_100,
+					lastContentAt: t0 + 2_550,
+					completedAt: t0 + 2_550,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 41,
+					outputTokens: 64,
+					reasoningTokens: 1,
+					model: "qwen4-35b-a3b",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			assistantEntry("a-stream-2", "m-stream-1", "Streamed answer.", t0 + 3_000, "qwen4-35b-a3b", 300, 120),
+			{
+				type: "custom",
+				id: "m-stream-2",
+				parentId: "a-stream-2",
+				timestamp: new Date(t0 + 6_500).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 3_000,
+					firstContentAt: t0 + 4_500,
+					lastContentAt: t0 + 6_500,
+					completedAt: t0 + 6_500,
+					timeSinceUserMs: 6_500,
+					streamedThinkingChars: 480,
+					streamDeltaCount: 240,
+					outputTokens: 300,
+					reasoningTokens: 120,
+					model: "qwen4-35b-a3b",
+					thinkingLevel: "high",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+			makeUserEntry("u-cloud", "m-stream-2", "Run cloud burst turn", t0 + 10_000),
+			assistantEntry("a-cloud-buf", "u-cloud", "Buffered tool", t0 + 10_000, "cloud-pro", 288, 193),
+			{
+				type: "custom",
+				id: "m-cloud-buf",
+				parentId: "a-cloud-buf",
+				timestamp: new Date(t0 + 16_500).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 10_000,
+					firstContentAt: t0 + 16_000,
+					lastContentAt: t0 + 16_500,
+					completedAt: t0 + 16_500,
+					streamedThinkingChars: 42,
+					streamDeltaCount: 2,
+					outputTokens: 288,
+					reasoningTokens: 193,
+					model: "cloud-pro",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			assistantEntry("a-cloud-sum", "m-cloud-buf", "Thought summary tool", t0 + 17_000, "cloud-pro", 534, 354),
+			{
+				type: "custom",
+				id: "m-cloud-sum",
+				parentId: "a-cloud-sum",
+				timestamp: new Date(t0 + 27_045).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 17_000,
+					firstContentAt: t0 + 22_715,
+					lastContentAt: t0 + 27_045,
+					completedAt: t0 + 27_045,
+					streamedThinkingChars: 251,
+					streamDeltaCount: 83,
+					outputTokens: 534,
+					reasoningTokens: 354,
+					model: "cloud-pro",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			assistantEntry("a-cloud-burst", "m-cloud-sum", "Post-hoc burst", t0 + 28_000, "cloud-pro", 163, 108),
+			{
+				type: "custom",
+				id: "m-cloud-burst",
+				parentId: "a-cloud-burst",
+				timestamp: new Date(t0 + 34_966).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 28_000,
+					firstContentAt: t0 + 34_000,
+					lastContentAt: t0 + 34_966,
+					completedAt: t0 + 34_966,
+					streamedThinkingChars: 205,
+					streamDeltaCount: 11,
+					outputTokens: 163,
+					reasoningTokens: 108,
+					model: "cloud-pro",
+					thinkingLevel: "high",
+					stopReason: "toolUse",
+				} satisfies ResponseMetricsData,
+			},
+			assistantEntry("a-cloud-silent", "m-cloud-burst", "Cloud reply.", t0 + 36_000, "cloud-pro", 780, 94),
+			{
+				type: "custom",
+				id: "m-cloud-silent",
+				parentId: "a-cloud-silent",
+				timestamp: new Date(t0 + 53_149).toISOString(),
+				customType: METRICS_ENTRY_TYPE,
+				data: {
+					version: 1,
+					timestamp: t0 + 36_000,
+					firstContentAt: t0 + 43_248,
+					lastContentAt: t0 + 53_149,
+					completedAt: t0 + 53_149,
+					timeSinceUserMs: 43_149,
+					streamedThinkingChars: 0,
+					streamDeltaCount: 526,
+					outputTokens: 780,
+					reasoningTokens: 94,
+					model: "cloud-pro",
+					thinkingLevel: "high",
+					stopReason: "stop",
+				} satisfies ResponseMetricsData,
+			},
+		];
+
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 104,
+			height: 32,
+			initialEntries: entries as never,
+		});
+
+		await openSlashWithoutWaiting(harness, "/stats");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		const wideModal = harness.screen().text();
+		expect(wideModal).toMatch(/Model \+ Effort\s+Calls\s+TTFT\s+Step t\/s\s+Decode t\/s\s+API/u);
+		expect(wideModal).toMatch(/qwen4-35b-a3b \(high\)\s+2\s+1\.8s\s+55\.4 t\/s\s+146\.1 t\/s\s+6s/u);
+		expect(wideModal).toMatch(/cloud-pro \(high\)\s+4\s+6s\*\s+44\.9 t\/s\s+-\s+40\.7s/u);
+
+		await harness.pressKey("m");
+		const md = await getActiveHostRuntime()!.clipboard.readText?.();
+		expect(md).toContain(
+			"| Model + Effort | Calls | Med TTFT | Step tok/s | Decode tok/s | API time | Output (reasoning) |",
+		);
+		expect(md).toContain("| qwen4-35b-a3b (high) | 2 | 1.8s | 55.4 | 146.1 | 6s | 364 (121) |");
+		expect(md).toContain("| cloud-pro (high) | 4 | 6s* | 44.9 | - | 40.7s | 1,765 (749) |");
+		expect(md).toContain("| Turn | Model | TTFT | tok/s | Duration | Output |");
+
+		await harness.pressKey("\x1b");
+		await harness.dispose();
+		harness = undefined;
+
+		/* Narrow viewport (48 cols -> Modal Card at minWidth 44 / innerWidth 40) keeps numeric columns unclipped. */
+		harness = await createInteractiveHarness({
+			theme: "dark",
+			cwd: projDir,
+			width: 48,
+			height: 32,
+			initialEntries: entries as never,
+		});
+		await openSlashWithoutWaiting(harness, "/stats");
+		const narrowScreen = harness.screen();
+		const narrowText = narrowScreen.text();
+		expect(narrowText).toContain("Step t/s");
+		expect(narrowText).toContain("Decode t/s");
+		const qwenRowHit = narrowScreen.findText("146.1")!;
+		expect(qwenRowHit).toBeDefined();
+		const qwenRowText = narrowScreen.rowText(qwenRowHit.row);
+		expect(qwenRowText).toContain("55.4");
+		expect(qwenRowText).toContain("146.1");
+		expect(qwenRowText).toContain("6s");
+		expect(qwenRowText.slice(qwenRowText.indexOf("55.4"))).not.toContain("…");
 	});
 });
