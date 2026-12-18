@@ -1,5 +1,6 @@
 import { convertToLlm, type ContextWithSystemEvent, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Message, ToolCall, Usage } from "@earendil-works/pi-ai";
+import { buildSideRequestStreamOptions } from "../../shared/side-request-options.ts";
 import type { Params } from "./schema.ts";
 
 export type Request = ContextWithSystemEvent["messages"];
@@ -39,7 +40,12 @@ export function explainer(ctx: ExtensionContext, params: Params, lastRequest: ()
     const request = lastRequest();
     if (!request) throw new Error("Explanations are unavailable.");
     const messages = explainMessages(convertToLlm(request), transcript.slice(cut), explainPrompt(params, index));
-    const stream = ctx.modelRegistry.streamSimple(model, { messages }, { signal, sessionId: ctx.sessionManager.getSessionId(), reasoning: ctx.thinkingLevel === "off" ? undefined : ctx.thinkingLevel });
+    const streamOptions = buildSideRequestStreamOptions(model, {
+      signal,
+      sessionId: ctx.sessionManager.getSessionId(),
+      reasoning: ctx.thinkingLevel === "off" ? undefined : ctx.thinkingLevel,
+    });
+    const stream = ctx.modelRegistry.streamSimple(model, { messages }, streamOptions);
     let text = "";
     for await (const event of stream) if (event.type === "text_delta") onText(text += event.delta);
     const message = await stream.result();

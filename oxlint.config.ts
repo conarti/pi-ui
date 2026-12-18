@@ -236,6 +236,7 @@ export default defineConfig({
 				"pi-ui/no-fresh-empty-render-lines": "error",
 				"pi-ui/no-tool-render-context-closure": "error",
 				"pi-ui/no-raw-session-history-clone": "error",
+				"pi-ui/isolated-side-requests": "error",
 				"pi-ui/core-ui-boundary": "error",
 				"pi-ui/max-code-line-length": ["error", { max: 140, tabWidth: 2, maxViolations: 0 }],
 			},

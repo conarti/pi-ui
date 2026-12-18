@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { normalizeContext } from "@earendil-works/pi-ai";
+import { normalizeContext, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import {
 	convertToLlm,
 	type ExtensionAPI,
@@ -14,6 +14,10 @@ import {
 	updatePiUiUserConfig,
 } from "../../shared/pi-ui-config.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
+import {
+	buildSideRequestStreamOptions,
+	canReusePrefixCacheForBackgroundSideRequest,
+} from "../../shared/side-request-options.ts";
 import { t } from "../../shared/i18n.ts";
 import {
 	getActiveComposerEditor,
@@ -123,6 +127,84 @@ function createSuggestionComposerHooks(state: {
 			return false;
 		},
 	};
+}
+
+function isSuggestionStreamBlocked(
+	controller: AbortController,
+	isEnabled: () => boolean,
+	ctx: ExtensionContext,
+): boolean {
+	const activeTui = resolveActiveTui();
+	return (
+		controller.signal.aborted ||
+		!isEnabled() ||
+		ctx.hasPendingMessages() ||
+		Boolean(activeTui && hasBlockingModalOverlay(activeTui))
+	);
+}
+
+interface BackgroundSuggestionParams {
+	readonly controller: AbortController;
+	readonly ctx: ExtensionContext;
+	readonly isEnabled: () => boolean;
+	readonly requestPrefix: readonly AgentMessage[];
+	readonly reply: AgentMessage;
+	readonly reasoning: SimpleStreamOptions["reasoning"];
+	readonly onAcceptedSuggestion: (text: string) => void;
+	readonly onFinally: () => void;
+}
+
+function launchBackgroundPromptSuggestion(params: BackgroundSuggestionParams): void {
+	const { controller, ctx, isEnabled, requestPrefix, reply, reasoning } = params;
+	const model = ctx.model;
+	if (!model) return;
+	const sessionId = ctx.sessionManager.getSessionId();
+	const suggestionPrompt: AgentMessage = {
+		role: "user",
+		content: [{ type: "text", text: PROMPT_SUGGESTION_INSTRUCTION }],
+		timestamp: Date.now(),
+	};
+
+	void (async () => {
+		try {
+			await Promise.resolve();
+			if (isSuggestionStreamBlocked(controller, isEnabled, ctx)) {
+				return;
+			}
+			const context = normalizeContext({
+				messages: convertToLlm([...requestPrefix, reply, suggestionPrompt]),
+			});
+			const streamOptions = buildSideRequestStreamOptions(model, {
+				reasoning,
+				maxTokens: 2000,
+				sessionId,
+				maxRetries: 0,
+				signal: controller.signal,
+			});
+			const answer = await ctx.modelRegistry
+				.streamSimple(model, context, streamOptions)
+				.result();
+
+			const postStreamTui = resolveActiveTui();
+			if (
+				controller.signal.aborted ||
+				!isEnabled() ||
+				answer.stopReason !== "stop" ||
+				(postStreamTui && hasBlockingModalOverlay(postStreamTui))
+			) {
+				return;
+			}
+			const cleaned = sanitizePromptSuggestion(
+				extractAssistantTextContent(answer.content),
+			);
+			if (!cleaned) return;
+			params.onAcceptedSuggestion(cleaned);
+		} catch {
+			/* Background prediction errors stay silent without user-facing notices */
+		} finally {
+			params.onFinally();
+		}
+	})();
 }
 
 export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
@@ -247,7 +329,15 @@ export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 		});
 
 		pi.on("agent_end", async (event, ctx: ExtensionContext) => {
-			if (!enabled || ctx.mode !== "tui" || !ctx.hasUI || !ctx.model) return;
+			if (
+				!enabled ||
+				ctx.mode !== "tui" ||
+				!ctx.hasUI ||
+				!ctx.model ||
+				!canReusePrefixCacheForBackgroundSideRequest(ctx.model)
+			) {
+				return;
+			}
 			const reply = event.messages.at(-1);
 			if (!reply || reply.role !== "assistant" || reply.stopReason !== "stop") return;
 			if (ctx.hasPendingMessages()) return;
@@ -258,67 +348,25 @@ export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 			const controller = new AbortController();
 			pendingController = controller;
 
-			const model = ctx.model;
 			const level = pi.getThinkingLevel();
-			const reasoning = model.reasoning && level !== "off" ? level : undefined;
-			const sessionId = ctx.sessionManager.getSessionId();
-			const requestPrefix = [...lastRequest];
-			const suggestionPrompt: AgentMessage = {
-				role: "user",
-				content: [{ type: "text", text: PROMPT_SUGGESTION_INSTRUCTION }],
-				timestamp: Date.now(),
-			};
-
-			/* Запрос запускается в фоне без await, но после микротаска повторно проверяет модалки, открытые в agent_end */
-			void (async () => {
-				try {
-					await Promise.resolve();
-					const activeTui = resolveActiveTui();
-					if (
-						controller.signal.aborted ||
-						!enabled ||
-						ctx.hasPendingMessages() ||
-						(activeTui && hasBlockingModalOverlay(activeTui))
-					) {
-						return;
-					}
-
-					const context = normalizeContext({
-						messages: convertToLlm([...requestPrefix, reply, suggestionPrompt]),
-					});
-					const answer = await ctx.modelRegistry
-						.streamSimple(model, context, {
-							reasoning,
-							maxTokens: 2000,
-							sessionId,
-							signal: controller.signal,
-						})
-						.result();
-
-					const postStreamTui = resolveActiveTui();
-					if (
-						controller.signal.aborted ||
-						!enabled ||
-						answer.stopReason !== "stop" ||
-						(postStreamTui && hasBlockingModalOverlay(postStreamTui))
-					) {
-						return;
-					}
-					const cleaned = sanitizePromptSuggestion(
-						extractAssistantTextContent(answer.content),
-					);
-					if (!cleaned) return;
-
+			const reasoning = ctx.model.reasoning && level !== "off" ? level : undefined;
+			launchBackgroundPromptSuggestion({
+				controller,
+				ctx,
+				isEnabled: () => enabled,
+				requestPrefix: [...lastRequest],
+				reply,
+				reasoning,
+				onAcceptedSuggestion: (cleaned) => {
 					activeSuggestion = cleaned;
 					requestRender();
-				} catch {
-					/* Ошибки фонового предсказания намеренно игнорируются без уведомлений */
-				} finally {
+				},
+				onFinally: () => {
 					if (pendingController === controller) {
 						pendingController = undefined;
 					}
-				}
-			})();
+				},
+			});
 		});
 	});
 }

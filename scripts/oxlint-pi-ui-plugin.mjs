@@ -1035,5 +1035,83 @@ export default {
 				};
 			},
 		},
+
+		"isolated-side-requests": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				const scopeStack = [];
+				const pushScope = () => scopeStack.push(new Set());
+				const popScope = () => scopeStack.pop();
+				const markSafeOptionsVar = (name) => {
+					if (scopeStack.length > 0) {
+						scopeStack[scopeStack.length - 1].add(name);
+					}
+				};
+				const isSafeOptionsVar = (name) => {
+					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
+						if (scopeStack[i].has(name)) return true;
+					}
+					return false;
+				};
+				const isSideOptionsBuilderCall = (expr) => {
+					const unwrapped = unwrapTypeAndParens(expr);
+					return (
+						unwrapped?.type === "CallExpression" &&
+						unwrapTypeAndParens(unwrapped.callee)?.type === "Identifier" &&
+						unwrapTypeAndParens(unwrapped.callee).name === "buildSideRequestStreamOptions"
+					);
+				};
+				const isModelRegistryStreamCallee = (callee) => {
+					if (!callee || callee.type !== "MemberExpression") return false;
+					const propName = getMemberPropertyName(callee);
+					if (propName === "streamSimple" || propName === "completeSimple") {
+						return true;
+					}
+					if (propName === "stream" || propName === "complete") {
+						const receiver = unwrapTypeAndParens(callee.object);
+						return (
+							(receiver?.type === "Identifier" && receiver.name === "modelRegistry") ||
+							(receiver?.type === "MemberExpression" &&
+								getMemberPropertyName(receiver) === "modelRegistry")
+						);
+					}
+					return false;
+				};
+				const message =
+					"build side LLM request options via buildSideRequestStreamOptions() from src/shared/side-request-options.ts so stateful conversation transports and message-thread continuations stay isolated (ADR-0010)";
+
+				return {
+					Program: pushScope,
+					"Program:exit": popScope,
+					BlockStatement: pushScope,
+					"BlockStatement:exit": popScope,
+					FunctionDeclaration: pushScope,
+					"FunctionDeclaration:exit": popScope,
+					FunctionExpression: pushScope,
+					"FunctionExpression:exit": popScope,
+					ArrowFunctionExpression: pushScope,
+					"ArrowFunctionExpression:exit": popScope,
+
+					VariableDeclarator(node) {
+						if (node.id?.type === "Identifier" && isSideOptionsBuilderCall(node.init)) {
+							markSafeOptionsVar(node.id.name);
+						}
+					},
+
+					CallExpression(node) {
+						const callee = unwrapTypeAndParens(node.callee);
+						if (!isModelRegistryStreamCallee(callee)) return;
+						const optionsArg = unwrapTypeAndParens(node.arguments?.[2]);
+						if (
+							isSideOptionsBuilderCall(optionsArg) ||
+							(optionsArg?.type === "Identifier" && isSafeOptionsVar(optionsArg.name))
+						) {
+							return;
+						}
+						context.report({ node, message });
+					},
+				};
+			},
+		},
 	},
 };
