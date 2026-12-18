@@ -367,7 +367,7 @@ interface CachedInsetList {
 	readonly source: readonly Component[];
 	readonly skipFlags: readonly boolean[];
 	readonly wrapped: Component[] | undefined;
-	readonly toolRevision: number;
+	toolRevision: number;
 }
 
 function matchesCachedInsetList(
@@ -383,11 +383,16 @@ function matchesCachedInsetList(
 		if (child !== cache.source[i]) return false;
 		if (
 			checkToolFlags &&
-			(kind === "editor" || child instanceof ToolExecutionComponent) &&
+			(kind === "editor" ||
+				child instanceof ToolExecutionComponent ||
+				child.constructor?.name === "ToolGroupComponent") &&
 			shouldSkipInset(child, kind, skipChildren) !== cache.skipFlags[i]
 		) {
 			return false;
 		}
+	}
+	if (checkToolFlags) {
+		cache.toolRevision = toolDisplayRevision;
 	}
 	return true;
 }

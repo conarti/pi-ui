@@ -4,6 +4,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import { createResponseMetricsRecorder } from "../src/features/context-inspector/step-recorder.js";
+import { ToolGroupComponent, type ToolGroupComponentOptions } from "../src/features/tool-calls/grouping.js";
 import { getActiveHostRuntime } from "../src/shared/host-runtime.js";
 import {
 	findChatContainer,
@@ -453,5 +454,61 @@ describe("Large session scroll, input, and /reload responsiveness", () => {
 				usage: { output: 25 },
 			})?.timeSinceUserMs,
 		).toBe(600);
+	});
+
+	it("refreshes cached InsetHostComponent wrapping for ToolGroupComponent when its first row switches between DensityLiveLines and native rendering on updateDisplay", async () => {
+		const harness = await createInteractiveHarness({
+			width: 120,
+			height: 36,
+			initialEntries: createResponsivenessSeedEntries(1),
+		});
+
+		try {
+			const chat = findChatContainer(harness.tui);
+			expect(chat).toBeDefined();
+			const row = chat!.children.find(
+				(child): child is ToolExecutionComponent => child instanceof ToolExecutionComponent,
+			);
+			expect(row).toBeDefined();
+
+			const internals = row as unknown as {
+				toolDefinition?: unknown;
+				callRendererComponent?: unknown;
+				resultRendererComponent?: unknown;
+				updateDisplay(): void;
+			};
+			const savedToolDefinition = internals.toolDefinition;
+			const savedCallRenderer = internals.callRendererComponent;
+			const savedResultRenderer = internals.resultRendererComponent;
+			const group = new ToolGroupComponent({
+				rows: [row as unknown as ToolGroupComponentOptions["rows"][number]],
+				members: [row],
+				slot: { expansion: { expanded: false, lastHostExpanded: false } },
+				draw: () => ["TOOL_GROUP_MARKER"],
+				onToggle: () => {},
+			});
+
+			chat!.children = [group];
+			const densityLines = chat!.render(120);
+			expect(densityLines[0]?.startsWith("TOOL_GROUP_MARKER")).toBe(true);
+
+			internals.toolDefinition = undefined;
+			internals.callRendererComponent = undefined;
+			internals.resultRendererComponent = undefined;
+			internals.updateDisplay();
+
+			const nativeLines = chat!.render(120);
+			expect(nativeLines[0]?.startsWith("  TOOL_GROUP_MARKER")).toBe(true);
+
+			internals.toolDefinition = savedToolDefinition;
+			internals.callRendererComponent = savedCallRenderer;
+			internals.resultRendererComponent = savedResultRenderer;
+			internals.updateDisplay();
+
+			const restoredDensityLines = chat!.render(120);
+			expect(restoredDensityLines[0]?.startsWith("TOOL_GROUP_MARKER")).toBe(true);
+		} finally {
+			await harness.dispose();
+		}
 	});
 });
