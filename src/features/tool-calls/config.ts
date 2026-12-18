@@ -22,9 +22,18 @@ import {
 } from "./types.ts";
 
 const CONFIG_FILE = "compact-tools.json";
-const TRUST_KEY = Symbol.for("pi-compact-tools.trust");
-const SESSION_OVERRIDE_KEY = Symbol.for("conarti.pi-ui.tool-style-override.v1");
-const LIVE_DENSITY_LISTENER_KEY = Symbol.for("conarti.pi-ui.live-density-listener.v1");
+const LEGACY_TRUST_KEY = Symbol.for("pi-compact-tools.trust");
+const LEGACY_SESSION_OVERRIDE_KEY = Symbol.for("conarti.pi-ui.tool-style-override.v1");
+const LEGACY_LIVE_DENSITY_LISTENER_KEY = Symbol.for("conarti.pi-ui.live-density-listener.v1");
+const TRUST_SLOT_KEY = Symbol.for("conarti.pi-ui.tool-trust.v2");
+const SESSION_OVERRIDE_SLOT_KEY = Symbol.for("conarti.pi-ui.tool-style-override.v2");
+const LIVE_DENSITY_LISTENER_SLOT_KEY = Symbol.for("conarti.pi-ui.live-density-listener.v2");
+const LEGACY_GROUPED_STYLES = new Set<unknown>([
+	"claude",
+	"codex",
+	"classic-rows",
+	"exploration-tail",
+]);
 
 export type ConfigScope = "global" | "project";
 export type LiveDensityListener = (preset: ToolDensity) => void;
@@ -67,44 +76,93 @@ function realDirectory(path: string): string {
 	}
 }
 
-interface TrustSlot {
-	entry?: { cwd: string; trusted: boolean };
+interface MigratedSlot<T> {
+	value?: T;
 }
 
-interface LiveDensityListenerSlot {
-	listener?: LiveDensityListener;
+function getMigratedSlot<T>(
+	slotKey: symbol,
+	legacyKey: symbol,
+	parseLegacy: (raw: unknown) => T | undefined,
+): MigratedSlot<T> {
+	return getGlobalSlot<MigratedSlot<T>>(slotKey, () => ({
+		value: parseLegacy(peekGlobalSlot<unknown>(legacyKey)),
+	}));
 }
 
-interface SessionOverrideSlot {
-	override?: SessionStyleOverride;
+function parseLegacyTrustEntry(raw: unknown): { cwd: string; trusted: boolean } | undefined {
+	if (!isObject(raw) || typeof raw.cwd !== "string" || typeof raw.trusted !== "boolean") {
+		return undefined;
+	}
+	return { cwd: realDirectory(raw.cwd), trusted: raw.trusted };
+}
+
+function parseLegacyLiveDensityListener(raw: unknown): LiveDensityListener | undefined {
+	return typeof raw === "function" ? (raw as LiveDensityListener) : undefined;
+}
+
+function parseLegacySessionOverride(raw: unknown): SessionStyleOverride | undefined {
+	if (!isObject(raw)) return undefined;
+	if (LEGACY_GROUPED_STYLES.has(raw.style)) {
+		return { style: "density", density: "grouped" };
+	}
+	if (raw.style === "off") {
+		return { style: "off" };
+	}
+	if (typeof raw.style === "string" && (TOOL_DENSITIES as readonly string[]).includes(raw.style)) {
+		return { style: "density", density: raw.style as ToolDensity };
+	}
+	if (raw.style === "density") {
+		if (typeof raw.density === "string" && (TOOL_DENSITIES as readonly string[]).includes(raw.density)) {
+			return { style: "density", density: raw.density as ToolDensity };
+		}
+		return { style: "density" };
+	}
+	return undefined;
 }
 
 export function rememberDirectoryTrust(cwd: string, trusted: boolean): void {
-	getGlobalSlot<TrustSlot>(TRUST_KEY, () => ({})).entry = {
+	getMigratedSlot(TRUST_SLOT_KEY, LEGACY_TRUST_KEY, parseLegacyTrustEntry).value = {
 		cwd: realDirectory(cwd),
 		trusted,
 	};
 }
 
 export function wasDirectoryTrusted(cwd: string): boolean {
-	const last = peekGlobalSlot<TrustSlot>(TRUST_KEY)?.entry;
+	const last = getMigratedSlot(TRUST_SLOT_KEY, LEGACY_TRUST_KEY, parseLegacyTrustEntry).value;
 	return last?.cwd === realDirectory(cwd) && last.trusted;
 }
 
 export function setLiveToolDensityListener(listener: LiveDensityListener | undefined): void {
-	getGlobalSlot<LiveDensityListenerSlot>(LIVE_DENSITY_LISTENER_KEY, () => ({})).listener = listener;
+	getMigratedSlot(
+		LIVE_DENSITY_LISTENER_SLOT_KEY,
+		LEGACY_LIVE_DENSITY_LISTENER_KEY,
+		parseLegacyLiveDensityListener,
+	).value = listener;
 }
 
 export function notifyLiveToolDensityChange(preset: ToolDensity): void {
-	peekGlobalSlot<LiveDensityListenerSlot>(LIVE_DENSITY_LISTENER_KEY)?.listener?.(preset);
+	getMigratedSlot(
+		LIVE_DENSITY_LISTENER_SLOT_KEY,
+		LEGACY_LIVE_DENSITY_LISTENER_KEY,
+		parseLegacyLiveDensityListener,
+	).value?.(preset);
 }
 
 export function getSessionStyleOverride(): SessionStyleOverride | undefined {
-	return peekGlobalSlot<SessionOverrideSlot>(SESSION_OVERRIDE_KEY)?.override;
+	return getMigratedSlot(
+		SESSION_OVERRIDE_SLOT_KEY,
+		LEGACY_SESSION_OVERRIDE_KEY,
+		parseLegacySessionOverride,
+	).value;
 }
 
 export function setSessionStyleOverride(override: SessionStyleOverride | undefined): void {
-	getGlobalSlot<SessionOverrideSlot>(SESSION_OVERRIDE_KEY, () => ({})).override = override;
+	getMigratedSlot(
+		SESSION_OVERRIDE_SLOT_KEY,
+		LEGACY_SESSION_OVERRIDE_KEY,
+		parseLegacySessionOverride,
+	).value = override;
 }
 
 export function isToolDensityValue(value: DisplayStyle): value is ToolDensity {
@@ -205,13 +263,6 @@ function parseCustomTools(
 	}
 	return result;
 }
-
-const LEGACY_GROUPED_STYLES = new Set<unknown>([
-	"claude",
-	"codex",
-	"classic-rows",
-	"exploration-tail",
-]);
 
 function resolveStyleAndDensity(
 	base: Pick<CompactToolsConfig, "style" | "density">,

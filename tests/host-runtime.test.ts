@@ -735,4 +735,83 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		await harness.submitInput("/silent off");
 		expect(harness.screen().findText("ANCHOR_SENTINEL_ROW_A")?.row).toBe(silentAnchorRow);
 	});
+
+	it("hydrates legacy v1 global slot state across in-process reload without mutating frozen v1 objects", async () => {
+		const {
+			getSessionStyleOverride,
+			loadEffectiveConfig,
+			notifyLiveToolDensityChange,
+			rememberDirectoryTrust,
+			setLiveToolDensityListener,
+			setSessionStyleOverride,
+			wasDirectoryTrusted,
+		} = await import("../src/features/tool-calls/config.ts");
+		const store = globalThis as Record<symbol, unknown>;
+		const legacyOverrideKey = Symbol.for("conarti.pi-ui.tool-style-override.v1");
+		const v2OverrideKey = Symbol.for("conarti.pi-ui.tool-style-override.v2");
+		const legacyTrustKey = Symbol.for("pi-compact-tools.trust");
+		const v2TrustKey = Symbol.for("conarti.pi-ui.tool-trust.v2");
+		const legacyListenerKey = Symbol.for("conarti.pi-ui.live-density-listener.v1");
+		const v2ListenerKey = Symbol.for("conarti.pi-ui.live-density-listener.v2");
+		const trustDir = createProjectDir({});
+
+		const clearSlots = (): void => {
+			delete store[legacyOverrideKey];
+			delete store[v2OverrideKey];
+			delete store[legacyTrustKey];
+			delete store[v2TrustKey];
+			delete store[legacyListenerKey];
+			delete store[v2ListenerKey];
+		};
+
+		try {
+			clearSlots();
+
+			const frozenClaudeOverride = Object.freeze({ style: "claude" });
+			store[legacyOverrideKey] = frozenClaudeOverride;
+			expect(getSessionStyleOverride()).toEqual({ style: "density", density: "grouped" });
+			expect(loadEffectiveConfig()).toMatchObject({ style: "density", density: "grouped" });
+
+			setSessionStyleOverride(undefined);
+			expect(store[legacyOverrideKey]).toBe(frozenClaudeOverride);
+			expect(getSessionStyleOverride()).toBeUndefined();
+
+			setSessionStyleOverride({ style: "density", density: "detailed" });
+			expect(getSessionStyleOverride()).toEqual({ style: "density", density: "detailed" });
+			expect(loadEffectiveConfig()).toMatchObject({ style: "density", density: "detailed" });
+
+			delete store[v2OverrideKey];
+			const frozenCompactOverride = Object.freeze({ style: "density", density: "compact" });
+			store[legacyOverrideKey] = frozenCompactOverride;
+			expect(getSessionStyleOverride()).toEqual({ style: "density", density: "compact" });
+			expect(loadEffectiveConfig()).toMatchObject({ style: "density", density: "compact" });
+
+			delete store[v2OverrideKey];
+			store[legacyOverrideKey] = Object.freeze({ style: "off" });
+			expect(getSessionStyleOverride()).toEqual({ style: "off" });
+			expect(loadEffectiveConfig().style).toBe("off");
+
+			const frozenTrust = Object.freeze({ cwd: trustDir, trusted: true });
+			store[legacyTrustKey] = frozenTrust;
+			expect(wasDirectoryTrusted(trustDir)).toBe(true);
+			rememberDirectoryTrust(trustDir, false);
+			expect(store[legacyTrustKey]).toBe(frozenTrust);
+			expect(wasDirectoryTrusted(trustDir)).toBe(false);
+
+			const listenerCalls: string[] = [];
+			const legacyListener = (preset: string): void => {
+				listenerCalls.push(preset);
+			};
+			store[legacyListenerKey] = legacyListener;
+			notifyLiveToolDensityChange("compact");
+			expect(listenerCalls).toEqual(["compact"]);
+			setLiveToolDensityListener(undefined);
+			notifyLiveToolDensityChange("grouped");
+			expect(listenerCalls).toEqual(["compact"]);
+		} finally {
+			clearSlots();
+			setSessionStyleOverride(undefined);
+			setLiveToolDensityListener(undefined);
+		}
+	});
 });
