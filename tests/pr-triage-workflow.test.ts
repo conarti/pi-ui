@@ -339,5 +339,26 @@ describe("PR triage collector & adversarial DECLINE verification", () => {
 		expect(normalized.botReviewStatus.hasCompletedCodeRabbitReview).toBe(false);
 		expect(normalized.botReviewStatus.coderabbitInProgressComment).toBe(true);
 		expect(normalized.botReviewStatus.coderabbitTriggerCommentId).toBe(4201);
+
+		expect(
+			checkReviewedPullRequestGate(ROOT_DIR, {
+				targetBranch: "main",
+				branch: "chore/test",
+				headSha: "abc1234",
+				allowDirectMerge: false,
+				pullRequest: {
+					number: 83,
+					state: "OPEN",
+					isDraft: false,
+					headRefOid: "abc1234",
+					checks: [
+						{ name: "check", isRunning: false, isFailed: false, isSuccess: true, isBot: false },
+						{ name: "CodeRabbit", isRunning: false, isFailed: false, isSkipped: true, isBot: true },
+					],
+					hasSubstantiveBotReview: true,
+					unresolvedThreadCount: 0,
+				},
+			}),
+		).toEqual([]);
 	});
 });

@@ -442,7 +442,9 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		? Date.parse(coderabbitTriggerComment.createdAt)
 		: null;
 
-	const botReviews = reviews.filter((r) => BOT_NAME_RE.test(r.author));
+	const isSubstantiveReview = (r) =>
+		r.state === "APPROVED" || r.state === "CHANGES_REQUESTED" || r.bodyPreview.length > 0;
+	const botReviews = reviews.filter((r) => BOT_NAME_RE.test(r.author) && isSubstantiveReview(r));
 	const botReviewsOnHead = botReviews.filter((r) => r.onHeadCommit);
 	const hasCompletedCodeRabbitReview = botReviews.some((r) => /coderabbit/i.test(r.author));
 	const coderabbitReviewedHead =

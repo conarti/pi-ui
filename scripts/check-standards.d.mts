@@ -49,6 +49,7 @@ export interface ReviewedPullRequestCheckSnapshot {
 		isBot?: boolean;
 	}>;
 	unresolvedThreadCount?: number;
+	hasSubstantiveBotReview?: boolean;
 	hasMoreChecks?: boolean;
 	hasMoreReviewThreads?: boolean;
 }

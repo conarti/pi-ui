@@ -417,6 +417,13 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
           pageInfo { hasNextPage endCursor }
           nodes { isResolved }
         }
+        reviews(last: 40) {
+          nodes {
+            state
+            body
+            author { login }
+          }
+        }
       }
     }
   }
@@ -521,6 +528,17 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 		threadsCursor = conn?.pageInfo?.endCursor ?? null;
 	}
 
+	const hasSubstantiveBotReview = (node.reviews?.nodes ?? []).some((r) => {
+		const author = r?.author?.login ?? "";
+		if (!REVIEW_BOT_CHECK_RE.test(author)) return false;
+		const state = String(r?.state ?? "").toUpperCase();
+		return (
+			state === "APPROVED" ||
+			state === "CHANGES_REQUESTED" ||
+			String(r?.body ?? "").trim().length > 0
+		);
+	});
+
 	return {
 		number: node.number,
 		state: node.state,
@@ -528,6 +546,7 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 		headRefOid: node.headRefOid ?? "",
 		checks,
 		unresolvedThreadCount,
+		hasSubstantiveBotReview,
 		hasMoreChecks,
 		hasMoreReviewThreads,
 	};
@@ -638,9 +657,9 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 			);
 		}
 	}
-	if (requireBotCheck && botChecks.length === 0) {
+	if (requireBotCheck && botChecks.length === 0 && !pr.hasSubstantiveBotReview) {
 		errors.push(
-			`PR #${pr.number} has no registered review-bot checks yet; wait for review-bot check registration and run subagent "pr-triage" before merging`,
+			`PR #${pr.number} has no registered review-bot checks or substantive bot reviews yet; wait for review-bot completion and run subagent "pr-triage" before merging`,
 		);
 	}
 
