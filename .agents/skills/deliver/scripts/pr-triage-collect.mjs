@@ -139,6 +139,8 @@ export function inferAcceptanceDir(headRefName, explicitDir) {
 export function parseMergeConfidenceGrade(text) {
 	if (typeof text !== "string" || !text) return null;
 	const patterns = [
+		/\bTier\s+\*{0,2}`?([SABCDF])`?\*{0,2}\b/i,
+		/\|\s*[^|\n]*\*\*([SABCDF])\*\*\s*·/,
 		/merge confidence(?:\s+grade)?\s*[:|-]?\s*\*{0,2}`?([SABCDF])`?\*{0,2}\b/i,
 		/\bgrade\s*[:|-]\s*\*{0,2}`?([SABCDF])`?\*{0,2}\b/i,
 	];
@@ -238,6 +240,12 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			bodyPreview: String(c.body ?? "").trim().slice(0, 600),
 		}));
 
+	const coderabbitSkippedAutoReview = (prNode.comments?.nodes ?? []).some(
+		(c) =>
+			/coderabbit/i.test(c.author?.login ?? "") &&
+			/skip review by coderabbit\.ai|fewer than 10 stars/i.test(c.body ?? ""),
+	);
+
 	const botReviews = reviews.filter((r) => BOT_NAME_RE.test(r.author));
 
 	const unresolvedThreads = (prNode.reviewThreads?.nodes ?? [])
@@ -291,6 +299,7 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		},
 		botReviewStatus: {
 			checkStatus: botChecks.status,
+			coderabbitSkippedAutoReview,
 			runningBotChecks: botChecks.running,
 			failedBotChecks: botChecks.failed,
 			botReviewsOnHead: botReviews.filter((r) => r.onHeadCommit),

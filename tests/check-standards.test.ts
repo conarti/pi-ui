@@ -11,6 +11,7 @@ import {
 	checkBugfixTestLock,
 	checkHostPiVersionParity,
 	checkRepositoryStandards,
+	checkReviewedPullRequestGate,
 	hasBugfixCommitsInRange,
 	isBugfixCommitSubject,
 	parseBugfixTestDiffViolations,
@@ -795,5 +796,111 @@ describe("static analysis and repository guardrails", () => {
 		} finally {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
+	});
+
+	it("blocks wt pre-merge until a non-draft GitHub PR at HEAD passes CI, finishes bot checks, and resolves all review threads", () => {
+		const baseOpts = {
+			targetBranch: "main",
+			branch: "fix/sample-bug",
+			headSha: "c90b6e3c27a548ea75d4419eddf0a1d512d63035",
+			allowDirectMerge: false,
+		};
+
+		expect(
+			checkReviewedPullRequestGate(ROOT_DIR, { ...baseOpts, pullRequest: null })[0],
+		).toContain('has no GitHub PR targeting "main"');
+
+		expect(
+			checkReviewedPullRequestGate(ROOT_DIR, {
+				...baseOpts,
+				allowDirectMerge: true,
+				pullRequest: null,
+			}),
+		).toEqual([]);
+
+		expect(
+			checkReviewedPullRequestGate(ROOT_DIR, {
+				...baseOpts,
+				branch: "main",
+				pullRequest: null,
+			}),
+		).toEqual([]);
+
+		const draftErrors = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: true,
+				headRefOid: baseOpts.headSha,
+				checks: [],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(draftErrors.some((e) => e.includes("still a Draft"))).toBe(true);
+
+		const staleHeadErrors = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: "1111111111111111111111111111111111111111",
+				checks: [],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(staleHeadErrors.some((e) => e.includes("differs from local HEAD"))).toBe(true);
+
+		const runningBotAndThreads = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [
+					{ name: "check", isRunning: false, isFailed: false, isBot: false },
+					{ name: "Appwrite", isRunning: true, isFailed: false, isBot: true },
+				],
+				unresolvedThreadCount: 2,
+			},
+		});
+		expect(runningBotAndThreads.some((e) => e.includes("running CI or review-bot check(s) (Appwrite)"))).toBe(
+			true,
+		);
+		expect(runningBotAndThreads.some((e) => e.includes("2 unresolved review thread(s)"))).toBe(
+			true,
+		);
+
+		const failedCi = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [{ name: "check", isRunning: false, isFailed: true, isBot: false }],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(failedCi.some((e) => e.includes("failing CI check(s) (check)"))).toBe(true);
+
+		expect(
+			checkReviewedPullRequestGate(ROOT_DIR, {
+				...baseOpts,
+				pullRequest: {
+					number: 82,
+					state: "OPEN",
+					isDraft: false,
+					headRefOid: baseOpts.headSha,
+					checks: [
+						{ name: "check", isRunning: false, isFailed: false, isBot: false },
+						{ name: "Appwrite", isRunning: false, isFailed: true, isBot: true },
+					],
+					unresolvedThreadCount: 0,
+				},
+			}),
+		).toEqual([]);
 	});
 });

@@ -130,14 +130,14 @@ If a correct seam exists:
    - repeat-touch hotspot check: run `git log -n 10 --oneline -- <touched-slice>`; if this is the 2nd+ `fix:` in the same feature slice recently, surface that hotspot to the user in Phase 6 and suggest a targeted `/retro <slice>` audit + separate `refactor:` pass rather than stacking more patches.
 6. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
 
-## Phase 6: Cleanup
+## Phase 6: Cleanup & PR Triage
 
-Required before declaring done:
+Required before proposing a merge into `main`:
 
 - [ ] Original repro no longer reproduces (re-run the Phase 1 loop)
 - [ ] Regression test passes and `npm run check:bugfix` succeeds (or absence of seam is documented)
 - [ ] Post-fix simplify pass completed: dead code removed, any new `hookMethod`/host-internal cast or repeated-hotspot (`2+` recent `fix:` in the same slice) reported explicitly to the user
-- [ ] All `[DEBUG-...]` instrumentation removed (`grep` the prefix)
-- [ ] Throwaway prototypes deleted (or moved to a clearly-marked debug location)
-- [ ] The hypothesis that turned out correct is stated in the commit / PR message, so the next debugger learns
-- [ ] Systemic guardrail proposal presented to the user (never applied silently): state in 1-2 sentences whether this bug class can be caught globally by a frame invariant in `tests/harness/frame-invariants.ts` (`ADR-0009`) or an AST/boundary rule in `oxlint.config.ts` (`ADR-0010`), and wait for explicit user approval before adding it
+- [ ] All `[DEBUG-...]` instrumentation and temporary `tests/.scratch/*` files removed
+- [ ] Confirmed root-cause hypothesis stated in the commit and PR summary
+- [ ] Systemic guardrail checkpoint (never applied silently, and asked **before** offering any merge): state in 1–2 sentences whether this bug class can be caught globally by a frame invariant in `tests/harness/frame-invariants.ts` (`ADR-0009`) or an AST/boundary rule in `oxlint.config.ts` (`ADR-0010`), and confirm whether to include it on the branch before opening the PR (when an approved guardrail commit touches `tests/harness/` on a `fix:`-titled PR, commit it separately as `test(harness): ...` and attach `--label allow-harness-edits` on the PR)
+- [ ] PR + external review bots + `pr-triage` (`0/2`) completed: write `/tmp/pi-ui-acceptance-<slug>/{spec-brief.md,proof.md}` (validated with `node .agents/skills/deliver/scripts/verify-proof.mjs --dir /tmp/pi-ui-acceptance-<slug> --worktree "$PWD"`), `git push -u origin HEAD`, open/update the GitHub PR (`gh pr create --base main --body-file ...`), and run `subagent` `agent: "pr-triage"` (`0/2`). Offer to merge into `main` only after `pr-triage` returns `READY` (or surfaces `AUTHOR_DECISION`)

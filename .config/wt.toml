@@ -18,6 +18,7 @@ fi
 """
 
 [pre-merge]
+pr-review = "node scripts/check-standards.mjs --require-reviewed-pr {{ target }}"
 lint = "npm run lint"
 bugfix-lock = "node scripts/check-standards.mjs --bugfix-pr {{ target }}"
 typecheck = "npm run typecheck"

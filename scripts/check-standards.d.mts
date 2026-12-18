@@ -35,4 +35,27 @@ export function checkHostPiVersionParity(options?: {
 	expectedVersion?: string;
 	allowDrift?: boolean;
 }): string[];
+export interface ReviewedPullRequestCheckSnapshot {
+	number: number;
+	state: string;
+	isDraft?: boolean;
+	headRefOid?: string;
+	checks?: Array<{
+		name: string;
+		isRunning: boolean;
+		isFailed: boolean;
+		isBot?: boolean;
+	}>;
+	unresolvedThreadCount?: number;
+}
+export function checkReviewedPullRequestGate(
+	rootDir?: string,
+	options?: {
+		targetBranch?: string;
+		branch?: string;
+		headSha?: string;
+		allowDirectMerge?: boolean;
+		pullRequest?: ReviewedPullRequestCheckSnapshot | null;
+	},
+): string[];
 export function checkRepositoryStandards(rootDir?: string): string[];

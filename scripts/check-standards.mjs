@@ -333,6 +333,200 @@ export function checkBugfixTestLock(rootDir = ROOT_DIR, options = {}) {
 	return errors;
 }
 
+const REVIEW_BOT_CHECK_RE = /appwrite|coderabbit|copilot|qodo|codium|greptile|bugbot|claude|cursor/i;
+
+function fetchBranchPullRequestSnapshot(rootDir, branch, targetBranch) {
+	const repoRaw = execFileSync("gh", ["repo", "view", "--json", "nameWithOwner"], {
+		cwd: rootDir,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	const { nameWithOwner } = JSON.parse(repoRaw);
+	const [owner, repo] = String(nameWithOwner).split("/");
+	const query = `
+query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(
+      headRefName: $headRefName,
+      baseRefName: $baseRefName,
+      states: [OPEN, MERGED],
+      orderBy: { field: UPDATED_AT, direction: DESC },
+      first: 1
+    ) {
+      nodes {
+        number
+        state
+        isDraft
+        headRefOid
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                contexts(first: 100) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { name status conclusion }
+                    ... on StatusContext { context state }
+                  }
+                }
+              }
+            }
+          }
+        }
+        reviewThreads(first: 100) {
+          nodes { isResolved }
+        }
+      }
+    }
+  }
+}`;
+	const raw = execFileSync(
+		"gh",
+		[
+			"api",
+			"graphql",
+			"-f",
+			`query=${query}`,
+			"-f",
+			`owner=${owner}`,
+			"-f",
+			`repo=${repo}`,
+			"-f",
+			`headRefName=${branch}`,
+			"-f",
+			`baseRefName=${targetBranch}`,
+		],
+		{ cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+	);
+	const node = JSON.parse(raw)?.data?.repository?.pullRequests?.nodes?.[0];
+	if (!node) return null;
+
+	const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
+	const checks = [];
+	for (const ctx of contexts) {
+		if (!ctx || typeof ctx !== "object") continue;
+		if (ctx.__typename === "CheckRun") {
+			const name = ctx.name ?? "unknown";
+			const rawStatus = String(ctx.status ?? "").toUpperCase();
+			const conclusion = ctx.conclusion ? String(ctx.conclusion).toUpperCase() : null;
+			const isRunning = rawStatus !== "COMPLETED";
+			const isFailed =
+				!isRunning &&
+				conclusion !== null &&
+				!["SUCCESS", "NEUTRAL", "SKIPPED"].includes(conclusion);
+			checks.push({ name, isRunning, isFailed, isBot: REVIEW_BOT_CHECK_RE.test(name) });
+		} else if (ctx.__typename === "StatusContext") {
+			const name = ctx.context ?? "unknown";
+			const rawState = String(ctx.state ?? "").toUpperCase();
+			const isRunning = rawState === "PENDING" || rawState === "EXPECTED";
+			const isFailed = rawState === "FAILURE" || rawState === "ERROR";
+			checks.push({ name, isRunning, isFailed, isBot: REVIEW_BOT_CHECK_RE.test(name) });
+		}
+	}
+
+	const unresolvedThreadCount = (node.reviewThreads?.nodes ?? []).filter(
+		(t) => !t.isResolved,
+	).length;
+
+	return {
+		number: node.number,
+		state: node.state,
+		isDraft: Boolean(node.isDraft),
+		headRefOid: node.headRefOid ?? "",
+		checks,
+		unresolvedThreadCount,
+	};
+}
+
+/**
+ * Blocks local `wt merge` until the worktree branch has an open (or already merged)
+ * GitHub PR at local `HEAD` with completed CI & review-bot check runs, green CI,
+ * and zero unresolved review threads (`ALLOW_DIRECT_MERGE=1` bypasses on explicit user request).
+ */
+export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
+	const allowDirectMerge = options.allowDirectMerge ?? process.env.ALLOW_DIRECT_MERGE === "1";
+	if (allowDirectMerge) return [];
+
+	const targetBranch = String(options.targetBranch ?? "main").replace(/^origin\//, "");
+	const branch =
+		options.branch ??
+		execFileSync("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+			cwd: rootDir,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		}).trim();
+	if (!branch || branch === targetBranch) return [];
+
+	const headSha =
+		options.headSha ??
+		execFileSync("git", ["rev-parse", "HEAD"], {
+			cwd: rootDir,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		}).trim();
+
+	let pr;
+	try {
+		pr =
+			options.pullRequest !== undefined
+				? options.pullRequest
+				: fetchBranchPullRequestSnapshot(rootDir, branch, targetBranch);
+	} catch (err) {
+		const msg = err?.stderr ? String(err.stderr).trim() : String(err?.message ?? err);
+		return [
+			`Unable to verify GitHub PR review state for branch "${branch}" (${msg}); ensure gh is authenticated or set ALLOW_DIRECT_MERGE=1 when explicitly requested by the user`,
+		];
+	}
+
+	if (!pr) {
+		return [
+			`Direct merge blocked: branch "${branch}" has no GitHub PR targeting "${targetBranch}". Push the branch, open a PR with /tmp/pi-ui-acceptance-<slug>/proof.md, and run subagent "pr-triage" before merging (or set ALLOW_DIRECT_MERGE=1 when explicitly requested by the user)`,
+		];
+	}
+
+	if (String(pr.state).toUpperCase() === "MERGED") {
+		return [];
+	}
+
+	const errors = [];
+	if (pr.isDraft) {
+		errors.push(
+			`PR #${pr.number} is still a Draft; mark it ready ("gh pr ready ${pr.number}") and complete external bot review + subagent "pr-triage" before merging`,
+		);
+	}
+	if (pr.headRefOid && headSha && pr.headRefOid !== headSha) {
+		errors.push(
+			`PR #${pr.number} HEAD (${pr.headRefOid.slice(0, 7)}) differs from local HEAD (${headSha.slice(0, 7)}); push the latest commits and re-run subagent "pr-triage" before merging`,
+		);
+	}
+
+	const checks = pr.checks ?? [];
+	const runningChecks = checks.filter((c) => c.isRunning).map((c) => c.name);
+	if (runningChecks.length > 0) {
+		errors.push(
+			`PR #${pr.number} still has running CI or review-bot check(s) (${runningChecks.join(", ")}); wait and complete subagent "pr-triage" before merging`,
+		);
+	}
+
+	const failedCiChecks = checks
+		.filter((c) => !c.isRunning && c.isFailed && !(c.isBot ?? REVIEW_BOT_CHECK_RE.test(c.name)))
+		.map((c) => c.name);
+	if (failedCiChecks.length > 0) {
+		errors.push(
+			`PR #${pr.number} has failing CI check(s) (${failedCiChecks.join(", ")}); fix via worker and re-run subagent "pr-triage" before merging`,
+		);
+	}
+
+	const unresolved = Number(pr.unresolvedThreadCount ?? 0);
+	if (unresolved > 0) {
+		errors.push(
+			`PR #${pr.number} has ${unresolved} unresolved review thread(s); run subagent "pr-triage" to fix or resolve them before merging`,
+		);
+	}
+
+	return errors;
+}
+
 /**
  * Verifies exact semver parity between the installed global Pi host and CI's
  * pinned `EXPECTED_PI_HOST_VERSION` so local runs never silently depend on
@@ -451,6 +645,16 @@ if (isMain) {
 				prTitle,
 				allowTestEdits,
 				allowHarnessEdits,
+			}),
+		);
+	}
+	const reviewedPrTarget = readArgValue("--require-reviewed-pr");
+	if (reviewedPrTarget || args.includes("--require-reviewed-pr")) {
+		errors.push(
+			...checkReviewedPullRequestGate(ROOT_DIR, {
+				targetBranch: reviewedPrTarget ?? "main",
+				allowDirectMerge:
+					args.includes("--allow-direct-merge") || process.env.ALLOW_DIRECT_MERGE === "1",
 			}),
 		);
 	}

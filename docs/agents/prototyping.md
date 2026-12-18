@@ -33,4 +33,4 @@ Use `LOGIC.md` as-is: a single self-contained HTML file opened by double-click w
 
 ## Cleanup
 
-Fold only the validated decision into `main` (never leave `/proto` switchers or losing variants in `main`), and commit the full multi-variant prototype to a `prototype/<name>` branch referenced from the implementation issue.
+Ship only the validated decision through a normal PR branch targeting `main` (never leave `/proto` switchers or losing variants in production code), and commit the full multi-variant prototype to a `prototype/<name>` branch referenced from the implementation issue.
