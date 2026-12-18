@@ -83,6 +83,9 @@ query($owner: String!, $repo: String!, $pr: Int!) {
         }
       }
       reviewThreads(first: 100) {
+        pageInfo {
+          hasNextPage
+        }
         nodes {
           id
           isResolved
@@ -307,6 +310,7 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			recentBotComments: botIssueComments.slice(-3),
 		},
 		unresolvedThreads,
+		hasMoreReviewThreads: Boolean(prNode.reviewThreads?.pageInfo?.hasNextPage),
 		acceptance,
 	};
 }
@@ -341,16 +345,22 @@ function fetchPrSnapshot(prNumber, options = {}) {
 async function waitForChecksAndBots(prNumber, options = {}) {
 	const timeoutMs = Number(options.timeoutSec ?? 150) * 1000;
 	const pollMs = Number(options.pollSec ?? 10) * 1000;
-	const deadline = Date.now() + timeoutMs;
+	const graceMs = Number(options.graceSec ?? 20) * 1000;
+	const startedAt = Date.now();
+	const deadline = startedAt + timeoutMs;
 
 	while (true) {
 		const snapshot = fetchPrSnapshot(prNumber, options);
 		if (snapshot.ci.status === "failed") {
 			return { status: "ci_failed", snapshot };
 		}
+		const inGracePeriod = Date.now() - startedAt < graceMs;
+		const waitingForRegistration =
+			inGracePeriod &&
+			(snapshot.ci.status === "none" || snapshot.botReviewStatus.checkStatus === "none");
 		const ciDone = snapshot.ci.status === "success" || snapshot.ci.status === "none";
 		const botsDone = snapshot.botReviewStatus.checkStatus !== "running";
-		if (ciDone && botsDone) {
+		if (!waitingForRegistration && ciDone && botsDone) {
 			return { status: "settled", snapshot };
 		}
 		if (Date.now() + pollMs > deadline) {
@@ -423,6 +433,7 @@ if (isMain) {
 			acceptanceDir,
 			timeoutSec: Number(readFlag("--timeout-sec") ?? 150),
 			pollSec: Number(readFlag("--poll-sec") ?? 10),
+			graceSec: Number(readFlag("--grace-sec") ?? 20),
 		});
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 	} else if (subcommand === "reply-and-resolve") {

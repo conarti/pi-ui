@@ -334,6 +334,19 @@ export function checkBugfixTestLock(rootDir = ROOT_DIR, options = {}) {
 }
 
 const REVIEW_BOT_CHECK_RE = /appwrite|coderabbit|copilot|qodo|codium|greptile|bugbot|claude|cursor/i;
+const MAX_REVIEW_THREAD_PAGES = 5;
+
+const REVIEW_THREADS_PAGE_QUERY = `
+query($owner: String!, $repo: String!, $pr: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved }
+      }
+    }
+  }
+}`;
 
 function fetchBranchPullRequestSnapshot(rootDir, branch, targetBranch) {
 	const repoRaw = execFileSync("gh", ["repo", "view", "--json", "nameWithOwner"], {
@@ -363,6 +376,7 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
             commit {
               statusCheckRollup {
                 contexts(first: 100) {
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
@@ -374,6 +388,7 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
           }
         }
         reviewThreads(first: 100) {
+          pageInfo { hasNextPage endCursor }
           nodes { isResolved }
         }
       }
@@ -401,7 +416,9 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 	const node = JSON.parse(raw)?.data?.repository?.pullRequests?.nodes?.[0];
 	if (!node) return null;
 
-	const contexts = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
+	const contextsConn = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
+	const contexts = contextsConn?.nodes ?? [];
+	const hasMoreChecks = Boolean(contextsConn?.pageInfo?.hasNextPage);
 	const checks = [];
 	for (const ctx of contexts) {
 		if (!ctx || typeof ctx !== "object") continue;
@@ -424,9 +441,38 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 		}
 	}
 
-	const unresolvedThreadCount = (node.reviewThreads?.nodes ?? []).filter(
+	let unresolvedThreadCount = (node.reviewThreads?.nodes ?? []).filter(
 		(t) => !t.isResolved,
 	).length;
+	let hasMoreReviewThreads = Boolean(node.reviewThreads?.pageInfo?.hasNextPage);
+	let threadsCursor = node.reviewThreads?.pageInfo?.endCursor ?? null;
+	let extraPages = 0;
+
+	while (hasMoreReviewThreads && threadsCursor && extraPages < MAX_REVIEW_THREAD_PAGES) {
+		extraPages += 1;
+		const pageRaw = execFileSync(
+			"gh",
+			[
+				"api",
+				"graphql",
+				"-f",
+				`query=${REVIEW_THREADS_PAGE_QUERY}`,
+				"-f",
+				`owner=${owner}`,
+				"-f",
+				`repo=${repo}`,
+				"-F",
+				`pr=${node.number}`,
+				"-f",
+				`after=${threadsCursor}`,
+			],
+			{ cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+		);
+		const conn = JSON.parse(pageRaw)?.data?.repository?.pullRequest?.reviewThreads;
+		unresolvedThreadCount += (conn?.nodes ?? []).filter((t) => !t.isResolved).length;
+		hasMoreReviewThreads = Boolean(conn?.pageInfo?.hasNextPage);
+		threadsCursor = conn?.pageInfo?.endCursor ?? null;
+	}
 
 	return {
 		number: node.number,
@@ -435,6 +481,8 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 		headRefOid: node.headRefOid ?? "",
 		checks,
 		unresolvedThreadCount,
+		hasMoreChecks,
+		hasMoreReviewThreads,
 	};
 }
 
@@ -485,6 +533,13 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 	}
 
 	if (String(pr.state).toUpperCase() === "MERGED") {
+		if (!pr.headRefOid || (headSha && pr.headRefOid !== headSha)) {
+			const prShaLabel = pr.headRefOid ? pr.headRefOid.slice(0, 7) : "unknown";
+			const localShaLabel = headSha ? headSha.slice(0, 7) : "unknown";
+			return [
+				`Local HEAD (${localShaLabel}) has unreviewed commits beyond merged PR #${pr.number} (${prShaLabel}); open a new PR and run subagent "pr-triage" before merging`,
+			];
+		}
 		return [];
 	}
 
@@ -500,7 +555,34 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 		);
 	}
 
+	if (pr.hasMoreChecks) {
+		errors.push(
+			`PR #${pr.number} has truncated status checks (>100 checks); cannot verify all CI and review-bot checks safely`,
+		);
+	}
+	if (pr.hasMoreReviewThreads) {
+		errors.push(
+			`PR #${pr.number} has truncated review threads (more pages remain); cannot verify all review threads are resolved`,
+		);
+	}
+
+	const isBotCheck = (c) => c.isBot ?? REVIEW_BOT_CHECK_RE.test(c.name);
 	const checks = pr.checks ?? [];
+	const ciChecks = checks.filter((c) => !isBotCheck(c));
+	const botChecks = checks.filter((c) => isBotCheck(c));
+	const requireBotCheck = options.requireBotCheck !== false;
+
+	if (ciChecks.length === 0) {
+		errors.push(
+			`PR #${pr.number} has no registered GitHub Actions CI checks yet; wait for CI check registration and run subagent "pr-triage" before merging`,
+		);
+	}
+	if (requireBotCheck && botChecks.length === 0) {
+		errors.push(
+			`PR #${pr.number} has no registered review-bot checks yet; wait for review-bot check registration and run subagent "pr-triage" before merging`,
+		);
+	}
+
 	const runningChecks = checks.filter((c) => c.isRunning).map((c) => c.name);
 	if (runningChecks.length > 0) {
 		errors.push(
@@ -508,8 +590,8 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 		);
 	}
 
-	const failedCiChecks = checks
-		.filter((c) => !c.isRunning && c.isFailed && !(c.isBot ?? REVIEW_BOT_CHECK_RE.test(c.name)))
+	const failedCiChecks = ciChecks
+		.filter((c) => !c.isRunning && c.isFailed)
 		.map((c) => c.name);
 	if (failedCiChecks.length > 0) {
 		errors.push(

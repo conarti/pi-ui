@@ -16,10 +16,17 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every r
    ```bash
    node .agents/skills/deliver/scripts/pr-triage-collect.mjs collect --pr <number>
    ```
-3. Audit PR formatting and acceptance artifacts (`acceptance.issues`):
+3. **Wait for freshly pushed checks & incremental bot reviews first:** if `ci.blockingFailedChecks` is empty and either `ci.status` or `botReviewStatus.checkStatus` is `"running"` or `"none"` right after a push, run `wait` *before* final thread triage so CI and incremental bot reviews settle on `HEAD`:
+   ```bash
+   node .agents/skills/deliver/scripts/pr-triage-collect.mjs wait --pr <number> --timeout-sec 150
+   ```
+   Repeat `wait` while `status === "still_running"`.
+4. Audit PR formatting and acceptance artifacts (`acceptance.issues`):
    - If `acceptance.proofPath` is valid on disk (`verify-proof.mjs` passes on `proof.md`) while the GitHub PR body is missing sections, update the PR body immediately via `gh pr edit <number> --body-file "<proofPath>"`.
    - Classify missing `TUI Proof` screen captures, missing `Decisions`, or `ADR-0009` bugfix test-lock violations (`check-standards failed`) as `FIX`.
-4. Evaluate every entry in `unresolvedThreads` and `ci.blockingFailedChecks` against the **Verification Rules** and assign each to one of the **Three Buckets**. For every `DECLINE` thread, post a concise reply and resolve the thread immediately:
+5. Evaluate every entry in `unresolvedThreads` and `ci.blockingFailedChecks` against the **Verification Rules** and assign each to one of the **Three Buckets**:
+   - On follow-up rounds (`>= 1/2`), if an open thread from an earlier commit is verified fixed in `HEAD` code/tests, reply `"Fixed in <short_sha>."` (no `@mentions`) and resolve it via `reply-and-resolve`.
+   - For every `DECLINE` thread, post a concise reply and resolve the thread immediately:
    ```bash
    node .agents/skills/deliver/scripts/pr-triage-collect.mjs reply-and-resolve \
      --pr <number> \
@@ -27,13 +34,8 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every r
      --comment-id "<firstCommentId>" \
      --body "<1-2 concise English sentences explaining the technical reason, without @mentions>"
    ```
-   *(Omit `@appwrite` / `@coderabbitai` mentions in `DECLINE` replies so closing a settled thread does not trigger paid re-review pings.)*
-5. **Early exit on confirmed `FIX`:** if `ci.blockingFailedChecks` is non-empty or at least one `FIX` item is confirmed, return `NEEDS_FIX (round N/2)` immediately (when completed rounds `< 2`) or `AUTHOR_DECISION` (after `2` fix rounds)—do not wait for remaining checks that the next fix push will supersede.
-6. **Wait for running CI & review bots** when `FIX` is empty and either `ci.status === "running"` or `botReviewStatus.checkStatus === "running"`:
-   ```bash
-   node .agents/skills/deliver/scripts/pr-triage-collect.mjs wait --pr <number> --timeout-sec 150
-   ```
-   Repeat `wait` while `status === "still_running"`. Once `"settled"` or `"ci_failed"`, re-check any newly arrived `unresolvedThreads` or failed CI jobs under Step 4.
+   *(Omit `@appwrite` / `@coderabbitai` mentions in replies so closing a settled thread does not trigger paid re-review pings.)*
+6. **Early exit on confirmed `FIX`:** if `ci.blockingFailedChecks` is non-empty or at least one `FIX` item is confirmed, return `NEEDS_FIX (round N/2)` immediately (when completed rounds `< 2`) or `AUTHOR_DECISION` (after `2` fix rounds)—do not wait for remaining checks that the next fix push will supersede.
 7. Return your report using **Report Format**.
 
 ## Guardrails

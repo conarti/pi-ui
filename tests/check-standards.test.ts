@@ -902,5 +902,137 @@ describe("static analysis and repository guardrails", () => {
 				},
 			}),
 		).toEqual([]);
+
+		expect(
+			checkReviewedPullRequestGate(ROOT_DIR, {
+				...baseOpts,
+				pullRequest: {
+					number: 82,
+					state: "MERGED",
+					isDraft: false,
+					headRefOid: baseOpts.headSha,
+					checks: [],
+					unresolvedThreadCount: 0,
+				},
+			}),
+		).toEqual([]);
+
+		const mergedStaleHead = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "MERGED",
+				isDraft: false,
+				headRefOid: "1111111111111111111111111111111111111111",
+				checks: [],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(mergedStaleHead.some((e) => e.includes("unreviewed commits beyond merged PR #82"))).toBe(
+			true,
+		);
+
+		const mergedEmptyHead = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "MERGED",
+				isDraft: false,
+				headRefOid: "",
+				checks: [],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(mergedEmptyHead.some((e) => e.includes("unreviewed commits beyond merged PR #82"))).toBe(
+			true,
+		);
+
+		const emptyChecks = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(emptyChecks.some((e) => e.includes("GitHub Actions CI"))).toBe(true);
+		expect(emptyChecks.some((e) => e.includes("review-bot"))).toBe(true);
+
+		const ciOnlyChecks = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [{ name: "check", isRunning: false, isFailed: false, isBot: false }],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(ciOnlyChecks.some((e) => e.includes("review-bot"))).toBe(true);
+		expect(
+			checkReviewedPullRequestGate(ROOT_DIR, {
+				...baseOpts,
+				requireBotCheck: false,
+				pullRequest: {
+					number: 82,
+					state: "OPEN",
+					isDraft: false,
+					headRefOid: baseOpts.headSha,
+					checks: [{ name: "check", isRunning: false, isFailed: false, isBot: false }],
+					unresolvedThreadCount: 0,
+				},
+			}),
+		).toEqual([]);
+
+		const botOnlyChecks = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [{ name: "Appwrite", isRunning: false, isFailed: false, isBot: true }],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(botOnlyChecks.some((e) => e.includes("GitHub Actions CI"))).toBe(true);
+
+		const truncatedChecks = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [
+					{ name: "check", isRunning: false, isFailed: false, isBot: false },
+					{ name: "Appwrite", isRunning: false, isFailed: false, isBot: true },
+				],
+				unresolvedThreadCount: 0,
+				hasMoreChecks: true,
+			},
+		});
+		expect(truncatedChecks.some((e) => e.includes("truncated"))).toBe(true);
+
+		const truncatedThreads = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 82,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [
+					{ name: "check", isRunning: false, isFailed: false, isBot: false },
+					{ name: "Appwrite", isRunning: false, isFailed: false, isBot: true },
+				],
+				unresolvedThreadCount: 0,
+				hasMoreReviewThreads: true,
+			},
+		});
+		expect(truncatedThreads.some((e) => e.includes("truncated"))).toBe(true);
 	});
 });

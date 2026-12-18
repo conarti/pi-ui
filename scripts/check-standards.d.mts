@@ -47,6 +47,8 @@ export interface ReviewedPullRequestCheckSnapshot {
 		isBot?: boolean;
 	}>;
 	unresolvedThreadCount?: number;
+	hasMoreChecks?: boolean;
+	hasMoreReviewThreads?: boolean;
 }
 export function checkReviewedPullRequestGate(
 	rootDir?: string,
@@ -55,6 +57,7 @@ export function checkReviewedPullRequestGate(
 		branch?: string;
 		headSha?: string;
 		allowDirectMerge?: boolean;
+		requireBotCheck?: boolean;
 		pullRequest?: ReviewedPullRequestCheckSnapshot | null;
 	},
 ): string[];
