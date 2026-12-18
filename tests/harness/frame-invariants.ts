@@ -283,8 +283,9 @@ function isTranscriptSettled(
 }
 
 function shouldAssertDirectChildRef(child: Component): boolean {
-	if (child instanceof Spacer) return false;
 	if (
+		child instanceof Spacer ||
+		child instanceof ToolExecutionComponent ||
 		child instanceof UserMessageComponent ||
 		child instanceof AssistantMessageComponent ||
 		child instanceof SkillInvocationMessageComponent
@@ -306,6 +307,19 @@ function shouldAssertDirectChildRef(child: Component): boolean {
 	return false;
 }
 
+function unwrapMouseRegionChild(node: Component): Component {
+	if (node.constructor?.name !== "MouseRegion") return node;
+	const inner: unknown = Reflect.get(node, "child");
+	if (
+		typeof inner === "object" &&
+		inner !== null &&
+		typeof Reflect.get(inner, "render") === "function"
+	) {
+		return inner as Component;
+	}
+	return node;
+}
+
 function assertSelfRenderedToolInnerCache(tool: ToolExecutionComponent, width: number): void {
 	const getShell: unknown = Reflect.get(tool, "getRenderShell");
 	if (typeof getShell !== "function" || Reflect.apply(getShell, tool, []) !== "self") {
@@ -313,7 +327,8 @@ function assertSelfRenderedToolInnerCache(tool: ToolExecutionComponent, width: n
 	}
 	const selfContainer: unknown = Reflect.get(tool, "selfRenderContainer");
 	if (!(selfContainer instanceof Container)) return;
-	for (const sub of selfContainer.children) {
+	for (const rawSub of selfContainer.children) {
+		const sub = unwrapMouseRegionChild(rawSub);
 		const subName = sub.constructor?.name ?? "";
 		if (subName !== "DensityLiveLines") continue;
 		const firstLines = sub.render(width);
@@ -369,7 +384,6 @@ export function assertSettledTranscriptReferentialCache(
 			const child = childrenToSample[idx]!;
 			if (child instanceof ToolExecutionComponent) {
 				assertSelfRenderedToolInnerCache(child, width);
-				continue;
 			}
 			if (!shouldAssertDirectChildRef(child)) continue;
 			const firstPart = child.render(width);
