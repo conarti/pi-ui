@@ -16,12 +16,13 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every r
    ```bash
    node .agents/skills/deliver/scripts/pr-triage-collect.mjs collect --pr <number>
    ```
-3. **Wait for freshly pushed checks & incremental bot reviews first:** if `ci.blockingFailedChecks` is empty and either `ci.status` or `botReviewStatus.checkStatus` is `"running"` or `"none"` right after a push, run `wait` *before* final thread triage so CI and incremental bot reviews settle on `HEAD`:
+3. **Wait for freshly pushed checks & incremental bot reviews first:** if `ci.blockingFailedChecks` is empty and any of `ci.status === "running"`, `ci.status === "none"`, `botReviewStatus.checkStatus === "running"`, `botReviewStatus.checkStatus === "none"`, or (`botReviewStatus.coderabbitSkippedAutoReview && !botReviewStatus.coderabbitReviewedHead`) holds, run `wait` *before* final thread triage (this also auto-triggers `@coderabbitai review` once per HEAD commit when CodeRabbit pauses on `<10`-star repos):
    ```bash
    node .agents/skills/deliver/scripts/pr-triage-collect.mjs wait --pr <number> --timeout-sec 150
    ```
    Repeat `wait` while `status === "still_running"`.
-4. Audit PR formatting and acceptance artifacts (`acceptance.issues`):
+4. Audit PR formatting, pagination overflow, and acceptance artifacts (`acceptance.issues`, `hasMoreReviewThreads`):
+   - If `hasMoreReviewThreads === true`, stop and return `AUTHOR_DECISION` noting that review threads exceeded the 600-thread pagination cap.
    - If `acceptance.proofPath` is valid on disk (`verify-proof.mjs` passes on `proof.md`) while the GitHub PR body is missing sections, update the PR body immediately via `gh pr edit <number> --body-file "<proofPath>"`.
    - Classify missing `TUI Proof` screen captures, missing `Decisions`, or `ADR-0009` bugfix test-lock violations (`check-standards failed`) as `FIX`.
 5. Evaluate every entry in `unresolvedThreads` and `ci.blockingFailedChecks` against the **Verification Rules** and assign each to one of the **Three Buckets**:

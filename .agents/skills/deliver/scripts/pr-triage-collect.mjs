@@ -85,6 +85,41 @@ query($owner: String!, $repo: String!, $pr: Int!) {
       reviewThreads(first: 100) {
         pageInfo {
           hasNextPage
+          endCursor
+        }
+        nodes {
+          id
+          isResolved
+          isOutdated
+          path
+          line
+          originalLine
+          comments(first: 25) {
+            nodes {
+              id
+              databaseId
+              body
+              createdAt
+              author {
+                login
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
+const REVIEW_THREADS_PAGE_QUERY = `
+query($owner: String!, $repo: String!, $pr: Int!, $after: String!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $pr) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
         }
         nodes {
           id
@@ -243,13 +278,27 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			bodyPreview: String(c.body ?? "").trim().slice(0, 600),
 		}));
 
-	const coderabbitSkippedAutoReview = (prNode.comments?.nodes ?? []).some(
+	const allComments = prNode.comments?.nodes ?? [];
+	const coderabbitSkippedAutoReview = allComments.some(
 		(c) =>
 			/coderabbit/i.test(c.author?.login ?? "") &&
 			/skip review by coderabbit\.ai|fewer than 10 stars/i.test(c.body ?? ""),
 	);
+	const triggerMarker = headOid ? `<!-- pi-ui-coderabbit-trigger:${headOid} -->` : null;
+	const coderabbitTriggerComment = triggerMarker
+		? allComments.find((c) => String(c.body ?? "").includes(triggerMarker))
+		: null;
+	const coderabbitTriggerSentForHead = Boolean(coderabbitTriggerComment);
+	const coderabbitTriggerAtMs = coderabbitTriggerComment?.createdAt
+		? Date.parse(coderabbitTriggerComment.createdAt)
+		: null;
 
 	const botReviews = reviews.filter((r) => BOT_NAME_RE.test(r.author));
+	const botReviewsOnHead = botReviews.filter((r) => r.onHeadCommit);
+	const coderabbitReviewedHead =
+		botReviewsOnHead.some((r) => /coderabbit/i.test(r.author)) ||
+		botChecks.passed.some((c) => /coderabbit/i.test(c.name)) ||
+		botChecks.failed.some((c) => /coderabbit/i.test(c.name));
 
 	const unresolvedThreads = (prNode.reviewThreads?.nodes ?? [])
 		.filter((t) => !t.isResolved)
@@ -303,9 +352,12 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		botReviewStatus: {
 			checkStatus: botChecks.status,
 			coderabbitSkippedAutoReview,
+			coderabbitReviewedHead,
+			coderabbitTriggerSentForHead,
+			coderabbitTriggerAtMs: Number.isFinite(coderabbitTriggerAtMs) ? coderabbitTriggerAtMs : null,
 			runningBotChecks: botChecks.running,
 			failedBotChecks: botChecks.failed,
-			botReviewsOnHead: botReviews.filter((r) => r.onHeadCommit),
+			botReviewsOnHead,
 			allBotReviews: botReviews.slice(-5),
 			recentBotComments: botIssueComments.slice(-3),
 		},
@@ -339,31 +391,102 @@ function fetchPrSnapshot(prNumber, options = {}) {
 	if (!prNode) {
 		throw new Error(`Pull request #${prNumber} not found in ${owner}/${repo}`);
 	}
+
+	let threadPageInfo = prNode.reviewThreads?.pageInfo;
+	const threadNodes = [...(prNode.reviewThreads?.nodes ?? [])];
+	let extraPages = 0;
+	while (threadPageInfo?.hasNextPage && threadPageInfo.endCursor && extraPages < 5) {
+		extraPages += 1;
+		const pageRaw = execFileSync(
+			"gh",
+			[
+				"api",
+				"graphql",
+				"-f",
+				`query=${REVIEW_THREADS_PAGE_QUERY}`,
+				"-f",
+				`owner=${owner}`,
+				"-f",
+				`repo=${repo}`,
+				"-F",
+				`pr=${Number(prNumber)}`,
+				"-f",
+				`after=${threadPageInfo.endCursor}`,
+			],
+			{ cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+		);
+		const pageConn = JSON.parse(pageRaw)?.data?.repository?.pullRequest?.reviewThreads;
+		if (!pageConn) break;
+		threadNodes.push(...(pageConn.nodes ?? []));
+		threadPageInfo = pageConn.pageInfo;
+	}
+	prNode.reviewThreads = {
+		nodes: threadNodes,
+		pageInfo: { hasNextPage: Boolean(threadPageInfo?.hasNextPage) },
+	};
+
 	return normalizePullRequestPayload(prNode, options);
+}
+
+function maybeTriggerSkippedCodeRabbit(prNumber, snapshot, options = {}) {
+	if (options.autoTriggerBots === false) return false;
+	const headOid = snapshot.pr.headRefOid;
+	const bot = snapshot.botReviewStatus;
+	if (
+		!headOid ||
+		!bot.coderabbitSkippedAutoReview ||
+		bot.coderabbitReviewedHead ||
+		bot.coderabbitTriggerSentForHead ||
+		bot.runningBotChecks.some((c) => /coderabbit/i.test(c.name))
+	) {
+		return false;
+	}
+	const cwd = options.worktree ?? process.cwd();
+	const body = `@coderabbitai review\n\n<!-- pi-ui-coderabbit-trigger:${headOid} -->`;
+	execFileSync("gh", ["pr", "comment", String(Number(prNumber)), "--body", body], {
+		cwd,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	return true;
 }
 
 async function waitForChecksAndBots(prNumber, options = {}) {
 	const timeoutMs = Number(options.timeoutSec ?? 150) * 1000;
 	const pollMs = Number(options.pollSec ?? 10) * 1000;
 	const graceMs = Number(options.graceSec ?? 20) * 1000;
+	const coderabbitWaitCapMs = Number(options.coderabbitWaitSec ?? 120) * 1000;
 	const startedAt = Date.now();
 	const deadline = startedAt + timeoutMs;
+	let localTriggerAtMs = null;
 
 	while (true) {
-		const snapshot = fetchPrSnapshot(prNumber, options);
+		let snapshot = fetchPrSnapshot(prNumber, options);
+		if (maybeTriggerSkippedCodeRabbit(prNumber, snapshot, options)) {
+			localTriggerAtMs = Date.now();
+			snapshot = fetchPrSnapshot(prNumber, options);
+		}
 		if (snapshot.ci.status === "failed") {
 			return { status: "ci_failed", snapshot };
 		}
-		const inGracePeriod = Date.now() - startedAt < graceMs;
+		const now = Date.now();
+		const inGracePeriod = now - startedAt < graceMs;
 		const waitingForRegistration =
 			inGracePeriod &&
 			(snapshot.ci.status === "none" || snapshot.botReviewStatus.checkStatus === "none");
+		const triggerOriginMs =
+			localTriggerAtMs ?? snapshot.botReviewStatus.coderabbitTriggerAtMs ?? null;
+		const waitingForTriggeredCodeRabbit =
+			triggerOriginMs !== null &&
+			!snapshot.botReviewStatus.coderabbitReviewedHead &&
+			now - triggerOriginMs < coderabbitWaitCapMs;
 		const ciDone = snapshot.ci.status === "success" || snapshot.ci.status === "none";
-		const botsDone = snapshot.botReviewStatus.checkStatus !== "running";
+		const botsDone =
+			snapshot.botReviewStatus.checkStatus !== "running" && !waitingForTriggeredCodeRabbit;
 		if (!waitingForRegistration && ciDone && botsDone) {
 			return { status: "settled", snapshot };
 		}
-		if (Date.now() + pollMs > deadline) {
+		if (now + pollMs > deadline) {
 			return { status: "still_running", snapshot };
 		}
 		await new Promise((r) => setTimeout(r, pollMs));
@@ -424,7 +547,10 @@ if (isMain) {
 
 	if (subcommand === "collect") {
 		if (!prRaw) throw new Error("Missing --pr <number>");
-		const snapshot = fetchPrSnapshot(Number(prRaw), { worktree, acceptanceDir });
+		let snapshot = fetchPrSnapshot(Number(prRaw), { worktree, acceptanceDir });
+		if (rest.includes("--trigger-bots") && maybeTriggerSkippedCodeRabbit(Number(prRaw), snapshot, { worktree })) {
+			snapshot = fetchPrSnapshot(Number(prRaw), { worktree, acceptanceDir });
+		}
 		process.stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`);
 	} else if (subcommand === "wait") {
 		if (!prRaw) throw new Error("Missing --pr <number>");
@@ -434,6 +560,7 @@ if (isMain) {
 			timeoutSec: Number(readFlag("--timeout-sec") ?? 150),
 			pollSec: Number(readFlag("--poll-sec") ?? 10),
 			graceSec: Number(readFlag("--grace-sec") ?? 20),
+			autoTriggerBots: !rest.includes("--no-trigger-bots"),
 		});
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 	} else if (subcommand === "reply-and-resolve") {
