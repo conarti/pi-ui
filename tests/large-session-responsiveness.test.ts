@@ -408,4 +408,50 @@ describe("Large session scroll, input, and /reload responsiveness", () => {
 			await harness.dispose();
 		}
 	});
+
+	it("clears stale explicitUserMessageAt when a timestamp-less user message follows a timestamped user turn", () => {
+		const recorder = createResponseMetricsRecorder();
+		let branchLookups = 0;
+
+		recorder.onTurnStart("off");
+		recorder.onMessageStart({ role: "user", timestamp: 1_000 }, 1_000);
+		recorder.onMessageStart({ role: "assistant", timestamp: 1_200 }, 1_200);
+		recorder.onMessageEnd(
+			{ role: "assistant", timestamp: 1_200, stopReason: "stop" },
+			() => {
+				branchLookups += 1;
+				return [];
+			},
+			1_500,
+		);
+		expect(branchLookups).toBe(0);
+		expect(
+			recorder.onTurnEnd({
+				role: "assistant",
+				timestamp: 1_200,
+				stopReason: "stop",
+				usage: { output: 20 },
+			})?.timeSinceUserMs,
+		).toBe(500);
+
+		recorder.onTurnStart("off");
+		recorder.onMessageStart({ role: "user" }, 5_000);
+		recorder.onMessageStart({ role: "assistant", timestamp: 5_100 }, 5_100);
+		recorder.onMessageEnd(
+			{ role: "assistant", timestamp: 5_100, stopReason: "stop" },
+			() => {
+				branchLookups += 1;
+				return [];
+			},
+			5_600,
+		);
+		expect(
+			recorder.onTurnEnd({
+				role: "assistant",
+				timestamp: 5_100,
+				stopReason: "stop",
+				usage: { output: 25 },
+			})?.timeSinceUserMs,
+		).toBe(600);
+	});
 });

@@ -295,6 +295,7 @@ export function createResponseMetricsRecorder(clock: () => number = Date.now): R
 					explicitUserMessageAt = message.timestamp;
 				} else {
 					turnUserSubmittedAt = nowMs;
+					explicitUserMessageAt = undefined;
 				}
 				return;
 			}
