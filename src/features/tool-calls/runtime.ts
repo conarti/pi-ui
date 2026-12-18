@@ -2,6 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { BREATHING_TICK_MS, subscribePeriodicTicks } from "../../shared/animation-scheduler.ts";
+import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { isSilentModeActive } from "../silent-mode/index.ts";
 import { DEFAULT_CONFIG } from "./config.ts";
 import { evictSettledOrOldest } from "./core.ts";
@@ -66,27 +67,17 @@ export class ToolRuntime {
 	private readonly writeBaselines: Map<string, string | null>;
 	private readonly indicators = new Map<string, IndicatorSlot>();
 	private readonly currentCalls = new Set<string>();
-	private readonly groupedExplorations = new Set<string>();
 	private indicatorFrame = 0;
 	private stopIndicatorTicks: (() => void) | undefined;
 	private requestRender: (() => void) | undefined;
 	private busy: boolean | undefined;
 
 	constructor(private readonly clock: () => number = () => performance.now()) {
-		const holder = globalThis as Record<symbol, unknown>;
-		let timings = holder[EXECUTION_TIMINGS_KEY] as Map<string, ExecutionTiming> | undefined;
-		if (!timings) {
-			timings = new Map();
-			holder[EXECUTION_TIMINGS_KEY] = timings;
-		}
-		this.executionTimings = timings;
-
-		let baselines = holder[WRITE_BASELINES_KEY] as Map<string, string | null> | undefined;
-		if (!baselines) {
-			baselines = new Map();
-			holder[WRITE_BASELINES_KEY] = baselines;
-		}
-		this.writeBaselines = baselines;
+		this.executionTimings = getGlobalSlot(
+			EXECUTION_TIMINGS_KEY,
+			() => new Map<string, ExecutionTiming>(),
+		);
+		this.writeBaselines = getGlobalSlot(WRITE_BASELINES_KEY, () => new Map<string, string | null>());
 	}
 
 	get config(): CompactToolsConfig {
@@ -109,19 +100,6 @@ export class ToolRuntime {
 	clearTimings(): void {
 		this.executionTimings.clear();
 		this.writeBaselines.clear();
-		this.groupedExplorations.clear();
-	}
-
-	clearGroupedExplorations(): void {
-		this.groupedExplorations.clear();
-	}
-
-	markGroupedExplorationOpen(toolCallId: string): void {
-		this.groupedExplorations.add(toolCallId);
-	}
-
-	isGroupedExplorationOpen(toolCallId: string): boolean {
-		return this.groupedExplorations.has(toolCallId);
 	}
 
 	captureWriteBaseline(toolCallId: string, args: unknown, cwd?: string): void {

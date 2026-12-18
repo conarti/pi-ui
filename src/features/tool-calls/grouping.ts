@@ -24,17 +24,13 @@ import {
 import { withPiUiConfigRenderPass } from "../../shared/pi-ui-config.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
 import { isSilentModeActive } from "../silent-mode/index.ts";
-import { classicFailure, lookHint } from "./classic-rows.ts";
 import type { RowStatus } from "./core.ts";
 import { densityPalette } from "./density.ts";
-import { tailDisclosure } from "./exploration-tail.ts";
 import {
 	captureChildGroupingSnapshot,
 	classifyTranscriptChild,
-	exploreOf,
 	isSettledRow,
 	isThinkingOnlyAssistant,
-	kindOf,
 	matchesGroupedLayoutCache,
 	rowArgsFingerprint,
 	type CanRun,
@@ -42,10 +38,8 @@ import {
 	type ToolRowLike,
 } from "./group-cache.ts";
 import {
-	asRecordArgs,
 	partitionTranscriptNodes,
 	reconcileGroupExpansion,
-	summarizeClassicGroup,
 	toggleGroupExpansion,
 	translateCompactTreeMouse,
 	type GroupBucket,
@@ -53,13 +47,10 @@ import {
 	type GroupStyle,
 } from "./group-core.ts";
 import {
-	drawClassicGroupHeader,
 	drawDensityGroupHeader,
-	drawTailGroupHeader,
 	type GroupHeaderDrawContext,
 	type GroupPaint,
 } from "./group-headers.ts";
-import { getTextResult } from "./invocation.ts";
 import { outputPadLines } from "./layout.ts";
 import { chromePainter } from "./palette.ts";
 import type { ToolRuntime } from "./runtime.ts";
@@ -67,8 +58,6 @@ import { classifyAgentSkillInvocation, createAgentSkillRowComponent } from "./sk
 import type { ToolDensity } from "./types.ts";
 
 export { type CanRun, type GroupStyle, type ToolRowLike };
-
-export const EXPAND_HINT = "(click to expand)";
 
 const ALWAYS_RUNS: CanRun = () => true;
 const PAINT_COLORS = [
@@ -92,31 +81,6 @@ function lastRunning(rows: readonly ToolRowLike[], canRun: CanRun): ToolRowLike 
 		if (memberStatus(rows[index]!, canRun) === "running") return rows[index];
 	}
 	return undefined;
-}
-
-export function summarizeGroup(
-	rows: readonly ToolRowLike[],
-	bold: (text: string) => string = (text) => text,
-	canRun: CanRun = ALWAYS_RUNS,
-): string {
-	return summarizeClassicGroup(
-		rows,
-		bold,
-		(row) => memberStatus(row, canRun) === "running",
-		(row) => kindOf(row as ToolRowLike),
-	);
-}
-
-export function groupHint(rows: readonly ToolRowLike[], canRun: CanRun = ALWAYS_RUNS): string | undefined {
-	const running = lastRunning(rows, canRun);
-	if (!running) return undefined;
-	return lookHint(running.toolName, asRecordArgs(running.args)) || undefined;
-}
-
-export function groupFailures(rows: readonly ToolRowLike[]): string[] {
-	return rows
-		.filter((row) => memberStatus(row) === "error")
-		.map((row) => classicFailure(row.toolName, getTextResult(row.result!)).headline);
 }
 
 interface HeaderCache {
@@ -315,7 +279,7 @@ export class ToolGroupComponent extends Container {
 export function groupChildren(
 	children: readonly unknown[],
 	makeGroup: (rows: ToolRowLike[], members: unknown[], bucket: GroupBucket) => Component,
-	style: GroupStyle = "classic-rows",
+	style: GroupStyle = "density",
 	density: ToolDensity = "balanced",
 	cwd: string = process.cwd(),
 ): unknown[] {
@@ -330,7 +294,7 @@ export function groupChildren(
 }
 
 function isGroupStyle(style: string): style is GroupStyle {
-	return style === "density" || style === "classic-rows" || style === "exploration-tail";
+	return style === "density";
 }
 
 interface CachedPaintEntry {
@@ -383,7 +347,6 @@ export class ToolGroupController {
 						children,
 					})
 				) {
-					this.runtime.clearGroupedExplorations();
 					const grouped = groupChildren(
 						children,
 						(rows, members, bucket) => this.makeGroup(rows, members, resolvedHost.tui, bucket),
@@ -432,29 +395,6 @@ export class ToolGroupController {
 		this.context = undefined;
 		this.layoutCache = undefined;
 		this.paintCache = undefined;
-	}
-
-	private createTailFooter(rows: readonly ToolRowLike[]): (width: number) => string[] {
-		let lastWidth = -1;
-		let lastTheme: Theme | undefined;
-		let lastPad: number | undefined;
-		let lastLines: string[] = [];
-		return (width: number) => {
-			const theme = this.paint?.theme ?? this.context?.ui.theme;
-			const pad = rows[0]?.outputPad;
-			if (!theme) return [];
-			if (width === lastWidth && theme === lastTheme && pad === lastPad) return lastLines;
-			const available = width + (pad === 0 ? 1 : 0);
-			lastWidth = width;
-			lastTheme = theme;
-			lastPad = pad;
-			lastLines = outputPadLines(
-				[truncateToWidth(theme.fg("dim", tailDisclosure(available, true)), Math.max(1, available), "…")],
-				width,
-				pad,
-			);
-			return lastLines;
-		};
 	}
 
 	private getOrReconcileSlot(rows: readonly ToolRowLike[]): GroupSlot {
@@ -512,42 +452,21 @@ export class ToolGroupController {
 			return component;
 		}
 
-		if (style === "exploration-tail" && slot.expansion.expanded) {
-			for (const row of rows) {
-				this.runtime.markGroupedExplorationOpen(row.toolCallId);
-				if (!row.expanded) row.setExpanded?.(true);
-			}
-		}
-
 		const activeSlot = slot;
 		const draw = (group: readonly ToolRowLike[], width: number, expanded: boolean) =>
 			this.drawPaddedCached(group, width, expanded, activeSlot, members);
 
-		const component =
-			style !== "exploration-tail"
-				? new ToolGroupComponent({
-						rows,
-						members,
-						slot,
-						draw,
-						onToggle: () => {
-							this.groupRevision += 1;
-							tui.requestRender();
-						},
-						compactTree: style === "density",
-					})
-				: new ToolGroupComponent({
-						rows,
-						members,
-						slot,
-						draw,
-						onToggle: (expanded) => {
-							this.groupRevision += 1;
-							for (const row of rows) row.setExpanded?.(expanded);
-							tui.requestRender();
-						},
-						footer: this.createTailFooter(rows),
-					});
+		const component = new ToolGroupComponent({
+			rows,
+			members,
+			slot,
+			draw,
+			onToggle: () => {
+				this.groupRevision += 1;
+				tui.requestRender();
+			},
+			compactTree: true,
+		});
 
 		slot.cachedGroup = {
 			component,
@@ -652,15 +571,8 @@ export class ToolGroupController {
 			runtime: this.runtime,
 			canRun: this.canRun,
 			memberStatus,
-			expandHint: EXPAND_HINT,
-			summarizeClassic: (group) => summarizeGroup(group, (count) => paint.theme.bold(count), this.canRun),
-			groupHint: (group) => groupHint(group, this.canRun),
-			groupFailures,
-			exploreOf,
 			foldedThinkingCount,
 		};
-		if (this.runtime.config.style === "density") return drawDensityGroupHeader(headerCtx);
-		if (this.runtime.config.style === "exploration-tail") return drawTailGroupHeader(headerCtx);
-		return drawClassicGroupHeader(headerCtx);
+		return drawDensityGroupHeader(headerCtx);
 	}
 }

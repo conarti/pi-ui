@@ -7,7 +7,7 @@ import {
 } from "./invocation.ts";
 import type { ToolArgs, ToolDensity } from "./types.ts";
 
-export type GroupStyle = "density" | "classic-rows" | "exploration-tail";
+export type GroupStyle = "density";
 export type GroupBucket = "all" | "explore" | "edit" | "command" | "custom" | "skill" | "skill-error";
 
 export interface ExplorationRowInput {
@@ -28,18 +28,6 @@ export interface DensityGroupSummary {
 	readonly summary: string;
 	readonly changes?: { readonly added: number; readonly removed: number };
 }
-
-const CLASSIC_PHRASES: ReadonlyArray<{
-	readonly kind: LookKind;
-	readonly running: string;
-	readonly done: string;
-	readonly singular: string;
-	readonly plural: string;
-}> = [
-	{ kind: "search", running: "searching for", done: "searched for", singular: "pattern", plural: "patterns" },
-	{ kind: "read", running: "reading", done: "read", singular: "file", plural: "files" },
-	{ kind: "list", running: "listing", done: "listed", singular: "directory", plural: "directories" },
-];
 
 export function asRecordArgs(raw: unknown): ToolArgs {
 	return typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as ToolArgs) : {};
@@ -214,47 +202,11 @@ export function formatAllGroupedSummary<
 	};
 }
 
-export function countClassicGroup(
-	rows: readonly ExplorationRowInput[],
-	resolveKind: (row: ExplorationRowInput) => LookKind | undefined = (row) =>
-		classifyExploration(row.toolName, asRecordArgs(row.args)),
-): Record<LookKind, number> {
-	const counts: Record<LookKind, number> = { search: 0, read: 0, list: 0 };
-	const paths = new Set<string>();
-	let readCommands = 0;
-	for (const row of rows) {
-		const kind = resolveKind(row);
-		if (kind === "read" && row.toolName === "read") paths.add(pathOf(asRecordArgs(row.args)));
-		else if (kind === "read") readCommands++;
-		else if (kind) counts[kind]++;
-	}
-	counts.read = paths.size > 0 ? paths.size : readCommands;
-	return counts;
-}
-
-export function summarizeClassicGroup<TRow extends ExplorationRowInput>(
-	rows: readonly TRow[],
-	bold: (text: string) => string = (text) => text,
-	isRowRunning: (row: TRow) => boolean = (row) => !row.result || row.isPartial,
-	resolveKind?: (row: ExplorationRowInput) => LookKind | undefined,
-): string {
-	const counts = countClassicGroup(rows, resolveKind);
-	const running = rows.some((row) => isRowRunning(row));
-	const text = CLASSIC_PHRASES.filter((phrase) => counts[phrase.kind] > 0)
-		.map((phrase) => {
-			const count = counts[phrase.kind];
-			const word = count === 1 ? phrase.singular : phrase.plural;
-			return `${running ? phrase.running : phrase.done} ${bold(String(count))} ${word}`;
-		})
-		.join(", ");
-	return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
 export interface ToolBucketInput {
 	readonly toolName: string;
 	readonly hasImage: boolean;
 	readonly lookKind?: LookKind;
-	readonly hasExploreActions: boolean;
+	readonly hasExploreActions?: boolean;
 	readonly isAgentSkill?: boolean;
 	readonly isAgentSkillError?: boolean;
 	readonly style: GroupStyle;
@@ -278,8 +230,6 @@ export function resolveToolBucket(input: ToolBucketInput): GroupBucket | undefin
 		return input.isAgentSkillError ? "skill-error" : "skill";
 	}
 	if (input.hasImage || input.toolName === "subagent") return undefined;
-	if (input.style === "exploration-tail") return input.hasExploreActions ? "explore" : undefined;
-	if (input.style === "classic-rows") return input.lookKind !== undefined ? "explore" : undefined;
 	if (input.density === "compact") return "all";
 	if (input.density === "grouped") {
 		return resolveGroupedDensityBucket(input.toolName, input.lookKind);

@@ -21,11 +21,6 @@ export interface CodeDiffLine {
 	readonly hunk: number;
 }
 
-export interface CodeDiffOptions {
-	readonly contextLines?: number;
-	readonly rail?: string;
-}
-
 export interface CodeViewOptions {
 	readonly startLine?: number;
 	readonly footer?: string;
@@ -463,19 +458,6 @@ function renderCodeRows(
 		}
 		return output;
 	});
-}
-
-export function renderCodeDiff(
-	patch: string,
-	displayDiff: string,
-	path: string,
-	theme: Theme,
-	options: CodeDiffOptions = {},
-): Component | undefined {
-	const diff = parseCodeDiff(patch, displayDiff);
-	const lines = options.contextLines === undefined ? diff : trimDiffContext(diff, options.contextLines);
-	if (lines.length === 0) return undefined;
-	return renderCodeRows(lines, path, theme, { signs: true, rail: options.rail });
 }
 
 export function renderCodeView(

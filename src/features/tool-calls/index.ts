@@ -21,7 +21,6 @@ import {
 	rememberDirectoryTrust,
 	wasDirectoryTrusted,
 } from "./config.ts";
-import { clearRowResolver, installToolRowPatch, setRowResolver, type RowRenderers, type ToolRow } from "./custom.ts";
 import { ToolGroupController } from "./grouping.ts";
 import { NestedCallSummaries } from "./nested.ts";
 import { createToolRowRendererCoordinator } from "./row-renderer.ts";
@@ -157,7 +156,6 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 	const { pi, getSessionContext, isSessionReady } = options;
 	let registeredConfiguration: string | undefined;
 	let registeredConfigJson: string | undefined;
-	let legacyResolver: ((row: ToolRow) => RowRenderers | undefined) | undefined;
 
 	const sessionChrome = createSilentSessionChrome(
 		pi,
@@ -173,11 +171,8 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 	coordinator.resetSlots();
 
 	const rendererAPI = pi as RendererAPI;
-	const publicRendering = typeof rendererAPI.registerToolRenderer === "function";
-	const customRowsAvailable = publicRendering || installToolRowPatch();
 	const transcript = createTranscriptRenderer({
 		runtime,
-		publicRendering,
 		resolve: coordinator.resolveCustomRow,
 		definition: coordinator.publicRowDefinition,
 		unwrap: coordinator.unwrapPublicBase,
@@ -185,22 +180,13 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 	});
 
 	const invalidateRowDecisions = (failures: UIFailure[]) => {
-		if (!publicRendering) {
-			legacyResolver = (row) => coordinator.resolveCustomRow(row);
-			setRowResolver(legacyResolver);
-		}
 		transcript.refresh(failures);
 	};
 
-	if (publicRendering) {
-		installPendingCallClickHook(() => isSessionReady() && runtime.config.style === "density");
-		setRowResolver(undefined);
-		rendererAPI.registerToolRenderer!((name, next) =>
-			coordinator.publicRowDefinition(name, next()),
-		);
-	} else {
-		invalidateRowDecisions([]);
-	}
+	installPendingCallClickHook(() => isSessionReady() && runtime.config.style === "density");
+	rendererAPI.registerToolRenderer?.((name, next) =>
+		coordinator.publicRowDefinition(name, next()),
+	);
 
 	const configure = (cwd?: string, projectTrusted = false, failures: UIFailure[] = []) => {
 		const resolvedCwd = cwd ?? process.cwd();
@@ -272,15 +258,11 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 	};
 
 	return {
-		customRowsAvailable,
 		configure,
 		enableUI,
 		detachUI,
 		handleLiveSwitch,
 		reconcileOnce: transcript.reconcileOnce,
-		clearLegacyResolver: () => {
-			if (legacyResolver) clearRowResolver(legacyResolver);
-		},
 	};
 }
 
@@ -290,7 +272,6 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
  */
 export function registerToolCallsFeature(pi: ExtensionAPI): void {
 	let sessionReady = false;
-	let customRowsWarned = false;
 	let sessionContext: ExtensionContext | undefined;
 
 	const bridge = createToolCallsUiBridge({
@@ -332,14 +313,6 @@ export function registerToolCallsFeature(pi: ExtensionAPI): void {
 			ctx.mode === "tui" ? (getActiveHostRuntime() ?? (await acquireHostRuntime(ctx))) : undefined;
 		if (ctx.mode === "tui" && runtime.config.style !== "off") {
 			bridge.enableUI(ctx, { reload: event.reason === "reload", resume: false, host }, failures);
-			if (
-				(runtime.config.custom_tools.enabled || runtime.config.tools.length > 0) &&
-				!bridge.customRowsAvailable &&
-				!customRowsWarned
-			) {
-				customRowsWarned = true;
-				ctx.ui.notify("Compact tool rendering is unavailable in this version of Pi", "warning");
-			}
 		} else if (ctx.mode === "tui") {
 			bridge.reconcileOnce(ctx, failures, host);
 		}
@@ -358,6 +331,5 @@ export function registerToolCallsFeature(pi: ExtensionAPI): void {
 			setSessionStyleOverride(undefined);
 			nestedSummaries.clear();
 		}
-		bridge.clearLegacyResolver();
 	});
 }

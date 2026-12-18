@@ -22,6 +22,7 @@ import {
 	TuiAltScreen,
 	VStack,
 } from "@earendil-works/pi-tui";
+import { loadConfig } from "../src/features/tool-calls/config.ts";
 import {
 	getActiveViewportGeometry,
 	preserveViewportAnchor,
@@ -356,8 +357,8 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		expect(hasRenderedOutlineRail(harness)).toBe(true);
 
 		vi.useFakeTimers();
-		await harness.submitInput("/compact-tools claude");
-		await harness.submitInput("/compact-tools codex");
+		await harness.submitInput("/compact-tools grouped");
+		await harness.submitInput("/compact-tools balanced");
 		await harness.submitInput("/compact-tools off");
 		harness.flushFrame();
 		expect(vi.getTimerCount()).toBe(0);
@@ -373,7 +374,7 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		harness = undefined;
 	});
 
-	it("preserves compact-tools thinking and working config flags and groups exploration reads in claude style without belowEditor widgets", async () => {
+	it("preserves compact-tools thinking and working config flags and migrates legacy claude/codex styles to grouped density without belowEditor widgets", async () => {
 		const projectDir = createProjectDir({ style: "claude", thinking: true, working: true });
 		writeFileSync(join(projectDir, "a.ts"), "export const a = 1;\n", "utf8");
 		writeFileSync(join(projectDir, "b.ts"), "export const b = 2;\n", "utf8");
@@ -422,13 +423,22 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 		const finalScreen = harness.screen();
 		const fullText = finalScreen.text();
 
-		expect(fullText).toContain("Read 2 files");
+		expect(fullText).toContain("Explored 2 files");
 		expect(fullText).not.toContain("Hidden second line of thinking");
 		expect(observedWorkingDuringTool).toBe(true);
 		expect(fullText).toContain("Finished reading both files.");
 
 		const rootChildren = (harness.tui as unknown as { children?: Array<{ children?: unknown[] }> }).children ?? [];
 		expect(rootChildren[5]?.children ?? []).toEqual([]);
+
+		for (const legacyStyle of ["claude", "codex", "classic-rows", "exploration-tail"] as const) {
+			const legacyDir = createProjectDir({ style: legacyStyle, thinking: true, working: true });
+			const migrated = loadConfig(legacyDir, true);
+			expect(migrated.style).toBe("density");
+			expect(migrated.density).toBe("grouped");
+			expect(migrated.thinking).toBe(true);
+			expect(migrated.working).toBe(true);
+		}
 	});
 
 	it("inspects real InteractiveMode layout tree, container childLines, and rendered overlays via host-tui-tree", async () => {

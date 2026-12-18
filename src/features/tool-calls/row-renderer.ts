@@ -7,48 +7,14 @@ import type {
 import type { Component } from "@earendil-works/pi-tui";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { paletteOf } from "../../shared/theme-contrast.ts";
-import {
-	CLASSIC_INDENT,
-	renderClassicCall,
-	renderClassicResult,
-	renderFileResultBody,
-} from "./classic-rows.ts";
-import { classifyCallStatus, normalizeLineEndings, type RowStatus } from "./core.ts";
-import type { RowRenderers, ToolRow } from "./custom.ts";
+import { classifyCallStatus, type RowStatus } from "./core.ts";
 import { renderDensityCall, renderDensityResult } from "./density.ts";
-import { TAIL_BULLET, TAIL_INDENT } from "./exploration-tail.ts";
-import {
-	getArgumentDetails,
-	getCallDetails,
-	getEditDiff,
-	getFileOutput,
-	getTextResult,
-	summarizeCustomArguments,
-	summarizeShellCommand,
-} from "./invocation.ts";
-import {
-	CachedContainer,
-	LiveCallContainer,
-	WithinWidth,
-	limitComponentLines,
-	railComponent,
-	renderArguments,
-	renderOutput,
-	renderToolCall,
-	styleMultiline,
-	withOutputPad,
-} from "./layout.ts";
+import { getEditDiff, getFileOutput, getTextResult } from "./invocation.ts";
 import type { NestedCallSummaries } from "./nested.ts";
-import { paintIndicator } from "./palette.ts";
 import { hasAuthorRenderers } from "./rendering.ts";
-import {
-	buildRowResultSnapshot,
-	renderControls,
-	sameRowResultCacheKey,
-} from "./row-snapshot.ts";
+import { buildRowResultSnapshot, sameRowResultCacheKey } from "./row-snapshot.ts";
 import type { ToolRuntime } from "./runtime.ts";
 import { resolveExternalToolSummary } from "./step-summaries.ts";
-import { renderTailCall, renderTailResult, type TailRowKind } from "./tail-rows.ts";
 import {
 	CORE_RENDERER_TOOLS,
 	SUPPORTED_TOOL_SET,
@@ -56,10 +22,12 @@ import {
 	type AnyToolDefinition,
 	type CompactToolName,
 	type RenderContext,
+	type RowKind,
+	type RowRenderers,
 	type RowResultCacheKey,
-	type RowResultSnapshot,
 	type RowState,
 	type ToolArgs,
+	type ToolRow,
 } from "./types.ts";
 
 export { buildRowResultSnapshot };
@@ -100,7 +68,7 @@ function createAuthorResultRenderer(input: AuthorResultRendererInput): AuthorRes
 	};
 }
 
-function rowKind(name: string): TailRowKind {
+function rowKind(name: string): RowKind {
 	return name === "bash" || name === "powershell"
 		? "shell"
 		: SUPPORTED_TOOL_SET.has(name)
@@ -118,205 +86,6 @@ function callStatus(runtime: ToolRuntime, ctx: RenderContext, state: RowState): 
 	/* Стриминг аргументов write/edit длится дольше записи на диск: фаза !argsComplete считается running */
 	const active = runtime.canRun(ctx.toolCallId) && (ctx.executionStarted || !ctx.argsComplete);
 	return classifyCallStatus(ctx.isError, active, state.finished === true || state.endedAt !== undefined);
-}
-
-interface LiveIndicatorInput {
-	readonly runtime: ToolRuntime;
-	readonly theme: Theme;
-	readonly ctx: RenderContext;
-	readonly state: RowState;
-	readonly glyph?: string;
-}
-
-function liveIndicator(input: LiveIndicatorInput): () => string {
-	const { runtime, theme, ctx, state, glyph } = input;
-	let settled: string | undefined;
-	return () => {
-		if (settled !== undefined) return settled;
-		const status = callStatus(runtime, ctx, state);
-		const indicator = paintIndicator(
-			theme,
-			status,
-			runtime.syncIndicator(ctx.toolCallId, status === "running", () => ctx.invalidate()),
-			glyph,
-		);
-		if (status === "success" || status === "error") settled = indicator;
-		return indicator;
-	};
-}
-
-interface CompactFallbackBodyInput {
-	readonly name: string;
-	readonly kind: TailRowKind;
-	readonly args: ToolArgs;
-	readonly result: AgentToolResult<unknown>;
-	readonly output: string;
-	readonly expanded: boolean;
-	readonly theme: Theme;
-	readonly isError: boolean;
-	readonly author?: AuthorResultRenderer;
-}
-
-function renderCompactFallbackBody(input: CompactFallbackBodyInput): Component | undefined {
-	if (!input.author && input.kind !== "custom") return renderFileResultBody(input);
-	if (input.author) {
-		try {
-			const built = input.author(input.expanded);
-			if (built) return railComponent(built, input.theme);
-		} catch {
-			/* При сбое стороннего рендерера возвращаем плоский текстовый вывод */
-		}
-	}
-	return renderOutput(input.output, input.theme, input.isError);
-}
-
-interface CompactFallbackCallInput {
-	readonly name: string;
-	readonly kind: TailRowKind;
-	readonly args: ToolArgs;
-	readonly expanded: boolean;
-	readonly theme: Theme;
-	readonly indicator: () => string;
-}
-
-function renderCompactFallbackCall(input: CompactFallbackCallInput): Component {
-	const { name, kind, args, expanded, theme, indicator } = input;
-	const title = ` ${theme.fg("toolTitle", theme.bold(name))}`;
-	let details: string | undefined;
-	if (kind === "shell") {
-		const command = normalizeLineEndings(typeof args.command === "string" ? args.command : "");
-		details = expanded
-			? styleMultiline(command || "…", (line) => theme.fg("toolOutput", line))
-			: theme.fg("toolOutput", summarizeShellCommand(name, command));
-	} else {
-		const summary = kind === "file" ? getCallDetails(name, args) : summarizeCustomArguments(args);
-		details = summary ? styleMultiline(summary, (line) => theme.fg("toolOutput", line)) : undefined;
-	}
-	const container = new LiveCallContainer(indicator, (dot) => renderToolCall(dot + title, details, theme));
-	const extra = kind === "file" ? getArgumentDetails(name, args) : kind === "custom" && expanded ? args : {};
-	if (Object.keys(extra).length > 0) container.addChild(renderArguments(extra, theme));
-	return new WithinWidth(container);
-}
-
-interface StyleDispatchInput {
-	readonly runtime: ToolRuntime;
-	readonly name: string;
-	readonly kind: TailRowKind;
-	readonly result: AgentToolResult<unknown>;
-	readonly resultOptions: ToolRenderResultOptions;
-	readonly snapshot: RowResultSnapshot;
-	readonly state: RowState;
-	readonly theme: Theme;
-	readonly ctx: RenderContext;
-	readonly author?: AuthorResultRenderer;
-}
-
-function dispatchStyleResultComponent(input: StyleDispatchInput): Component {
-	const { runtime, name, kind, result, resultOptions, snapshot, state, theme, ctx, author } = input;
-	const style = runtime.config.style;
-	if (style === "density") {
-		return renderDensityResult({
-			name,
-			args: ctx.args,
-			result,
-			snapshot,
-			theme,
-			state,
-			getDensity: () => runtime.config.density,
-			canRun: () => runtime.canRun(ctx.toolCallId),
-			syncRunning: (running) => {
-				runtime.syncIndicator(ctx.toolCallId, running, () => ctx.invalidate());
-			},
-			author,
-			showImages: ctx.showImages,
-		});
-	}
-	if (style === "exploration-tail") {
-		return renderTailResult({
-			name,
-			kind: author ? "custom" : kind,
-			args: ctx.args,
-			result,
-			snapshot,
-			theme,
-			state,
-			expanded: state.expanded === true,
-			isGroupedOpen: () => runtime.isGroupedExplorationOpen(ctx.toolCallId),
-			author,
-			expandKey: toolExpandKey(ctx),
-			completion: snapshot.nestedSummary
-				? renderControls({
-						theme,
-						state,
-						running: false,
-						isError: ctx.isError,
-						nestedSummary: snapshot.nestedSummary,
-						prefix: TAIL_INDENT,
-						indent: TAIL_INDENT,
-					})
-				: undefined,
-		});
-	}
-	if (style === "classic-rows") {
-		const completion = snapshot.nestedSummary
-			? renderControls({
-					theme,
-					state,
-					running: false,
-					isError: ctx.isError,
-					nestedSummary: snapshot.nestedSummary,
-					prefix: CLASSIC_INDENT,
-					indent: CLASSIC_INDENT,
-				})
-			: undefined;
-		return renderClassicResult({
-			name,
-			kind,
-			args: ctx.args,
-			result,
-			isPartial: resultOptions.isPartial,
-			isError: ctx.isError,
-			expanded: state.expanded === true,
-			output: snapshot.output,
-			theme,
-			author,
-			completion,
-			expandKey: toolExpandKey(ctx),
-		});
-	}
-	const container = new CachedContainer();
-	if (state.expanded || state.preview) {
-		const body = renderCompactFallbackBody({
-			name,
-			kind,
-			args: ctx.args,
-			result,
-			output: snapshot.output,
-			expanded: state.expanded === true,
-			theme,
-			isError: ctx.isError,
-			author,
-		});
-		if (body) {
-			container.addChild(
-				state.expanded ? body : limitComponentLines(body, runtime.config.previewLines, theme),
-			);
-		}
-	}
-	const failureReason =
-		ctx.isError && !state.expanded && !state.preview ? snapshot.failureReason : undefined;
-	container.addChild(
-		renderControls({
-			theme,
-			state,
-			running: resultOptions.isPartial,
-			isError: ctx.isError,
-			failureReason,
-			changes: name === "edit" ? snapshot.changes : undefined,
-			nestedSummary: snapshot.nestedSummary,
-		}),
-	);
-	return new WithinWidth(container);
 }
 
 export interface ToolRowRendererCoordinatorOptions {
@@ -573,7 +342,7 @@ class ToolRowRendererCoordinator {
 		});
 	}
 
-	private renderRowCallContent(
+	private renderRowCall(
 		name: string,
 		args: ToolArgs,
 		theme: Theme,
@@ -585,60 +354,7 @@ class ToolRowRendererCoordinator {
 		}
 		const state = runtime.syncRow(ctx);
 		runtime.syncExpansion(state, ctx.expanded, name);
-
-		const style = runtime.config.style;
-		if (style === "density") return this.renderDensityRowCall(name, args, theme, ctx, state);
-
-		const kind = rowKind(name);
-		const indicator = liveIndicator({
-			runtime,
-			theme,
-			ctx,
-			state,
-			glyph: style === "exploration-tail" ? TAIL_BULLET : undefined,
-		});
-		indicator();
-
-		if (style === "exploration-tail") {
-			return renderTailCall({
-				name,
-				kind,
-				args,
-				theme,
-				state,
-				getStatus: () => callStatus(runtime, ctx, state),
-				indicator,
-				isGroupedOpen: () => runtime.isGroupedExplorationOpen(ctx.toolCallId),
-			});
-		}
-		if (style === "classic-rows") {
-			return renderClassicCall({
-				name,
-				isCustomKind: kind === "custom",
-				args,
-				expanded: state.expanded === true,
-				theme,
-				indicator,
-			});
-		}
-		return renderCompactFallbackCall({
-			name,
-			kind,
-			args,
-			expanded: state.expanded === true,
-			theme,
-			indicator,
-		});
-	}
-
-	private renderRowCall(
-		name: string,
-		args: ToolArgs,
-		theme: Theme,
-		ctx: RenderContext,
-	): Component {
-		const row = this.renderRowCallContent(name, args, theme, ctx);
-		return this.options.runtime.config.style === "density" ? row : withOutputPad(row, ctx.outputPad);
+		return this.renderDensityRowCall(name, args, theme, ctx, state);
 	}
 
 	private renderRowResult(input: {
@@ -696,19 +412,21 @@ class ToolRowRendererCoordinator {
 		state.resultSnapshot = snapshot;
 		state.resultCacheKey = nextKey;
 
-		const component = dispatchStyleResultComponent({
-			runtime,
+		const drawn = renderDensityResult({
 			name,
-			kind,
+			args: ctx.args,
 			result,
-			resultOptions,
 			snapshot,
-			state,
 			theme,
-			ctx,
+			state,
+			getDensity: () => runtime.config.density,
+			canRun: () => runtime.canRun(ctx.toolCallId),
+			syncRunning: (running) => {
+				runtime.syncIndicator(ctx.toolCallId, running, () => ctx.invalidate());
+			},
 			author,
+			showImages: ctx.showImages,
 		});
-		const drawn = runtime.config.style === "density" ? component : withOutputPad(component, ctx.outputPad);
 		if (name !== "codemode" || resultOptions.isPartial || !watchNested) return drawn;
 		return this.buildNestedWatchRow(drawn, {
 			name,
@@ -741,7 +459,7 @@ class ToolRowRendererCoordinator {
 
 	private extractResultOutput(
 		name: string,
-		kind: TailRowKind,
+		kind: RowKind,
 		result: AgentToolResult<unknown>,
 		ctx: RenderContext,
 		author?: AuthorResultRenderer,

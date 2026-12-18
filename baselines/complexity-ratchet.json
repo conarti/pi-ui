@@ -139,9 +139,6 @@
 	"src/features/subagent/stream-reducer.ts": {
 		"maxCyrillicComments": 2
 	},
-	"src/features/tool-calls/classic-rows.ts": {
-		"maxCyrillicComments": 1
-	},
 	"src/features/tool-calls/config.ts": {
 		"maxCyrillicComments": 1
 	},
@@ -178,9 +175,6 @@
 	"src/features/tool-calls/shell-explore.ts": {
 		"maxCyrillicComments": 2,
 		"maxLongLines": 4
-	},
-	"src/features/tool-calls/tail-rows.ts": {
-		"maxLongLines": 1
 	},
 	"src/features/tool-calls/types.ts": {
 		"maxCyrillicComments": 1

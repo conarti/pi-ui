@@ -25,9 +25,6 @@ const BLACK: RgbTuple = [0, 0, 0];
 const WHITE: RgbTuple = [255, 255, 255];
 
 const CHROME_BAND: ContrastBand = { color: "dim", keepHue: 0.35, minimum: 0.22, maximum: 0.28 };
-const COMPLETION_BAND: ContrastBand = { color: "dim", keepHue: 0.35, minimum: 0.26, maximum: 0.32 };
-export const PULSE_LOW_BAND: ContrastBand = { color: "dim", keepHue: 0.4, minimum: 0.18, maximum: 0.3 };
-export const PULSE_HIGH_BAND: ContrastBand = { color: "muted", keepHue: 0.4, minimum: 0.4, maximum: 0.6 };
 
 const GLOW_REST_LIFT = 0.3;
 const GLOW_CREST_LIFT = 0.72;
@@ -202,12 +199,6 @@ export function bandedRgb(theme: Theme, band: ContrastBand): RgbTuple | undefine
 	return withContrast(theme, neutralizeRgb(rgb, band.keepHue), band.minimum, band.maximum);
 }
 
-export function contrastRamp(theme: Theme, low: ContrastBand, high: ContrastBand): ColorRamp | undefined {
-	const from = bandedRgb(theme, low);
-	const to = bandedRgb(theme, high);
-	return from && to ? { from, to } : undefined;
-}
-
 export function rgbThemePainter(theme: Theme, rgb: RgbTuple): (text: string) => string {
 	const sample = themeFgRgb(theme, rgb, "\0");
 	const splitAt = sample.indexOf("\0");
@@ -220,13 +211,6 @@ export function chromePainter(theme: Theme): (text: string) => string {
 	return perPalette(theme, "chrome", () => {
 		const chrome = bandedRgb(theme, CHROME_BAND);
 		return chrome ? rgbThemePainter(theme, chrome) : (text: string) => theme.fg("dim", text);
-	});
-}
-
-export function completionPainter(theme: Theme): (text: string) => string {
-	return perPalette(theme, "completion-metadata", () => {
-		const color = bandedRgb(theme, COMPLETION_BAND);
-		return color ? rgbThemePainter(theme, color) : (text: string) => theme.fg("dim", text);
 	});
 }
 

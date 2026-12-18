@@ -42,11 +42,20 @@ export const DISPLAY_STYLES = [
 	"grouped",
 	"diff-focus",
 	"detailed",
-	"classic-rows",
-	"exploration-tail",
 	"off",
 ] as const;
 export type DisplayStyle = (typeof DISPLAY_STYLES)[number];
+export type RowKind = "file" | "shell" | "custom";
+
+export interface ToolRow {
+	toolName: string;
+	toolDefinition?: AnyToolDefinition;
+}
+
+export interface RowRenderers {
+	renderCall: NonNullable<AnyToolDefinition["renderCall"]>;
+	renderResult: NonNullable<AnyToolDefinition["renderResult"]>;
+}
 
 export interface CustomToolsConfig {
 	enabled: boolean;

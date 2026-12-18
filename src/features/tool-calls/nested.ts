@@ -1,5 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { evictSettledOrOldest } from "./core.ts";
 import { chromePainter, nestedCountPainter, nestedTitlePainter } from "./palette.ts";
 
@@ -146,13 +147,7 @@ export class NestedCallSummaries {
 	private readonly summaries: Map<string, ParentSummary>;
 
 	constructor() {
-		const holder = globalThis as Record<symbol, Map<string, ParentSummary> | undefined>;
-		let shared = holder[SUMMARY_KEY];
-		if (!shared) {
-			shared = new Map();
-			holder[SUMMARY_KEY] = shared;
-		}
-		this.summaries = shared;
+		this.summaries = getGlobalSlot(SUMMARY_KEY, () => new Map<string, ParentSummary>());
 	}
 
 	clear(): void {

@@ -5,47 +5,38 @@ import { parseCodeDiff, type CodeDiffLine } from "./layout.ts";
 import {
 	classifyExploration,
 	classifyShellCommand,
-	commandSyntaxSegments,
 	exploreActions,
 	highlightCommand,
 	isEmptyOutput,
-	paintSegments,
 	parseExploreCommand,
-	parseShellFailureTrailer,
 	pathOf,
 	shellOutcome,
 	shellSegments,
 	summarizeShellCommand,
 	type ExploreAction,
 	type LookKind,
-	type StyledSegment,
 } from "./shell-explore.ts";
 import type { ToolArgs } from "./types.ts";
 
 export {
 	classifyExploration,
 	classifyShellCommand,
-	commandSyntaxSegments,
 	exploreActions,
 	highlightCommand,
 	isEmptyOutput,
-	paintSegments,
 	parseExploreCommand,
-	parseShellFailureTrailer,
 	pathOf,
 	shellOutcome,
 	shellSegments,
 	summarizeShellCommand,
 	type ExploreAction,
 	type LookKind,
-	type StyledSegment,
 };
 
 export const COMMAND_PREVIEW_HEAD = 2;
 export const COMMAND_PREVIEW_TAIL = 3;
 
 const CODEMODE_SCRIPT_HEADER = /^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n?/u;
-const INLINE_ARGUMENT_TOOLS = new Set(["grep", "find", "ls"]);
 const CUSTOM_SUMMARY_KEYS = [
 	"command", "query", "queries", "q", "url", "urls", "path", "file_path", "paths",
 	"pattern", "prompt", "question", "claim", "name", "id", "tool",
@@ -57,21 +48,6 @@ const READ_FOOTER = /\n\n(\[(?:Showing lines |\d+ more lines in file\.)[^\n]*\])
 export function readStartLine(value: unknown): number {
 	const numeric = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
 	return typeof numeric === "number" && Number.isFinite(numeric) ? numeric : 1;
-}
-
-function omitArgument(name: string, key: string): boolean {
-	if (key === "path" || key === "file_path") return true;
-	if (name === "read" && (key === "offset" || key === "limit")) return true;
-	if (name === "write" && key === "content") return true;
-	return (name === "grep" || name === "find") && key === "pattern";
-}
-
-export function getCallDetails(name: string, args: ToolArgs): string {
-	const path = pathOf(args) || (INLINE_ARGUMENT_TOOLS.has(name) ? "." : "");
-	if (name === "read") return path;
-	if (name !== "grep" && name !== "find") return path;
-	const pattern = typeof args.pattern === "string" ? normalizeLineEndings(args.pattern) : "…";
-	return name === "grep" ? `/${pattern}/ in ${path}` : `${pattern} in ${path}`;
 }
 
 function summaryValue(value: unknown): string | undefined {
@@ -100,15 +76,6 @@ export function summarizeCustomArguments(args: ToolArgs): string {
 			: line;
 	}
 	return "";
-}
-
-export function getArgumentDetails(name: string, args: ToolArgs): ToolArgs {
-	if (name === "edit" || INLINE_ARGUMENT_TOOLS.has(name)) return {};
-	const details: ToolArgs = {};
-	for (const [key, value] of Object.entries(args)) {
-		if (value !== undefined && !omitArgument(name, key)) details[key] = value;
-	}
-	return details;
 }
 
 export function getTextResult(result: AgentToolResult<unknown>): string {

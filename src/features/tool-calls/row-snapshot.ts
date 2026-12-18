@@ -1,6 +1,4 @@
-import type { AgentToolResult, Theme } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
-import { formatDurationMs } from "./core.ts";
+import type { AgentToolResult } from "@earendil-works/pi-coding-agent";
 import { isCommandLikeTool } from "./density.ts";
 import {
 	countDiffChangesFromResult,
@@ -13,85 +11,16 @@ import {
 	summarizeFailure,
 	type ExtractedCommandOutput,
 } from "./invocation.ts";
-import { prefixedSentence, prefixedText } from "./layout.ts";
-import { chromePainter, completionPainter } from "./palette.ts";
-import type { TailRowKind } from "./tail-rows.ts";
 import type {
+	RowKind,
 	RowResultCacheKey,
 	RowResultSnapshot,
-	RowState,
 	ToolArgs,
 } from "./types.ts";
 
-function formatDuration(state: RowState): string | undefined {
-	if (state.durationMs !== undefined) return formatDurationMs(state.durationMs);
-	if (state.startedAt === undefined) return undefined;
-	return formatDurationMs((state.endedAt ?? Date.now()) - state.startedAt);
-}
-
-export interface ControlsOptions {
-	readonly theme: Theme;
-	readonly state: RowState;
-	readonly running: boolean;
-	readonly isError: boolean;
-	readonly failureReason?: string;
-	readonly changes?: { added: number; removed: number };
-	readonly nestedSummary?: string;
-	readonly prefix?: string;
-	readonly indent?: string;
-}
-
-function formatSettledControlSuffix(
-	options: ControlsOptions,
-	chrome: (text: string) => string,
-	metadata: (text: string) => string,
-): string {
-	const { theme, state, isError, failureReason, changes } = options;
-	if (failureReason && isError) return chrome(" · ") + theme.fg("error", failureReason);
-	if (changes && !isError) {
-		return (
-			chrome(" (") +
-			theme.fg("toolDiffAdded", `+${changes.added}`) +
-			chrome(" ") +
-			theme.fg("toolDiffRemoved", `-${changes.removed}`) +
-			chrome(")")
-		);
-	}
-	if (state.resultSnapshot?.lineSummary && !isError) {
-		return metadata(` (${state.resultSnapshot.lineSummary})`);
-	}
-	return "";
-}
-
-export function renderControls(options: ControlsOptions): Component {
-	const {
-		theme,
-		state,
-		running,
-		isError,
-		nestedSummary,
-		prefix = " └ ",
-		indent = "   ",
-	} = options;
-	const duration = running ? undefined : formatDuration(state);
-	const status = running
-		? (duration ?? "Running")
-		: `${isError ? "Failed" : "Done"}${duration ? ` in ${duration}` : ""}`;
-	const chrome = chromePainter(theme);
-	const metadata = running ? chrome : completionPainter(theme);
-	let details = metadata(status);
-	if (!running) {
-		details += formatSettledControlSuffix(options, chrome, metadata);
-		if (nestedSummary) details += chrome(" · ") + nestedSummary;
-	}
-	return nestedSummary
-		? prefixedSentence(details, chrome(prefix), indent, true)
-		: prefixedText(details, chrome(prefix), indent);
-}
-
 export interface BuildSnapshotInput {
 	readonly name: string;
-	readonly kind: TailRowKind;
+	readonly kind: RowKind;
 	readonly args: ToolArgs;
 	readonly result: AgentToolResult<unknown>;
 	readonly output: string;

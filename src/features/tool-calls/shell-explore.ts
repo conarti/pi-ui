@@ -167,16 +167,6 @@ export function shellOutcome(output: string): { exitCode?: number; output: strin
 	return { exitCode: Number(status[1]), output: lines.slice(0, -1).join("\n").trimEnd() };
 }
 
-export function parseShellFailureTrailer(
-	output: string,
-): { readonly headline: string; readonly detail: string } | undefined {
-	const lines = normalizeLineEndings(output).trimEnd().split("\n");
-	const status = lines.at(-1)?.trim().match(SHELL_STATUS);
-	if (!status) return undefined;
-	const headline = status[1] !== undefined ? `Error: Exit code ${status[1]}` : `Error: ${status[2]}`;
-	return { headline, detail: lines.slice(0, -1).join("\n").trimEnd() };
-}
-
 export function isEmptyOutput(output: string): boolean {
 	const trimmed = normalizeLineEndings(output).trim();
 	return !trimmed || trimmed === "(no output)";

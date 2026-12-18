@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getGlobalSlot, peekGlobalSlot } from "../../shared/global-slot.ts";
 import {
 	loadExplicitToolDensity,
 	loadPiUiUserConfig,
@@ -66,33 +67,44 @@ function realDirectory(path: string): string {
 	}
 }
 
+interface TrustSlot {
+	entry?: { cwd: string; trusted: boolean };
+}
+
+interface LiveDensityListenerSlot {
+	listener?: LiveDensityListener;
+}
+
+interface SessionOverrideSlot {
+	override?: SessionStyleOverride;
+}
+
 export function rememberDirectoryTrust(cwd: string, trusted: boolean): void {
-	(globalThis as Record<symbol, { cwd: string; trusted: boolean } | undefined>)[TRUST_KEY] = {
+	getGlobalSlot<TrustSlot>(TRUST_KEY, () => ({})).entry = {
 		cwd: realDirectory(cwd),
 		trusted,
 	};
 }
 
 export function wasDirectoryTrusted(cwd: string): boolean {
-	const last = (globalThis as Record<symbol, { cwd: string; trusted: boolean } | undefined>)[TRUST_KEY];
+	const last = peekGlobalSlot<TrustSlot>(TRUST_KEY)?.entry;
 	return last?.cwd === realDirectory(cwd) && last.trusted;
 }
 
 export function setLiveToolDensityListener(listener: LiveDensityListener | undefined): void {
-	(globalThis as Record<symbol, LiveDensityListener | undefined>)[LIVE_DENSITY_LISTENER_KEY] = listener;
+	getGlobalSlot<LiveDensityListenerSlot>(LIVE_DENSITY_LISTENER_KEY, () => ({})).listener = listener;
 }
 
 export function notifyLiveToolDensityChange(preset: ToolDensity): void {
-	const listener = (globalThis as Record<symbol, LiveDensityListener | undefined>)[LIVE_DENSITY_LISTENER_KEY];
-	listener?.(preset);
+	peekGlobalSlot<LiveDensityListenerSlot>(LIVE_DENSITY_LISTENER_KEY)?.listener?.(preset);
 }
 
 export function getSessionStyleOverride(): SessionStyleOverride | undefined {
-	return (globalThis as Record<symbol, SessionStyleOverride | undefined>)[SESSION_OVERRIDE_KEY];
+	return peekGlobalSlot<SessionOverrideSlot>(SESSION_OVERRIDE_KEY)?.override;
 }
 
 export function setSessionStyleOverride(override: SessionStyleOverride | undefined): void {
-	(globalThis as Record<symbol, SessionStyleOverride | undefined>)[SESSION_OVERRIDE_KEY] = override;
+	getGlobalSlot<SessionOverrideSlot>(SESSION_OVERRIDE_KEY, () => ({})).override = override;
 }
 
 export function isToolDensityValue(value: DisplayStyle): value is ToolDensity {
@@ -194,17 +206,19 @@ function parseCustomTools(
 	return result;
 }
 
+const LEGACY_GROUPED_STYLES = new Set<unknown>([
+	"claude",
+	"codex",
+	"classic-rows",
+	"exploration-tail",
+]);
+
 function resolveStyleAndDensity(
 	base: Pick<CompactToolsConfig, "style" | "density">,
 	value: Record<string, unknown>,
 	path: string,
 ): { style: DisplayStyle; density: ToolDensity } {
-	const storedStyle =
-		value.style === "claude"
-			? "classic-rows"
-			: value.style === "codex"
-				? "exploration-tail"
-				: value.style;
+	const storedStyle = LEGACY_GROUPED_STYLES.has(value.style) ? "grouped" : value.style;
 	const rawStyle =
 		storedStyle === undefined
 			? undefined

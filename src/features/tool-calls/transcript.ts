@@ -4,10 +4,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { findChatContainer, isHostComponentKind } from "../../shared/host-tui-tree.ts";
-import type { RowRenderers, ToolRow } from "./custom.ts";
 import { refreshRowShell, syncNativeToolTimer } from "./rendering.ts";
 import type { ToolRuntime } from "./runtime.ts";
-import type { AnyToolDefinition } from "./types.ts";
+import type { AnyToolDefinition, RowRenderers, ToolRow } from "./types.ts";
 
 type OptionalDefinition = AnyToolDefinition | undefined;
 
@@ -26,7 +25,6 @@ export function attemptUI(failures: UIFailure[], operation: string, action: () =
 
 export interface TranscriptOptions {
 	runtime: ToolRuntime;
-	publicRendering: boolean;
 	resolve(row: ToolRow): RowRenderers | undefined;
 	definition(name: string, base: OptionalDefinition): OptionalDefinition;
 	unwrap(definition: OptionalDefinition): OptionalDefinition;
@@ -59,23 +57,15 @@ export function createTranscriptRenderer(options: TranscriptOptions) {
 						native: !options.resolve({ toolName: row.toolName, toolDefinition: base }),
 						timing: options.runtime.timing(row.toolCallId),
 					});
-					const nextDefinition = options.publicRendering
-						? options.definition(row.toolName, base)
-						: row.toolDefinition;
-					const definitionChanged =
-						options.publicRendering && row.toolDefinition !== nextDefinition;
+					const nextDefinition = options.definition(row.toolName, base);
+					const definitionChanged = row.toolDefinition !== nextDefinition;
 					if (definitionChanged) {
 						row.toolDefinition = nextDefinition;
 						row.callRendererComponent = undefined;
 						row.resultRendererComponent = undefined;
 					}
 					const shellChanged = refreshRowShell(row);
-					if (
-						!options.publicRendering ||
-						definitionChanged ||
-						shellChanged ||
-						!options.isRowCurrent?.(row)
-					) {
+					if (definitionChanged || shellChanged || !options.isRowCurrent?.(row)) {
 						row.updateDisplay?.();
 					}
 				});
