@@ -17,11 +17,9 @@ See [tests.md](tests.md) for examples and [mocking.md](mocking.md) for mocking g
 
 ## Seams: where tests go
 
-A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. In `@conarti/pi-ui`, UI and extension behavior is tested at the real-host `InteractiveHarness` seam (`tests/harness/interactive-harness.ts`: `VirtualTerminal` + `fauxProvider` + real package themes, `ADR-0006`); reserve direct unit tests strictly for pure combinatorial modules.
 
-**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user (when executing an AFK `ready-for-agent` ticket whose ticket or parent spec already defines `Testing Decisions` seams, treat those seams as pre-agreed without blocking on `ask_user_question`). No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
-
-Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
+**Test only at pre-agreed seams.** Confirm the target seam before writing tests (when running from an approved `/deliver` `spec-brief.md`, treat its test seam as pre-agreed without re-asking). On `fix:` branches/commits, add new regression tests without modifying or deleting existing lines in `tests/` or touching `tests/harness/` unless explicitly approved (`ADR-0009`, `npm run check:bugfix`).
 
 When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
 
@@ -35,4 +33,4 @@ When the shape of that interface is itself in question (how deep the module is, 
 
 - **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
 - **One slice at a time.** One seam, one test, one minimal implementation per cycle.
-- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red → green implementation cycle.
+- **Separate refactoring from behavior changes.** Keep `Red -> Green` focused on minimal passing behavior; extract structural refactors into dedicated `refactor:` commits so `bugfix-lock` (`ADR-0009`) evaluates `fix:` commits cleanly.

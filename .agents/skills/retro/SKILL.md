@@ -1,44 +1,55 @@
 ---
 name: retro
-description: "Conduct a retrospective on a coding session."
+description: Noise-filtered session retrospective or targeted slice audit grounded in session JSONL facts, mechanical gates, and Guild materials.
 disable-model-invocation: true
 ---
 
-The user has asked for a **retrospective**. You are suggesting improvements to the coding agent's **environment** to improve future runs.
+# Session Retrospective & Targeted Slice Audit (`/retro`)
+
+Stay **strictly read-only** until the user explicitly selects items from your report. Once approved:
+- route `src/`, `src/shared/`, `tests/harness/`, `oxlint.config.ts`, or `scripts/` changes through an isolated `wt` worktree (`agent: "worker"`);
+- delegate changes to `.pi/**`, `.agents/skills/**`, or `AGENTS.md` with `thinking: "high"`.
 
 ## Steps
 
-1. Call the Skill tool with `writing-for-agents` for the writing style guide.
+1. **Load agent-writing discipline**: read `.agents/skills/writing-for-agents/SKILL.md`.
+2. **Collect objective facts**:
+   - **Targeted slice audit** (when an argument names a module/feature, e.g. `/retro src/features/composer` or `/retro overlays`): skip the clean-session early exit and audit that slice directly under **Code & Environment Cross-Check** below, then continue to Steps 3–4.
+   - **Session retrospective** (no slice argument): run the streaming JSONL collector first (pass `--transcript <path>` if `CONTEXT_SUMMARY` provides a pre-compaction transcript path):
+     ```bash
+     node .agents/skills/retro/scripts/collect-retro-facts.mjs
+     ```
+     Evaluate facts across three axes:
+     1. **Human interruptions & acceptance returns**: defects, UX regressions, or scope drift caught by the human after `READY` or mid-session interventions (`flaggedUserMessages`).
+     2. **Subagent economy & failures**: `max-turns`, `failed`, `>100-turns` runs, or repeated `NEEDS_FIX` rounds.
+     3. **Gate gaps or noise**: CI failures after local checks, real bugs caught by external review bots (`FIX`), or existing checks (`npm run check`, `check:bugfix`, `verify-proof.mjs`) that were skipped.
 
-2. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one.
+     If the session ran cleanly with zero returns and zero subagent blowups (and no target slice was requested), reply: *"Session ran cleanly; no code or workflow changes needed."* and stop.
 
-3. Look for candidates for improvement in these categories.
+   - **Code & Environment Cross-Check** (mandatory for targeted audits and every confirmed failure/return):
+     - search `src/features/**` and `src/shared/**` via `rg` to count how many modules repeat the same fragile pattern or manual boilerplate (`3+` occurrences -> Level 1 candidate for a shared primitive + migrating existing call sites);
+     - inspect `baselines/complexity-ratchet.json`, `baselines/oxlint-allowlists.json`, `scripts/oxlint-pi-ui-plugin.mjs`, `scripts/check-standards.mjs`, and `tests/harness/frame-invariants.ts` to check whether a mechanical rule or frame invariant already partially exists or can replace prose rules.
+3. **Cross-check non-trivial process or architecture forks against the Guild vault** (when `/Users/macbook/Documents/obsidian/Гильдия` exists on disk): delegate a single read-only lookup to `subagent` `agent: "explorer"` (`thinking: "medium"`):
+   - read `/Users/macbook/Documents/obsidian/Гильдия/00. Карта тем.md`, check `Транскрипты/_Входящие/`, and search `Дайджесты чатов/`;
+   - read 1–3 primary sources in full and return exact `file://` links and `[MM:SS]` timestamps.
+4. **Classify candidates down the Priority Ladder, filter noise, and output three concise blocks**:
+   - **Diagnosis (3–5 lines)**: where human attention, time, or tokens were actually lost (anchored to specific runs, interruptions, or `rg` counts) and why the wrong path was shorter than the right path.
+   - **Do (1–3 high-ROI items)**: ladder tier (`Level 1 / 2 / 3`), exact change (shared API/default + migrating poisoned examples, repo static gate/frame invariant, or workflow pointer), target files, and Guild citation (`file://` + `[MM:SS]` when consulted). Explicitly mark stale `.pi`/skill rules and `no-ops` for **deletion** whenever Level 1 or Level 2 closes the root cause.
+   - **Skip (filtered noise)**: symptoms deliberately left without new rules and which Noise Filter criterion eliminated them.
 
-- **Navigation**: how easy was it for the agent to find the right files? Are there hidden dependencies between files? Would a **navigation pointer** make it easier? _Use when_ the session took a long time to find a piece of information.
-- **Automated checks**: are there automated checks that could catch errors the agent made? Linting, typing, tests, filesystem linters? Read the repo's own check command first (its `package.json`/build-tool `lint`/`check` scripts, its CI workflow), so a check that already exists but sits unwired or silently broken is the finding, not a reinvention. A repo with no **guardrail** (no pre-commit hook and no CI job running its lint/typecheck/test command) is itself a finding: an un-linted repo is a standing missed opportunity, not a neutral default. _Use when_ the agent made a mistake an automated check could have caught, or the repo has no guardrail at all.
-- **Coding standards**: should the **reviewer agent** be given a new rule to enforce? Should an existing rule be removed or clarified? Classify the violation first: a **mechanical** one (a fixed syntactic pattern, a banned API, an import shape, a file-location rule) gets a deterministic check, full stop: a custom rule in the repo's own linter, a new pre-commit hook, or a new CI job, whichever the repo's language and existing guardrail make cheapest. Default to building the check over writing the rule. Reserve `CODING_STANDARDS.md` for genuine **judgement calls** (cross-file consistency, "matches the surrounding style," anything no guardrail could ever substitute for). _Use when_ the reviewer agent failed to catch a mistake.
-- **Global AGENTS.md**: are there any steering instructions that should be moved to coding standards (or automated checks) instead? _Use when_ the AGENTS.md file is particularly large - in the repo OR the user's global scope.
-- **Tool economy**: did the agent make expensive tool calls that could be streamlined? Is there any custom tooling (CLI's, MCP's) that is particularly token-inefficient? _Use when_ the agent made an expensive tool call.
-- **No-ops**: look for instructions in steering files that don't modify the agent's behavior. _Use when_ the steering files are large and unwieldy.
-- **Information access**: look for opportunities to increase the agent's access to information. Teeing dev server logs, readonly access to third-party services. _Use when_ a crucial piece of information was not available to the agent.
+## Solution Priority Ladder (Root Cause -> Symptom)
 
-4. Present these candidates to the user, in order of severity.
+Evaluate every candidate top-down; drop to a lower tier only when higher tiers cannot express the invariant:
 
-## Reference
+1. **Level 1 — Code, `src/shared/*` primitives/defaults, and purging "poisoned examples" (highest leverage)**: fix misleading component/helper defaults by the principle of least surprise or extract a composable TUI primitive (only when `rg` confirms `3+` occurrences, avoiding multi-flag config monoliths) **and** migrate existing bad examples in `src/` so agents stop copying them. Ship `src/shared/*` refactors in a dedicated controlled commit/PR with tests.
+2. **Level 2 — Repository static gate or frame invariant (`scripts/oxlint-pi-ui-plugin.mjs`, `oxlint.config.ts`, `scripts/check-standards.mjs`, `tests/harness/frame-invariants.ts`, TypeScript types)**: when an invariant cannot be made unrepresentable in types/APIs, enforce it deterministically at `error` level inside the repository for every human and agent.
+3. **Level 3 — `.pi/*` / `.agents/skills/*` / `AGENTS.md` pointers (last resort)**: strictly for workflow orchestration and genuine judgment forks. Edit an existing skill instead of creating a new one, never dump findings into auto-memory, and prune superseded rules (`spring cleaning`) as soon as Level 1 or Level 2 lands.
 
-### Implementation vs Review
+## Noise Filter
 
-Remember that all work goes through two stages: implementation and review. The implementation agent has the most **context pressure**. They are responsible for exploration, writing code, and debugging failures.
+Move any candidate to **Skip** if it triggers any criterion below:
 
-The review agent has the least context pressure - it receives a diff, so no exploration needed. It often does not need to write code or debug.
-
-This means that the review agent should be responsible for imposing coding standards, not the implementation agent.
-
-### Files
-
-You have access to several files in the repo:
-
-- `CLAUDE.md`/`AGENTS.md`: these files are pushed to the context window of any agent working in this repo. They should be used incredibly sparingly, usually only for **navigation pointers** to other files.
-- `CODING_STANDARDS.md`: this file is read during review, not implementation. Add **navigation pointers** to docs folders if the standards file gets more than 1,000 lines long.
-- Docs: use docs as references files, pointed to by other files. Look for existing docs before writing new ones.
-- Skills: use skills for docs (since their description goes into the agent's context window), or for user-invoked commands. Follow the advice in the `writing-for-agents` skill.
+- **One-off miss (*overfitting*)**: narrow single-surface slip (`1` column off, single typo, isolated condition) that has not recurred across tasks and is obvious in a 15-second `TUI Proof` check. Never add a prose ban to `AGENTS.md` or skills for yesterday's one-off bug.
+- **Prose instead of mechanics**: if a violation can be caught by a type, AST lint rule, `check-standards.mjs` assertion, `frame-invariants.ts` check, or `verify-proof.mjs`, build the mechanical check rather than writing a paragraph.
+- **Premature abstraction or config monolith**: do not extract into `src/shared/` until `rg` proves `3+` real occurrences across slices, and reject boolean-flag monoliths in favor of narrow helpers.
+- **Inflating the subagent chain**: do not invent extra critic subagents or bloat `pr-triage` with heavy checks when a deterministic script in `worker` or a 20-second look at `TUI Proof` solves it.

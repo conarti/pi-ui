@@ -1,6 +1,9 @@
 node_modules/
 .DS_Store
 *.log
-.pi/
+.pi/*
+!.pi/agents/
+!.pi/prompts/
+AGENTS.local.md
 dist/
 tests/.scratch/

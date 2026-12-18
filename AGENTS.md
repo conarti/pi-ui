@@ -13,6 +13,12 @@
 
 ## Agent skills
 
+### HITL delivery & PR triage (`/deliver`, `pr-triage`, `/retro`)
+
+- **Two-touchpoint delivery (`/deliver`)**: coordinate multi-file features, `ready-for-agent` issues, and PR runs via `.agents/skills/deliver/SKILL.md` (`.pi/prompts/deliver.md`): present a 1-screen pre-flight brief with exact file paths, preserved invariants, and `InteractiveHarness` proof plan; after user approval, delegate execution to background `agent: "worker"` in an isolated `wt` worktree with `/tmp/pi-ui-acceptance-<slug>/spec-brief.md` and `proof.md` (`Before / After` `harness.screen().text()` frames + autonomous `Decisions`).
+- **PR acceptance & bot triage (`pr-triage`)**: evaluate open GitHub PRs, CI status, and external AI review threads (Appwrite Reviews / CodeRabbit) via `subagent` with `agent: "pr-triage"` (`.pi/agents/pr-triage.md`), passing PR `#<number>`, issue ref, worktree path, `/tmp/pi-ui-acceptance-<slug>`, and fix-round counter (`0/2` initially, max `2` `NEEDS_FIX -> worker -> pr-triage` rounds before escalating to `AUTHOR_DECISION`).
+- **Retrospective & module audit (`/retro`)**: run noise-filtered session retrospectives or targeted slice audits via `.agents/skills/retro/SKILL.md` (`.pi/prompts/retro.md`).
+
 ### Issue tracker
 
 Issues and specs are tracked in GitHub Issues on `conarti/pi-ui` via `gh` (off-TTY `--comments` omits the body; read with `--json` per `docs/agents/issue-tracker.md`).

@@ -1,0 +1,35 @@
+{
+  "reviews": {
+    "enabled": true,
+    "auto": true,
+    "drafts": false,
+    "baseBranches": ["main"],
+    "pathFilters": [
+      "!baselines/**",
+      "!skills-lock.json",
+      "!package-lock.json"
+    ],
+    "profile": "balanced",
+    "minSeverity": "minor",
+    "maxComments": 12,
+    "approve": true,
+    "requestChanges": "major",
+    "approveOutsideContributors": false
+  },
+  "language": "en",
+  "instructions": "Review against CODING_STANDARDS.md, GLOSSARY.md, AGENTS.md, and docs/host-tui-contracts.md. Mechanical invariants (oxlint AST complexity/comment rules, module boundaries, knip deadcode, jscpd duplication, TypeScript types) already run in CI—skip style nitpicks enforced by tooling. Focus on behavioral regressions, host Pi TUI runtime contracts (viewport compositing, hover popup modal guards via hasBlockingModalOverlay, wheel/overscroll routing, listener/timer cleanup, peer-only host packages), and test integrity.",
+  "pathInstructions": [
+    {
+      "path": "src/**",
+      "instructions": "Verify canonical domain naming from GLOSSARY.md (no external product names in internal identifiers), host peer isolation (@earendil-works/* and typebox stay peerDependencies only), transient Hover Popup guards via hasBlockingModalOverlay(tui) with dismissal on Esc/scroll/pointer-leave/shutdown, and adaptive 256color/truecolor blue-toned theme tokens without purple or turquoise accents."
+    },
+    {
+      "path": "tests/**",
+      "instructions": "UI and extension behavior must be tested through the real-host InteractiveHarness (VirtualTerminal + fauxProvider in tests/harness/interactive-harness.ts, ADR-0006) rather than fake TUI stubs. On bugfix PRs (fix:), existing test assertions and tests/harness/** must remain intact unless explicitly approved (ADR-0009)."
+    }
+  ],
+  "sandbox": {
+    "setup": "npm install -g \"@earendil-works/pi-coding-agent@$(node scripts/resolve-host-pi.mjs --print-expected-version)\" && npm ci --legacy-peer-deps",
+    "network": "public"
+  }
+}

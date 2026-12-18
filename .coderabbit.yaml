@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+early_access: true
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: true
+  path_filters:
+    - "!baselines/**"
+    - "!skills-lock.json"
+    - "!package-lock.json"
+  path_instructions:
+    - path: "src/**"
+      instructions: >-
+        Check against CODING_STANDARDS.md, GLOSSARY.md, and docs/host-tui-contracts.md.
+        Skip formatting/complexity/deadcode nitpicks already enforced by oxlint, knip, and jscpd.
+        Focus on real behavioral bugs, full-width ScrollView compositing, Hover Popup modal guards
+        (hasBlockingModalOverlay(tui) + cleanup on Esc/scroll/leave/shutdown), host peer isolation
+        (@earendil-works/* and typebox in peerDependencies only), and adaptive blue-toned palette rules.
+    - path: "tests/**"
+      instructions: >-
+        Verify UI and extension suites run through the real-host InteractiveHarness (ADR-0006)
+        rather than fake TUI stubs, and flag any weakened or modified existing test lines on
+        bugfix PRs (fix:) per ADR-0009.
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+chat:
+  auto_reply: true

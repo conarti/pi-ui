@@ -23,16 +23,14 @@ Spend disproportionate effort here. **Be aggressive. Be creative. Refuse to give
 
 ### Ways to construct one, in roughly this order
 
-1. **Failing test** at whatever seam reaches the bug: unit, integration, e2e.
-2. **Curl / HTTP script** against a running dev server.
-3. **CLI invocation** with a fixture input, diffing stdout against a known-good snapshot.
-4. **Headless browser script** (Playwright / Puppeteer) that drives the UI and asserts on DOM/console/network.
-5. **Replay a captured trace.** Save a real network request / payload / event log to disk; replay it through the code path in isolation.
-6. **Throwaway harness.** Spin up a minimal subset of the system (one service, mocked deps) that exercises the bug code path with a single function call. In this repo, drop temporary Vitest repro files under gitignored `tests/.scratch/<name>.test.ts` and run `npx vitest run tests/.scratch/<name>.test.ts` directly with the project's real host aliases and setup. Emit scratch benchmark numbers via `process.stderr.write(...)` (Vitest captures `console.log` on passing runs), and anchor committed perf regression tests in `tests/` on deterministic call or property-read counters rather than tight wall-clock `ms` budgets that inflate under full-suite parallel worker contention.
-7. **Property / fuzz loop.** If the bug is "sometimes wrong output", run 1000 random inputs and look for the failure mode.
-8. **Bisection harness.** If the bug appeared between two known states (commit, dataset, version), automate "boot at state X, check, repeat" so you can `git bisect run` it.
-9. **Differential loop.** Run the same input through old-version vs new-version (or two configs) and diff outputs.
-10. **HITL bash script.** Last resort. If a human must click, drive _them_ with `scripts/hitl-loop.template.sh` so the loop is still structured. Captured output feeds back to you.
+1. **Failing integration or unit test** at the real seam (`npx vitest run <file>`): `InteractiveHarness` (`VirtualTerminal` + `fauxProvider` in `tests/harness/interactive-harness.ts`, `ADR-0006`) for TUI/extension behavior, or a unit test for a pure combinatorial module.
+2. **Scratch Vitest harness.** Drop a temporary repro under gitignored `tests/.scratch/<name>.test.ts` and run `npx vitest run tests/.scratch/<name>.test.ts` with the project's real host aliases. Emit scratch benchmark numbers via `process.stderr.write(...)` (Vitest captures `console.log` on passing runs), and anchor committed perf regression tests in `tests/` on deterministic call or property-read counters rather than tight wall-clock `ms` budgets that inflate under parallel worker contention.
+3. **Replay a captured trace.** Replay a real session JSONL slice (`~/.pi/agent/sessions/...`), provider event stream, or terminal key/mouse sequence through the target path in isolation.
+4. **Standalone CLI / headless `pi` invocation** with fixture flags (`pi --no-extensions -e ./src/index.ts ...`), diffing stdout or screen output against a known-good snapshot.
+5. **Property / fuzz loop.** For "sometimes wrong output" (wrapping, ANSI slicing, scroll math), run 1000 randomized widths/inputs and assert invariants.
+6. **Bisection harness.** When a regression appeared between two commits, automate the check for `git bisect run`.
+7. **Differential loop.** Run the same input against two host/theme states and diff `harness.screen().text()`.
+8. **HITL bash script.** Last resort when only a live terminal emulator reproduces a host quirk: drive the human via `scripts/hitl-loop.template.sh` so captured output feeds back deterministically.
 
 Build the right feedback loop, and the bug is 90% fixed.
 
@@ -121,6 +119,7 @@ A correct seam is one where the test exercises the **real bug pattern** as it oc
 
 If a correct seam exists:
 
+0. If currently on `main`, create an isolated Worktrunk worktree first (`wt switch -c fix/<slug> --no-cd --yes`) and perform all edits and checks inside that worktree.
 1. Turn the minimised repro into a failing test at that seam (add a new test without altering or deleting existing lines in `tests/` or touching `tests/harness/` without explicit user approval, per `docs/adr/0009-frame-invariants-and-bugfix-test-lock.md`).
 2. Watch it fail. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed before you trust it.
 3. Check sibling variants and surfaces (for example, all chip kinds or all viewport surfaces sharing the contract) so the fix addresses the pattern rather than a single symptom, then apply the fix. If 2-3 fix attempts fail or break existing tests, revert `src/` edits (`git checkout -- src/`), keep the failing regression test, and stop to re-evaluate hypotheses with the user.
@@ -128,7 +127,7 @@ If a correct seam exists:
 5. **Post-fix simplify & slop pass** (before wrapping up, while tests are green): inspect your own `git diff` and check for:
    - dead helpers, tokens, imports, or superseded branches that should be removed now that the fix landed;
    - new monkey-patches (`hookMethod`), `Symbol.for` registries, duck-typed casts into host internals, or extra boolean flags that could be avoided by simplifying an existing seam;
-   - repeat-touch hotspot check: run `git log -n 10 --oneline -- <touched-slice>`; if this is the 2nd+ `fix:` in the same feature slice recently, surface that hotspot to the user in Phase 6 and suggest a separate `/improve-codebase-architecture` + `refactor:` pass rather than stacking more patches.
+   - repeat-touch hotspot check: run `git log -n 10 --oneline -- <touched-slice>`; if this is the 2nd+ `fix:` in the same feature slice recently, surface that hotspot to the user in Phase 6 and suggest a targeted `/retro <slice>` audit + separate `refactor:` pass rather than stacking more patches.
 6. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
 
 ## Phase 6: Cleanup
