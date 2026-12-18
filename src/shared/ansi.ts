@@ -1,6 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { getPiUiRenderPassId } from "./pi-ui-config.ts";
+import { getActivePiUiRenderPassId } from "./pi-ui-config.ts";
 
 const GLOBAL_THEME_SYMBOL = Symbol.for("@earendil-works/pi-coding-agent:theme");
 let lastLightPassId = -1;
@@ -295,7 +295,7 @@ export function bgRgb(
 }
 
 export function isLightTheme(theme: unknown): boolean {
-	const passId = getPiUiRenderPassId();
+	const passId = getActivePiUiRenderPassId();
 	if (passId > 0 && passId === lastLightPassId && theme === lastLightThemeRef) {
 		return lastLightResult;
 	}

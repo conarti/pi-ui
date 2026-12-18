@@ -20,9 +20,9 @@ import {
 	paintPolarisStar,
 	POLARIS_STAR,
 } from "../../shared/animation-scheduler.ts";
-import { fgRgb, getActiveGlobalTheme, isLightTheme } from "../../shared/ansi.ts";
+import { fgRgb, getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
-import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
+import { getRenderPassContext } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
@@ -333,8 +333,7 @@ export class ThinkingBlock implements Component {
 
 	render(width: number): string[] {
 		if (width <= 0) return EMPTY_THINKING_LINES;
-		const activeTheme = getActiveGlobalTheme(this.props.themeRef);
-		const light = isLightTheme(activeTheme);
+		const { theme: activeTheme, light, isFullscreen } = getRenderPassContext(this.props.themeRef);
 		const outerPad = computeOuterCanvasMargin(width);
 		const margin = " ".repeat(outerPad + 2);
 		const maxRowWidth = Math.max(8, width - outerPad);
@@ -346,7 +345,7 @@ export class ThinkingBlock implements Component {
 			activeTheme,
 			light,
 			isHovered: this.hoverSlot.hovered,
-			isFullscreen: isActiveHostFullscreen(),
+			isFullscreen,
 			margin,
 			maxRowWidth,
 			textAvail,

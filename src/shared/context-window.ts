@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { readSessionBranchSnapshot, readSessionEntriesSnapshot } from "./turn-session.ts";
 
 const CHARS_PER_TOKEN_ESTIMATE = 3.8;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
@@ -143,7 +144,11 @@ export function measureContextWindowUsage(ctx: ExtensionContext): ContextWindowU
 		};
 	}
 	const sysPrompt = ctx.getSystemPrompt?.() ?? "";
-	const entries = ctx.sessionManager?.getBranch?.() ?? ctx.sessionManager?.getEntries?.() ?? [];
+	const sm = ctx.sessionManager;
+	const entries =
+		typeof sm?.getBranch === "function"
+			? readSessionBranchSnapshot(sm)
+			: readSessionEntriesSnapshot(sm);
 	const { rawTotal } = estimateRawCategoryTokens(sysPrompt, entries);
 	return {
 		usedTokens: rawTotal,

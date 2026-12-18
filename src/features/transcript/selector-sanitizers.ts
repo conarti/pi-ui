@@ -8,6 +8,10 @@ import {
 import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
+import {
+	readSessionEntriesSnapshot,
+	type SessionSnapshotSource,
+} from "../../shared/turn-session.ts";
 import { extractSkillInvocations } from "../../shared/turn-skill-format.ts";
 import { reconstructTurnPromptText } from "../prompt-chips/index.ts";
 
@@ -21,16 +25,16 @@ function readSelectorSessionContext(self: unknown): {
 } {
 	const sm = isObjectRecord(self) ? Reflect.get(self, "sessionManager") : undefined;
 	const getCwd = isObjectRecord(sm) ? Reflect.get(sm, "getCwd") : undefined;
-	const getEntries = isObjectRecord(sm) ? Reflect.get(sm, "getEntries") : undefined;
 	const rawCwd = typeof getCwd === "function" ? Reflect.apply(getCwd, sm, []) : undefined;
-	const rawEntries =
-		typeof getEntries === "function" ? Reflect.apply(getEntries, sm, []) : undefined;
+	const entries = isObjectRecord(sm)
+		? readSessionEntriesSnapshot<SessionEntry>(sm as SessionSnapshotSource<SessionEntry>)
+		: [];
 	return {
 		cwd:
 			typeof rawCwd === "string" && rawCwd
 				? rawCwd
 				: (getActiveHostRuntime()?.ctx.cwd ?? process.cwd()),
-		entries: Array.isArray(rawEntries) ? (rawEntries as readonly SessionEntry[]) : [],
+		entries,
 	};
 }
 

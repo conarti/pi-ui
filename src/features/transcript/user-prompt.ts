@@ -5,9 +5,9 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { getActiveGlobalTheme } from "../../shared/ansi.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
-import { getPiUiConfigVersion, loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
+import { getRenderPassContext } from "../../shared/host-runtime.ts";
+import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import {
 	claimHover,
 	createCopyFeedbackTimerRegistry,
@@ -135,8 +135,9 @@ function renderCachedTranscriptPromptCard(params: {
 	if (!rawPromptText || width < 12) return EMPTY_CARD_LINES;
 
 	const state = getPromptCardState(self);
-	const theme = getActiveGlobalTheme(Reflect.get(self, "theme") as Theme | undefined);
-	const configVersion = getPiUiConfigVersion();
+	const { theme, configVersion } = getRenderPassContext(
+		Reflect.get(self, "theme") as Theme | undefined,
+	);
 	const registryVersion = includeRegistryVersion ? getActivePromptChipRegistry().version : 0;
 	const { effectiveTs, messageId, formattedTime } = resolvePromptCardMetadata(self, canonicalTurn);
 

@@ -1038,4 +1038,86 @@ describe("static analysis and repository guardrails", () => {
 		});
 		expect(truncatedThreads.some((e) => e.includes("truncated"))).toBe(true);
 	});
+
+	it("blocks raw session history cloning and unmemoized fullscreen probes in src/", () => {
+		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-session-fullscreen-guard-"));
+		try {
+			for (const linked of ["node_modules", "baselines", "scripts", "oxlint.config.ts"]) {
+				symlinkSync(join(ROOT_DIR, linked), join(tmpRoot, linked));
+			}
+			mkdirSync(join(tmpRoot, "src", "features", "demo"), { recursive: true });
+			mkdirSync(join(tmpRoot, "src", "shared"), { recursive: true });
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "bad.ts"),
+				[
+					"interface RuntimeLike { readonly isFullscreen: boolean }",
+					"interface SessionLike { getEntries?: () => unknown[]; getBranch?: () => unknown[] }",
+					"declare function getActiveHostRuntime(): RuntimeLike | undefined;",
+					"declare function acquireHostRuntime(ctx: unknown): Promise<RuntimeLike | undefined>;",
+					"export async function badProbes(sm: SessionLike, ctx: unknown): Promise<unknown> {",
+					"\tconst a = sm.getEntries?.();",
+					"\tconst b = sm.getBranch?.();",
+					"\tconst c = Reflect.get(sm, \"getEntries\");",
+					"\tconst d = Reflect.get(sm, \"getBranch\");",
+					"\tconst e = getActiveHostRuntime()?.isFullscreen;",
+					"\tconst f = (await acquireHostRuntime(ctx))?.isFullscreen;",
+					"\tconst runtime = getActiveHostRuntime();",
+					"\tconst g = runtime?.isFullscreen;",
+					"\tconst acquired = await acquireHostRuntime(ctx);",
+					"\tconst h = acquired ? acquired.isFullscreen : false;",
+					"\treturn { a, b, c, d, e, f, g, h };",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "good.ts"),
+				[
+					"interface RenderCtx { readonly isFullscreen: boolean }",
+					"interface SessionLike { getEntries?: () => unknown[] }",
+					"declare function getRenderPassContext(): RenderCtx;",
+					"declare function isActiveHostFullscreen(): boolean;",
+					"export function goodProbes(sm: SessionLike): unknown {",
+					"\tconst hasEntries = typeof sm.getEntries === \"function\";",
+					"\tconst ctx = getRenderPassContext();",
+					"\treturn { hasEntries, a: ctx.isFullscreen, b: getRenderPassContext().isFullscreen, c: isActiveHostFullscreen() };",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			writeFileSync(
+				join(tmpRoot, "src", "shared", "turn-session.ts"),
+				[
+					"interface SessionLike { getEntries: () => unknown[]; getBranch: () => unknown[] }",
+					"export function readSnapshots(sm: SessionLike): unknown {",
+					"\treturn { entries: sm.getEntries(), branch: sm.getBranch() };",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			const badDiagnostics = runOxlintJson(tmpRoot, ["src/features/demo/bad.ts"]);
+			const cloneDiagnostics = badDiagnostics.filter(
+				(d) => d.code === "pi-ui(no-raw-session-history-clone)",
+			);
+			const fullscreenDiagnostics = badDiagnostics.filter(
+				(d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)",
+			);
+			expect(cloneDiagnostics).toHaveLength(4);
+			expect(fullscreenDiagnostics).toHaveLength(4);
+
+			const goodDiagnostics = runOxlintJson(tmpRoot, ["src/features/demo/good.ts"]);
+			expect(goodDiagnostics).toEqual([]);
+
+			const turnSessionDiagnostics = runOxlintJson(tmpRoot, ["src/shared/turn-session.ts"]).filter(
+				(d) => d.code === "pi-ui(no-raw-session-history-clone)",
+			);
+			expect(turnSessionDiagnostics).toEqual([]);
+		} finally {
+			rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
 });

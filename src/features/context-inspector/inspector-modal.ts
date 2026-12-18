@@ -34,6 +34,10 @@ import {
 	type ModalCardTabSpec,
 } from "../../shared/modal-card.ts";
 import {
+	readSessionBranchSnapshot,
+	readSessionEntriesSnapshot,
+} from "../../shared/turn-session.ts";
+import {
 	aggregateSessionTelemetry,
 	formatIntegerCount,
 	formatMetricsDuration,
@@ -568,6 +572,28 @@ function buildInspectorFooterPills(opts: {
 	return pills;
 }
 
+interface CachedSessionTelemetry {
+	readonly branch: readonly unknown[];
+	readonly activeModelLabel: string;
+	readonly summary: SessionTelemetrySummary;
+}
+
+const sessionTelemetryCache = new WeakMap<readonly unknown[], CachedSessionTelemetry>();
+
+function resolveCachedSessionTelemetry(
+	entries: readonly unknown[],
+	branch: readonly unknown[],
+	activeModelLabel: string,
+): SessionTelemetrySummary {
+	const cached = sessionTelemetryCache.get(entries);
+	if (cached && cached.branch === branch && cached.activeModelLabel === activeModelLabel) {
+		return cached.summary;
+	}
+	const summary = aggregateSessionTelemetry(branch, activeModelLabel, entries);
+	sessionTelemetryCache.set(entries, { branch, activeModelLabel, summary });
+	return summary;
+}
+
 export async function showContextInspector(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
@@ -575,10 +601,10 @@ export async function showContextInspector(
 ): Promise<void> {
 	if (ctx.mode !== "tui") return;
 
-	const entries = ctx.sessionManager.getEntries();
-	const branch = ctx.sessionManager.getBranch();
+	const entries = readSessionEntriesSnapshot(ctx.sessionManager);
+	const branch = readSessionBranchSnapshot(ctx.sessionManager);
 	const data = buildContextWindowSnapshot(pi, ctx, branch);
-	const telemetry = aggregateSessionTelemetry(branch, data.modelLabel, entries);
+	const telemetry = resolveCachedSessionTelemetry(entries, branch, data.modelLabel);
 	const markdownTable = buildSessionUsageMarkdownTable(telemetry);
 	const sessionInfoText = formatSessionInfoClipboardText(data, telemetry.turnCount);
 

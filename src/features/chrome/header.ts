@@ -23,7 +23,7 @@ import {
 import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
-import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";
@@ -418,7 +418,7 @@ class SessionHeaderView implements Component {
 			this.hits = [];
 			return EMPTY_HEADER_LINES;
 		}
-		const isFullscreen = Boolean(getActiveHostRuntime()?.isFullscreen);
+		const isFullscreen = isActiveHostFullscreen();
 		if (!this.pinnedMode && isFullscreen) {
 			this.hits = [];
 			return EMPTY_HEADER_LINES;

@@ -71,8 +71,8 @@ export interface TurnSessionOptions {
 export interface SessionSnapshotSource<TEntry = unknown> {
 	readonly getSessionId?: () => string;
 	readonly getLeafId?: () => string | null;
-	readonly getEntries?: () => TEntry[];
-	readonly getBranch?: () => TEntry[];
+	readonly getEntries?: () => readonly TEntry[];
+	readonly getBranch?: () => readonly TEntry[];
 }
 
 export interface TurnSession {
@@ -148,7 +148,7 @@ export function readSessionLeafSignature(source: unknown): string | undefined {
 function readCachedSessionItems<TEntry>(
 	source: SessionSnapshotSource<TEntry> | undefined,
 	cache: WeakMap<object, CachedSessionItems>,
-	readItems: (() => TEntry[]) | undefined,
+	readItems: (() => readonly TEntry[]) | undefined,
 ): readonly TEntry[] {
 	if (!source || typeof readItems !== "function") return [];
 	const signature = readSessionLeafSignature(source);

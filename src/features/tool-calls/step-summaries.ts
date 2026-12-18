@@ -5,7 +5,10 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { formatTildeWorkspacePath } from "../../shared/context-window.ts";
 import { t } from "../../shared/i18n.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
-import { readSessionEntriesSnapshot } from "../../shared/turn-session.ts";
+import {
+	readSessionBranchSnapshot,
+	readSessionEntriesSnapshot,
+} from "../../shared/turn-session.ts";
 import { normalizeLineEndings, type RowStatus } from "./core.ts";
 import type { ToolArgs } from "./types.ts";
 
@@ -177,7 +180,10 @@ function resolveManagerLikeSummary(
 	if (cached && count !== undefined && cached.scannedCount === count) {
 		return cached.byCallId.get(toolCallId) ?? live;
 	}
-	const entries = manager.getEntries?.() ?? manager.getBranch?.();
+	const entries =
+		typeof manager.getEntries === "function"
+			? readSessionEntriesSnapshot(manager)
+			: readSessionBranchSnapshot(manager);
 	if (!entries || entries.length === 0) {
 		if (count !== undefined) {
 			managerSummaryCache.set(manager, { scannedCount: count, scannedLength: 0, byCallId: new Map() });

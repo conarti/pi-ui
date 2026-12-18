@@ -5,12 +5,19 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createResponseMetricsRecorder } from "../src/features/context-inspector/step-recorder.js";
 import { ToolGroupComponent, type ToolGroupComponentOptions } from "../src/features/tool-calls/grouping.js";
-import { getActiveHostRuntime } from "../src/shared/host-runtime.js";
+import {
+	getActiveHostRuntime,
+	getRenderPassContext,
+	isActiveHostFullscreen,
+} from "../src/shared/host-runtime.js";
 import {
 	findChatContainer,
 	getContainerChildLines,
 } from "../src/shared/host-tui-tree.js";
-import { withPiUiConfigRenderPass } from "../src/shared/pi-ui-config.js";
+import {
+	getActivePiUiRenderPassId,
+	withPiUiConfigRenderPass,
+} from "../src/shared/pi-ui-config.js";
 import {
 	createInteractiveHarness,
 	fauxAssistantMessage,
@@ -507,6 +514,112 @@ describe("Large session scroll, input, and /reload responsiveness", () => {
 
 			const restoredDensityLines = chat!.render(120);
 			expect(restoredDensityLines[0]?.startsWith("TOOL_GROUP_MARKER")).toBe(true);
+		} finally {
+			await harness.dispose();
+		}
+	});
+
+	it("reuses cached session snapshots across repeated /context opens at the same leafId", async () => {
+		const harness = await createInteractiveHarness({
+			width: 120,
+			height: 36,
+			initialEntries: createResponsivenessSeedEntries(6),
+		});
+
+		const waitForInspector = async () => {
+			const deadline = Date.now() + 5_000;
+			while (Date.now() < deadline) {
+				if (harness.screen().text().includes("Context Inspector")) return;
+				await new Promise((resolve) => setTimeout(resolve, 15));
+			}
+			throw new Error("Timed out waiting for Context Inspector modal");
+		};
+
+		try {
+			const origEntries = harness.sessionManager.getEntries.bind(harness.sessionManager);
+			const origBranch = harness.sessionManager.getBranch.bind(harness.sessionManager);
+			let piUiEntriesCalls = 0;
+			let piUiBranchCalls = 0;
+			const getEntriesSpy = vi
+				.spyOn(harness.sessionManager, "getEntries")
+				.mockImplementation(() => {
+					const stack = new Error("stack probe").stack ?? "";
+					if (!stack.includes("getContextUsage")) {
+						piUiEntriesCalls += 1;
+					}
+					return origEntries();
+				});
+			const getBranchSpy = vi
+				.spyOn(harness.sessionManager, "getBranch")
+				.mockImplementation(() => {
+					const stack = new Error("stack probe").stack ?? "";
+					if (!stack.includes("getContextUsage")) {
+						piUiBranchCalls += 1;
+					}
+					return origBranch();
+				});
+
+			const openFirst = harness.submitInput("/context");
+			await waitForInspector();
+			await harness.pressKey("\x1b");
+			await openFirst;
+
+			const openSecond = harness.submitInput("/context");
+			await waitForInspector();
+			await harness.pressKey("\x1b");
+			await openSecond;
+
+			expect(piUiEntriesCalls).toBeLessThanOrEqual(1);
+			expect(piUiBranchCalls).toBeLessThanOrEqual(1);
+			getEntriesSpy.mockRestore();
+			getBranchSpy.mockRestore();
+		} finally {
+			await harness.dispose();
+		}
+	});
+
+	it("memoizes getRenderPassContext within withPiUiConfigRenderPass and refreshes immediately outside a pass", async () => {
+		const harness = await createInteractiveHarness({
+			width: 120,
+			height: 36,
+			initialEntries: createResponsivenessSeedEntries(2),
+		});
+
+		try {
+			const runtime = getActiveHostRuntime();
+			expect(runtime).toBeDefined();
+
+			let fakeFullscreen = true;
+			const isFullscreenSpy = vi
+				.spyOn(runtime!, "isFullscreen", "get")
+				.mockImplementation(() => fakeFullscreen);
+
+			try {
+				let insideFirst: ReturnType<typeof getRenderPassContext> | undefined;
+				let insideSecond: ReturnType<typeof getRenderPassContext> | undefined;
+				withPiUiConfigRenderPass(() => {
+					expect(getActivePiUiRenderPassId()).toBeGreaterThan(0);
+					insideFirst = getRenderPassContext();
+					fakeFullscreen = false;
+					insideSecond = getRenderPassContext();
+				});
+
+				expect(insideFirst).toBeDefined();
+				expect(insideSecond).toBe(insideFirst);
+				expect(insideFirst!.isFullscreen).toBe(true);
+
+				expect(getActivePiUiRenderPassId()).toBe(0);
+				const outsideAfterFlip = getRenderPassContext();
+				expect(outsideAfterFlip).not.toBe(insideFirst);
+				expect(outsideAfterFlip.isFullscreen).toBe(false);
+				expect(isActiveHostFullscreen()).toBe(false);
+
+				fakeFullscreen = true;
+				expect(getRenderPassContext().isFullscreen).toBe(true);
+				expect(isActiveHostFullscreen()).toBe(true);
+			} finally {
+				isFullscreenSpy.mockRestore();
+			}
 		} finally {
 			await harness.dispose();
 		}

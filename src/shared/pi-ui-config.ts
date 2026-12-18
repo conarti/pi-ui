@@ -273,6 +273,10 @@ export function getPiUiRenderPassId(): number {
 	return renderPassId;
 }
 
+export function getActivePiUiRenderPassId(): number {
+	return renderPassDepth > 0 ? renderPassId : 0;
+}
+
 export function getPiUiConfigVersion(): number {
 	if (renderPassDepth > 0 && renderPassValidated && cachedConfig) {
 		return configVersion;

@@ -8,7 +8,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { getActiveViewportGeometry } from "../../shared/fullscreen-layout.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
-import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { getActiveHostRuntime, isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import {
 	findScrollViewLayoutBox,
 	isCoveredByRenderedOverlay,
@@ -170,7 +170,7 @@ function buildSelectedTranscriptLines(
 
 function extractFullscreenTranscriptSelection(self: TuiAltScreen): string | undefined | null {
 	const runtime = getActiveHostRuntime();
-	if (!runtime?.isFullscreen || !isSameHostTui(runtime.tui, self) || !runtime.scroll) {
+	if (!runtime || !isActiveHostFullscreen() || !isSameHostTui(runtime.tui, self) || !runtime.scroll) {
 		return null;
 	}
 	const selection = readSelectionBounds(self);
@@ -356,7 +356,7 @@ function handleAltScreenMouseLifecycle(
 ): unknown {
 	const raw = parseRawMouseEvent(args[0]);
 	const runtime = getActiveHostRuntime();
-	if (!raw || !runtime?.isFullscreen || !isSameHostTui(runtime.tui, self)) {
+	if (!raw || !runtime || !isActiveHostFullscreen() || !isSameHostTui(runtime.tui, self)) {
 		return original.apply(self, args);
 	}
 
@@ -404,7 +404,7 @@ export function installSelectionQuoteRuntimeHooks(
 		(self: unknown, args: unknown[], original: (...fnArgs: unknown[]) => unknown) => {
 			if (!(self instanceof TuiAltScreen)) return original.apply(self, args);
 			const runtime = getActiveHostRuntime();
-			if (!runtime || !runtime.isFullscreen || !isSameHostTui(runtime.tui, self)) {
+			if (!runtime || !isActiveHostFullscreen() || !isSameHostTui(runtime.tui, self)) {
 				return original.apply(self, args);
 			}
 			const text = invokeHostMethod(self, "getActiveSelectionText");

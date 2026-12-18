@@ -11,6 +11,10 @@ import { copyToClipboard, resolveActiveClipboardProvider } from "../../shared/ho
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { matchesLayoutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
+import {
+	readSessionBranchSnapshot,
+	readSessionEntriesSnapshot,
+} from "../../shared/turn-session.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	extractPastedImageFilesSync,
@@ -416,7 +420,10 @@ function createHydratePersistedFromSession(state: PromptChipsFeatureSessionState
 		) {
 			return;
 		}
-		const entries = sm.getEntries?.() ?? sm.getBranch?.() ?? [];
+		const entries =
+			typeof sm.getEntries === "function"
+				? readSessionEntriesSnapshot(sm)
+				: readSessionBranchSnapshot(sm);
 		if (entries.length > 0) {
 			registry.ensurePersistedEntriesHydrated(entries);
 			if (sig !== undefined) state.lastHydratedSessionSignature = sig;

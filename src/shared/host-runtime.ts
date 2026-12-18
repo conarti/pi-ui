@@ -11,7 +11,7 @@ import {
 	type ScrollView,
 	type TUI,
 } from "@earendil-works/pi-tui";
-import { EMPTY_RENDER_LINES } from "./ansi.ts";
+import { EMPTY_RENDER_LINES, getActiveGlobalTheme, isLightTheme } from "./ansi.ts";
 import { getGlobalSlot } from "./global-slot.ts";
 import {
 	defaultHostClipboardProvider,
@@ -32,11 +32,13 @@ import {
 import { dismissTransientHoverPopups } from "./hover-popup.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
 import {
-	getPiUiRenderPassId,
+	getActivePiUiRenderPassId,
+	getPiUiConfigVersion,
 	loadPiUiUserConfig,
 	withPiUiConfigRenderPass,
 } from "./pi-ui-config.ts";
 import { hookMethod } from "./runtime-hooks.ts";
+import { isSilentModeActive } from "./silent-state.ts";
 import { registerSessionAction } from "./ui-action-bridge.ts";
 
 export type HostModeChangeReason =
@@ -158,15 +160,29 @@ registerHostTerminalBridge({
 	},
 });
 
+export interface RenderPassContext {
+	readonly theme: Theme;
+	readonly light: boolean;
+	readonly isFullscreen: boolean;
+	readonly silent: boolean;
+	readonly configVersion: number;
+}
+
+interface CachedRenderPassContext {
+	readonly passId: number;
+	readonly context: RenderPassContext;
+}
+
 let lastActiveFullscreenPassId = -1;
 let lastActiveFullscreenValue = false;
+let cachedRenderPassContext: CachedRenderPassContext | undefined;
 
 export function getActiveHostRuntime(): HostRuntimeHandle | undefined {
 	return getRuntimeSlot().active;
 }
 
 export function isActiveHostFullscreen(): boolean {
-	const passId = getPiUiRenderPassId();
+	const passId = getActivePiUiRenderPassId();
 	if (passId > 0 && passId === lastActiveFullscreenPassId) {
 		return lastActiveFullscreenValue;
 	}
@@ -178,8 +194,37 @@ export function isActiveHostFullscreen(): boolean {
 	return value;
 }
 
-export function disposeActiveHostRuntime(): void {
+export function getRenderPassContext(fallbackTheme?: Theme): RenderPassContext {
+	const passId = getActivePiUiRenderPassId();
+	const theme = getActiveGlobalTheme(fallbackTheme);
+	if (
+		passId > 0 &&
+		cachedRenderPassContext &&
+		cachedRenderPassContext.passId === passId &&
+		cachedRenderPassContext.context.theme === theme
+	) {
+		return cachedRenderPassContext.context;
+	}
+	const context: RenderPassContext = {
+		theme,
+		light: isLightTheme(theme),
+		isFullscreen: isActiveHostFullscreen(),
+		silent: isSilentModeActive(),
+		configVersion: getPiUiConfigVersion(),
+	};
+	if (passId > 0) {
+		cachedRenderPassContext = { passId, context };
+	}
+	return context;
+}
+
+function resetRenderPassCaches(): void {
 	lastActiveFullscreenPassId = -1;
+	cachedRenderPassContext = undefined;
+}
+
+export function disposeActiveHostRuntime(): void {
+	resetRenderPassCaches();
 	const slot = getRuntimeSlot();
 	const active = slot.active;
 	slot.active = undefined;
@@ -356,7 +401,7 @@ export async function acquireHostRuntime(
 
 	const buildModeSnapshot = (reason: HostModeChangeReason): HostModeSnapshot => {
 		cachedFullscreenPassId = -1;
-		lastActiveFullscreenPassId = -1;
+		resetRenderPassCaches();
 		if (disposed) {
 			return {
 				isFullscreen: false,
@@ -404,7 +449,7 @@ export async function acquireHostRuntime(
 		},
 		get isFullscreen() {
 			if (disposed) return false;
-			const passId = getPiUiRenderPassId();
+			const passId = getActivePiUiRenderPassId();
 			if (passId > 0 && passId === cachedFullscreenPassId) {
 				return cachedFullscreenState;
 			}

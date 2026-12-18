@@ -7,6 +7,10 @@ import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { matchesLayoutChord, registerOptionShortcutChord } from "../../shared/keyboard-layout.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
+import {
+	readSessionBranchSnapshot,
+	readSessionEntriesSnapshot,
+} from "../../shared/turn-session.ts";
 import { registerQuoteChipEditHandler } from "../prompt-chips/index.ts";
 import { insertQuoteIntoDraft } from "./draft-session.ts";
 import {
@@ -76,7 +80,11 @@ function quoteAssistantReply(
 ): void {
 	if (!ctx.hasUI) return;
 	selectionController.hide();
-	const branch = ctx.sessionManager.getBranch?.() ?? ctx.sessionManager.getEntries?.() ?? [];
+	const sm = ctx.sessionManager;
+	const branch =
+		typeof sm.getBranch === "function"
+			? readSessionBranchSnapshot(sm)
+			: readSessionEntriesSnapshot(sm);
 	const extracted = extractAssistantQuoteFromBranch(branch, rawArgs);
 	if (!extracted.ok) {
 		if (extracted.reason === "empty_history") {

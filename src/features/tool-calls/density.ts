@@ -15,10 +15,10 @@ import {
 	sampleBreathingWaveRgb,
 } from "../../shared/animation-scheduler.ts";
 import {
-	EMPTY_RENDER_LINES, formatCompactDuration, getActiveGlobalTheme, isLightTheme, themeFgRgb, type RgbTuple,
+	EMPTY_RENDER_LINES, formatCompactDuration, themeFgRgb, type RgbTuple,
 } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
-import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
+import { getRenderPassContext, isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { TOOL_DIAMOND, normalizeLineEndings, type RowStatus } from "./core.ts";
 import {
@@ -109,8 +109,7 @@ interface CachedDensityPaletteEntry {
 const densityPaletteCache = new WeakMap<Theme, CachedDensityPaletteEntry>();
 
 export function densityPalette(fallbackTheme: Theme): DensityPalette {
-	const theme = getActiveGlobalTheme(fallbackTheme);
-	const light = isLightTheme(theme);
+	const { theme, light } = getRenderPassContext(fallbackTheme);
 	const colorMode = theme.getColorMode?.() ?? "truecolor";
 	const fgText = theme.getFgAnsi?.("text") ?? "";
 	const cached = densityPaletteCache.get(theme);

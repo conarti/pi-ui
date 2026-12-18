@@ -14,9 +14,7 @@ import {
 } from "@earendil-works/pi-tui";
 import {
 	fgRgb,
-	getActiveGlobalTheme,
 	getThemeSurfacePalette,
-	isLightTheme,
 	themeFgRgb,
 } from "../../shared/ansi.ts";
 import {
@@ -24,13 +22,9 @@ import {
 	markSelfMarginedComponent,
 } from "../../shared/host-margins.ts";
 import { getContainerChildLines } from "../../shared/host-tui-tree.ts";
-import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
+import { getRenderPassContext, type RenderPassContext } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
-import {
-	getPiUiConfigVersion,
-	getPiUiRenderPassId,
-	loadPiUiUserConfig,
-} from "../../shared/pi-ui-config.ts";
+import { loadPiUiUserConfig } from "../../shared/pi-ui-config.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { isSilentModeActive } from "../../shared/silent-state.ts";
@@ -58,40 +52,8 @@ const EMPTY_LINES: string[] = [];
 
 export type IntermediateMetricsNodeKind = "displayable" | "suppressed";
 
-interface MetricsFrameContext {
-	readonly passId: number;
-	readonly theme: Theme;
-	readonly light: boolean;
-	readonly isFullscreen: boolean;
-	readonly silent: boolean;
-	readonly configVersion: number;
-}
-
-let cachedMetricsFrameContext: MetricsFrameContext | undefined;
-
-function resolveMetricsFrameContext(fallbackTheme: Theme): Omit<MetricsFrameContext, "passId"> {
-	const passId = getPiUiRenderPassId();
-	const activeTheme = getActiveGlobalTheme(fallbackTheme);
-	if (
-		passId > 0 &&
-		cachedMetricsFrameContext &&
-		cachedMetricsFrameContext.passId === passId &&
-		cachedMetricsFrameContext.theme === activeTheme
-	) {
-		return cachedMetricsFrameContext;
-	}
-	const next: MetricsFrameContext = {
-		passId,
-		theme: activeTheme,
-		light: isLightTheme(activeTheme),
-		isFullscreen: isActiveHostFullscreen(),
-		silent: isSilentModeActive(),
-		configVersion: getPiUiConfigVersion(),
-	};
-	if (passId > 0) {
-		cachedMetricsFrameContext = next;
-	}
-	return next;
+function resolveMetricsFrameContext(fallbackTheme: Theme): RenderPassContext {
+	return getRenderPassContext(fallbackTheme);
 }
 interface MetricsRowRenderCache {
 	readonly width: number;

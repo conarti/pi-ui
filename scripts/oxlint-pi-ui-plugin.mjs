@@ -54,6 +54,7 @@ function unwrapTypeAndParens(node) {
 	while (
 		cur &&
 		(cur.type === "ParenthesizedExpression" ||
+			cur.type === "ChainExpression" ||
 			cur.type === "TSAsExpression" ||
 			cur.type === "TSSatisfiesExpression" ||
 			cur.type === "TSNonNullExpression")
@@ -61,6 +62,39 @@ function unwrapTypeAndParens(node) {
 		cur = cur.expression;
 	}
 	return cur;
+}
+
+const RAW_SESSION_HISTORY_METHODS = new Set(["getEntries", "getBranch"]);
+const HOST_RUNTIME_ACQUIRERS = new Set(["getActiveHostRuntime", "acquireHostRuntime"]);
+
+function getStaticStringValue(node) {
+	const unwrapped = unwrapTypeAndParens(node);
+	if (!unwrapped) return null;
+	if (unwrapped.type === "Literal" && typeof unwrapped.value === "string") {
+		return unwrapped.value;
+	}
+	if (
+		unwrapped.type === "TemplateLiteral" &&
+		unwrapped.expressions?.length === 0 &&
+		unwrapped.quasis?.length === 1
+	) {
+		return unwrapped.quasis[0].value?.cooked ?? null;
+	}
+	return null;
+}
+
+function isHostRuntimeAcquirerExpr(node) {
+	let cur = unwrapTypeAndParens(node);
+	while (cur && cur.type === "AwaitExpression") {
+		cur = unwrapTypeAndParens(cur.argument);
+	}
+	if (!cur || cur.type !== "CallExpression") return false;
+	return HOST_RUNTIME_ACQUIRERS.has(getCalleeName(cur));
+}
+
+function isTurnSessionFile(filename) {
+	const normalized = String(filename ?? "").replace(/\\/g, "/");
+	return normalized === "src/shared/turn-session.ts" || normalized.endsWith("/src/shared/turn-session.ts");
 }
 
 function getCalleeName(callNode) {
@@ -906,6 +940,96 @@ export default {
 								node,
 								message: `do not pass or spread raw ToolRenderContext "${node.name}" in ${active.hookName} without stripping lastComponent via detachLastComponent() or { ...${node.name}, lastComponent: undefined } (ADR-0010)`,
 							});
+						}
+					},
+				};
+			},
+		},
+
+		"no-raw-session-history-clone": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				if (isTurnSessionFile(context.filename)) {
+					return {};
+				}
+				return {
+					CallExpression(node) {
+						const callee = unwrapTypeAndParens(node.callee);
+						if (!callee || callee.type !== "MemberExpression") return;
+						const propName = getMemberPropertyName(callee);
+						if (propName && RAW_SESSION_HISTORY_METHODS.has(propName)) {
+							context.report({
+								node,
+								message: `do not call .${propName}() directly in src/; use readSessionEntriesSnapshot() or readSessionBranchSnapshot() from src/shared/turn-session.ts`,
+							});
+							return;
+						}
+						if (propName === "get") {
+							const obj = unwrapTypeAndParens(callee.object);
+							if (obj?.type === "Identifier" && obj.name === "Reflect") {
+								const key = getStaticStringValue(node.arguments?.[1]);
+								if (key && RAW_SESSION_HISTORY_METHODS.has(key)) {
+									context.report({
+										node,
+										message: `do not access "${key}" via Reflect.get() in src/; use readSessionEntriesSnapshot() or readSessionBranchSnapshot() from src/shared/turn-session.ts`,
+									});
+								}
+							}
+						}
+					},
+				};
+			},
+		},
+
+		"no-unmemoized-fullscreen-probe": {
+			meta: { type: "problem", schema: [] },
+			create(context) {
+				const scopeStack = [];
+				const pushScope = () => scopeStack.push(new Set());
+				const popScope = () => scopeStack.pop();
+				const markRuntimeVar = (name) => {
+					if (scopeStack.length > 0) {
+						scopeStack[scopeStack.length - 1].add(name);
+					}
+				};
+				const isRuntimeVar = (name) => {
+					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
+						if (scopeStack[i].has(name)) return true;
+					}
+					return false;
+				};
+				const message =
+					"do not read .isFullscreen directly on getActiveHostRuntime() / acquireHostRuntime() in src/features/; use isActiveHostFullscreen() or getRenderPassContext() from src/shared/host-runtime.ts";
+
+				return {
+					Program: pushScope,
+					"Program:exit": popScope,
+					BlockStatement: pushScope,
+					"BlockStatement:exit": popScope,
+					FunctionDeclaration: pushScope,
+					"FunctionDeclaration:exit": popScope,
+					FunctionExpression: pushScope,
+					"FunctionExpression:exit": popScope,
+					ArrowFunctionExpression: pushScope,
+					"ArrowFunctionExpression:exit": popScope,
+
+					VariableDeclarator(node) {
+						if (node.id?.type === "Identifier" && isHostRuntimeAcquirerExpr(node.init)) {
+							markRuntimeVar(node.id.name);
+						}
+					},
+
+					AssignmentExpression(node) {
+						if (node.left?.type === "Identifier" && isHostRuntimeAcquirerExpr(node.right)) {
+							markRuntimeVar(node.left.name);
+						}
+					},
+
+					MemberExpression(node) {
+						if (getMemberPropertyName(node) !== "isFullscreen") return;
+						const obj = unwrapTypeAndParens(node.object);
+						if (isHostRuntimeAcquirerExpr(obj) || (obj?.type === "Identifier" && isRuntimeVar(obj.name))) {
+							context.report({ node, message });
 						}
 					},
 				};
