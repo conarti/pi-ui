@@ -125,6 +125,8 @@ export function verifyAcceptanceArtifacts(options = {}) {
 		try {
 			const args = [checkStandardsPath, "--bugfix-pr", baseRef];
 			if (prTitle) args.push("--pr-title", prTitle);
+			if (options.allowTestEdits) args.push("--allow-test-edits");
+			if (options.allowHarnessEdits) args.push("--allow-harness-edits");
 			execFileSync(process.execPath, args, {
 				cwd: worktree,
 				encoding: "utf8",
@@ -160,6 +162,8 @@ if (isMain) {
 		worktree: readFlag("--worktree") ?? process.cwd(),
 		baseRef: readFlag("--base") ?? "origin/main",
 		prTitle: readFlag("--pr-title") ?? "",
+		allowTestEdits: args.includes("--allow-test-edits"),
+		allowHarnessEdits: args.includes("--allow-harness-edits"),
 	});
 
 	if (asJson) {

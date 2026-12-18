@@ -44,6 +44,7 @@ export interface ReviewedPullRequestCheckSnapshot {
 		name: string;
 		isRunning: boolean;
 		isFailed: boolean;
+		isSuccess?: boolean;
 		isSkipped?: boolean;
 		isBot?: boolean;
 	}>;
@@ -51,6 +52,10 @@ export interface ReviewedPullRequestCheckSnapshot {
 	hasMoreChecks?: boolean;
 	hasMoreReviewThreads?: boolean;
 }
+export function selectBestPullRequestNode<
+	T extends { state?: string; headRefOid?: string },
+>(nodes: T[], headSha?: string): T | null;
+export function readCliFlagValue(args: string[], flag: string): string | undefined;
 export function checkReviewedPullRequestGate(
 	rootDir?: string,
 	options?: {
@@ -59,6 +64,7 @@ export function checkReviewedPullRequestGate(
 		headSha?: string;
 		allowDirectMerge?: boolean;
 		requireBotCheck?: boolean;
+		requiredCiCheck?: string;
 		pullRequest?: ReviewedPullRequestCheckSnapshot | null;
 	},
 ): string[];

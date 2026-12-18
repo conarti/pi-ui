@@ -25,9 +25,11 @@ const BOT_CONCEDE_RE =
 	/\bdismissed\b|\bwithdrawn?\b|\bno longer applies\b|\bgood catch\b|\byou(?:'re| are) (?:right|correct)\b|\bagreed?\b|\bvalid point\b|\bmakes sense\b|\bresolved\b/i;
 const BOT_AFFIRMATIVE_DISMISSED_RE = /^Dismissed\b|(?:^|[.!?]\s+|\n\s*)Dismissed\.?\s*$/i;
 const BOT_NEGATED_CONCEDE_RE =
-	/\b(?:not|never|cannot|can't|won't|isn't|aren't|don't|doesn't|hardly)\s+(?:be\s+|been\s+|really\s+|fully\s+)?(?:dismissed|withdrawn?|resolved|agreed?|right|correct|valid)\b/i;
+	/\b(?:not|never|cannot|can't|won't|isn't|aren't|don't|doesn't|hardly|no)\s+(?:[a-z']+\s+){0,3}(?:dismissed|withdrawn?|resolved|agreed?|right|correct|valid|fixed|addressed)\b|\byet\s+to\s+be\s+(?:dismissed|withdrawn?|resolved|fixed|addressed)\b|\bstill\s+open\b|\bremains\s+unresolved\b/i;
 const BOT_PUSHBACK_RE =
 	/\bhowever\b[\s\S]{0,120}\b(?:still|must|need|can|fails?|breaks?|allows?|bypasses?)\b|\bstill\s+(?:a\s+bug|fails?|breaks?|allows?|bypasses?|vulnerable|missing|unresolved|incorrect|applies)\b|\bnot\s+(?:fixed|addressed|ruled out|guaranteed)\b|\bdoes not (?:prevent|handle|fix|address|rule out)\b/i;
+const CODERABBIT_TRIGGER_CHECKBOX_RE =
+	/^(\s*(?:>\s*)?-\s*)\[ \](\s*(?:<!--[^>]*-->\s*)?Trigger review\b.*)$/im;
 
 const PR_GRAPHQL_QUERY = `
 query($owner: String!, $repo: String!, $pr: Int!) {
@@ -43,6 +45,11 @@ query($owner: String!, $repo: String!, $pr: Int!) {
       headRefName
       headRefOid
       body
+      labels(first: 20) {
+        nodes {
+          name
+        }
+      }
       commits(last: 1) {
         nodes {
           commit {
@@ -169,6 +176,13 @@ query($threadId: ID!) {
     ... on PullRequestReviewThread {
       id
       isResolved
+      firstComment: comments(first: 1) {
+        nodes {
+          author {
+            login
+          }
+        }
+      }
       comments(last: 20) {
         nodes {
           id
@@ -184,6 +198,13 @@ query($threadId: ID!) {
   }
 }
 `;
+
+export function normalizeBotLogin(login) {
+	return String(login ?? "")
+		.trim()
+		.replace(/\[bot\]$/i, "")
+		.toLowerCase();
+}
 
 export function resolveOwnerRepo(cwd = process.cwd()) {
 	const raw = execFileSync("gh", ["repo", "view", "--json", "nameWithOwner"], {
@@ -398,6 +419,20 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 				/coderabbit/i.test(c.author?.login ?? "") &&
 				/skip review by coderabbit\.ai|fewer than 10 stars/i.test(c.body ?? ""),
 		);
+	const coderabbitInProgressComment = allComments.some(
+		(c) =>
+			/coderabbit/i.test(c.author?.login ?? "") &&
+			/review in progress by coderabbit\.ai/i.test(c.body ?? ""),
+	);
+	const coderabbitSkipComment =
+		[...allComments]
+			.reverse()
+			.find(
+				(c) =>
+					/coderabbit/i.test(c.author?.login ?? "") &&
+					CODERABBIT_TRIGGER_CHECKBOX_RE.test(c.body ?? ""),
+			) ?? null;
+	const coderabbitTriggerCommentId = coderabbitSkipComment?.databaseId ?? null;
 	const triggerMarker = headOid ? `<!-- pi-ui-coderabbit-trigger:${headOid} -->` : null;
 	const coderabbitTriggerComment = triggerMarker
 		? allComments.find((c) => String(c.body ?? "").includes(triggerMarker))
@@ -409,6 +444,7 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 
 	const botReviews = reviews.filter((r) => BOT_NAME_RE.test(r.author));
 	const botReviewsOnHead = botReviews.filter((r) => r.onHeadCommit);
+	const hasCompletedCodeRabbitReview = botReviews.some((r) => /coderabbit/i.test(r.author));
 	const coderabbitReviewedHead =
 		botReviewsOnHead.some((r) => /coderabbit/i.test(r.author)) ||
 		botChecks.passed.some((c) => /coderabbit/i.test(c.name)) ||
@@ -418,6 +454,10 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		[...botReviews]
 			.reverse()
 			.find((r) => r.commitOid && r.commitOid !== headOid)?.commitOid ?? null;
+
+	const labelNames = (prNode.labels?.nodes ?? [])
+		.map((l) => String(l?.name ?? "").trim())
+		.filter(Boolean);
 
 	const unresolvedThreads = (prNode.reviewThreads?.nodes ?? [])
 		.filter((t) => !t.isResolved)
@@ -449,6 +489,8 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		baseRef: `origin/${prNode.baseRefName}`,
 		prTitle: prNode.title,
 		prBody: prNode.body ?? "",
+		allowTestEdits: labelNames.includes("allow-test-edits"),
+		allowHarnessEdits: labelNames.includes("allow-harness-edits"),
 		runStandardsCheck: options.runStandardsCheck !== false,
 	});
 
@@ -457,7 +499,7 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		? Math.max(0, Math.round((Date.now() - committedAtMs) / 1000))
 		: null;
 	const botSessionStatus =
-		botChecks.running.length > 0
+		botChecks.running.length > 0 || coderabbitInProgressComment
 			? "in_progress"
 			: botReviewsOnHead.length > 0 || botChecks.passed.length > 0 || botChecks.failed.length > 0
 				? "completed"
@@ -477,6 +519,7 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			headRefName: prNode.headRefName,
 			headRefOid: headOid,
 			lastReviewedSha,
+			labels: labelNames,
 		},
 		ci: {
 			status: ci.status,
@@ -490,6 +533,9 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 				? { hint: "Call collect or wait again for the next 150s window until review bots settle." }
 				: {}),
 			checkStatus: botChecks.status,
+			hasCompletedCodeRabbitReview,
+			coderabbitInProgressComment,
+			coderabbitTriggerCommentId,
 			coderabbitSkippedAutoReview,
 			coderabbitReviewedHead,
 			coderabbitTriggerSentForHead,
@@ -579,22 +625,24 @@ function fetchPrSnapshot(prNumber, options = {}) {
 function maybeTriggerSkippedCodeRabbit(prNumber, snapshot, options = {}) {
 	if (options.autoTriggerBots === false) return false;
 	const round = Number(options.round ?? 0);
-	if (round >= 2) return false;
-
 	const headOid = snapshot.pr.headRefOid;
 	const bot = snapshot.botReviewStatus;
+	const hasCompletedCodeRabbitReview = Boolean(bot.hasCompletedCodeRabbitReview);
+	if (round >= 2 && hasCompletedCodeRabbitReview) return false;
+
 	if (
 		!headOid ||
 		!bot.coderabbitSkippedAutoReview ||
 		bot.coderabbitReviewedHead ||
 		bot.coderabbitTriggerSentForHead ||
+		bot.coderabbitInProgressComment ||
 		bot.runningBotChecks.some((c) => /coderabbit/i.test(c.name))
 	) {
 		return false;
 	}
 
 	const worktree = options.worktree ?? process.cwd();
-	if (round > 0 && snapshot.pr.lastReviewedSha) {
+	if (round > 0 && hasCompletedCodeRabbitReview && snapshot.pr.lastReviewedSha) {
 		const logicChanged = hasLogicChangesSince(
 			worktree,
 			snapshot.pr.lastReviewedSha,
@@ -602,6 +650,36 @@ function maybeTriggerSkippedCodeRabbit(prNumber, snapshot, options = {}) {
 		);
 		if (!logicChanged && !options.forceRerequest) {
 			return false;
+		}
+	}
+
+	if (bot.coderabbitTriggerCommentId) {
+		try {
+			const { owner, repo } = resolveOwnerRepo(worktree);
+			const commentRaw = execFileSync(
+				"gh",
+				["api", `repos/${owner}/${repo}/issues/comments/${bot.coderabbitTriggerCommentId}`],
+				{ cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+			);
+			const currentBody = String(JSON.parse(commentRaw)?.body ?? "");
+			if (CODERABBIT_TRIGGER_CHECKBOX_RE.test(currentBody)) {
+				const updatedBody = currentBody.replace(CODERABBIT_TRIGGER_CHECKBOX_RE, "$1[x]$2");
+				execFileSync(
+					"gh",
+					[
+						"api",
+						"--method",
+						"PATCH",
+						`repos/${owner}/${repo}/issues/comments/${bot.coderabbitTriggerCommentId}`,
+						"-f",
+						`body=${updatedBody}`,
+					],
+					{ cwd: worktree, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+				);
+				return true;
+			}
+		} catch {
+			// Fall back to @coderabbitai review comment if PATCH fails (e.g. 403 on bot-owned comment).
 		}
 	}
 
@@ -624,6 +702,24 @@ async function waitForChecksAndBots(prNumber, options = {}) {
 	const deadline = startedAt + timeoutMs;
 	let localTriggerAtMs = null;
 
+	const evaluateSettled = (snap, atMs) => {
+		const inGracePeriod = atMs - startedAt < graceMs;
+		const waitingForRegistration =
+			inGracePeriod &&
+			((waitForCi && snap.ci.status === "none") ||
+				snap.botReviewStatus.status === "in_progress");
+		const triggerOriginMs =
+			localTriggerAtMs ?? snap.botReviewStatus.coderabbitTriggerAtMs ?? null;
+		const waitingForTriggeredCodeRabbit =
+			triggerOriginMs !== null &&
+			!snap.botReviewStatus.coderabbitReviewedHead &&
+			atMs - triggerOriginMs < coderabbitWaitCapMs;
+		const ciDone = !waitForCi || snap.ci.status === "success" || snap.ci.status === "none";
+		const botsDone =
+			snap.botReviewStatus.status !== "in_progress" && !waitingForTriggeredCodeRabbit;
+		return !waitingForRegistration && ciDone && botsDone;
+	};
+
 	while (true) {
 		let snapshot = fetchPrSnapshot(prNumber, options);
 		if (maybeTriggerSkippedCodeRabbit(prNumber, snapshot, options)) {
@@ -634,25 +730,20 @@ async function waitForChecksAndBots(prNumber, options = {}) {
 			return { status: "ci_failed", snapshot };
 		}
 		const now = Date.now();
-		const inGracePeriod = now - startedAt < graceMs;
-		const waitingForRegistration =
-			inGracePeriod &&
-			((waitForCi && snapshot.ci.status === "none") ||
-				snapshot.botReviewStatus.status === "in_progress");
-		const triggerOriginMs =
-			localTriggerAtMs ?? snapshot.botReviewStatus.coderabbitTriggerAtMs ?? null;
-		const waitingForTriggeredCodeRabbit =
-			triggerOriginMs !== null &&
-			!snapshot.botReviewStatus.coderabbitReviewedHead &&
-			now - triggerOriginMs < coderabbitWaitCapMs;
-		const ciDone = !waitForCi || snapshot.ci.status === "success" || snapshot.ci.status === "none";
-		const botsDone =
-			snapshot.botReviewStatus.status !== "in_progress" && !waitingForTriggeredCodeRabbit;
-		if (!waitingForRegistration && ciDone && botsDone) {
+		if (evaluateSettled(snapshot, now)) {
 			/* Brief 3s settle so trailing inline review comments land alongside summary reviews. */
 			if (now - startedAt > 1000) {
 				await new Promise((r) => setTimeout(r, 3000));
 				snapshot = fetchPrSnapshot(prNumber, options);
+				if (waitForCi && snapshot.ci.status === "failed") {
+					return { status: "ci_failed", snapshot };
+				}
+				if (!evaluateSettled(snapshot, Date.now())) {
+					if (Date.now() + pollMs > deadline) {
+						return { status: "still_running", snapshot };
+					}
+					continue;
+				}
 			}
 			return { status: "settled", snapshot };
 		}
@@ -724,7 +815,11 @@ async function declineAndVerifyThread(options) {
 	}
 
 	const beforeThread = fetchSingleThread(threadId, cwd);
-	const originalAuthor = beforeThread?.comments?.nodes?.[0]?.author?.login ?? "";
+	const originalAuthor =
+		beforeThread?.firstComment?.nodes?.[0]?.author?.login ??
+		beforeThread?.comments?.nodes?.[0]?.author?.login ??
+		"";
+	const normalizedOriginalAuthor = normalizeBotLogin(originalAuthor);
 	const isBotThread = BOT_NAME_RE.test(originalAuthor);
 
 	const posted = postThreadReply(owner, repo, prNumber, commentId, body, cwd);
@@ -749,6 +844,9 @@ async function declineAndVerifyThread(options) {
 		const botCounter = comments.find((c) => {
 			const author = c.author?.login ?? "";
 			if (!BOT_NAME_RE.test(author)) return false;
+			if (normalizedOriginalAuthor && normalizeBotLogin(author) !== normalizedOriginalAuthor) {
+				return false;
+			}
 			if (replyDatabaseId > 0 && Number(c.databaseId ?? 0) > replyDatabaseId) return true;
 			if (replyDatabaseId > 0 && String(c.body ?? "").includes(`reply:${replyDatabaseId}`)) {
 				return true;
@@ -810,12 +908,15 @@ function rerequestBotsConditionally(prNumber, options = {}) {
 	const worktree = options.worktree ?? process.cwd();
 	const round = Number(options.round ?? 1);
 	const snapshot = fetchPrSnapshot(prNumber, { ...options, worktree });
-	if (round >= 2) {
+	const hasCompletedCodeRabbitReview = Boolean(
+		snapshot.botReviewStatus.hasCompletedCodeRabbitReview,
+	);
+	if (round >= 2 && hasCompletedCodeRabbitReview) {
 		return { triggered: false, reason: "round_cap_reached (2/2)" };
 	}
 	const sinceSha = options.sinceSha ?? snapshot.pr.lastReviewedSha;
 	const logicChanged = hasLogicChangesSince(worktree, sinceSha, snapshot.pr.baseRefName);
-	if (!logicChanged && !options.force) {
+	if (hasCompletedCodeRabbitReview && !logicChanged && !options.force) {
 		return {
 			triggered: false,
 			reason: "cosmetic_or_non_logic_diff_only",

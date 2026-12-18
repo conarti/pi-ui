@@ -1,4 +1,5 @@
 export function parseMergeConfidenceGrade(text: string): string | null;
+export function normalizeBotLogin(login: string): string;
 export function classifyBotDeclineReply(
 	botBody: string,
 ): "dismissed_by_bot" | "bot_pushed_back";

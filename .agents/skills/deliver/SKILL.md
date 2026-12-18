@@ -60,4 +60,4 @@ Once the user approves Route B:
    - Key `TUI Proof` delta (`Before -> After`);
    - Autonomous `Decisions` made by the worker (for 15-second human approval/override);
    - Any open `AUTHOR_DECISION` items (or `none — ready to merge`).
-   Leave final merge (`gh pr merge` or `wt merge --no-squash --yes`) and worktree cleanup (`wt remove <branch>`) to explicit user confirmation unless pre-authorized.
+   Leave final merge (`gh pr merge` or `wt merge --no-commit --no-rebase --yes`; because Worktrunk's default squash/rebase rewrites `HEAD` before `[pre-merge]`, if `main` advanced, rebase onto `main`, push, and re-run `pr-triage` first) and worktree cleanup (`wt remove <branch>`) to explicit user confirmation unless pre-authorized.

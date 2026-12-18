@@ -348,7 +348,33 @@ query($owner: String!, $repo: String!, $pr: Int!, $after: String!) {
   }
 }`;
 
-function fetchBranchPullRequestSnapshot(rootDir, branch, targetBranch) {
+export function selectBestPullRequestNode(nodes, headSha = "") {
+	if (!Array.isArray(nodes) || nodes.length === 0) return null;
+	const normalizedSha = String(headSha ?? "").trim();
+	if (normalizedSha) {
+		const openExact = nodes.find(
+			(n) => String(n?.state ?? "").toUpperCase() === "OPEN" && n?.headRefOid === normalizedSha,
+		);
+		if (openExact) return openExact;
+		const mergedExact = nodes.find(
+			(n) => String(n?.state ?? "").toUpperCase() === "MERGED" && n?.headRefOid === normalizedSha,
+		);
+		if (mergedExact) return mergedExact;
+	}
+	const firstOpen = nodes.find((n) => String(n?.state ?? "").toUpperCase() === "OPEN");
+	if (firstOpen) return firstOpen;
+	return nodes[0] ?? null;
+}
+
+export function readCliFlagValue(args, flag) {
+	const idx = args.indexOf(flag);
+	if (idx === -1) return undefined;
+	const next = args[idx + 1];
+	if (!next || next.startsWith("-")) return undefined;
+	return next;
+}
+
+function fetchBranchPullRequestSnapshot(rootDir, branch, targetBranch, headSha = "") {
 	const repoRaw = execFileSync("gh", ["repo", "view", "--json", "nameWithOwner"], {
 		cwd: rootDir,
 		encoding: "utf8",
@@ -364,7 +390,7 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
       baseRefName: $baseRefName,
       states: [OPEN, MERGED],
       orderBy: { field: UPDATED_AT, direction: DESC },
-      first: 1
+      first: 20
     ) {
       nodes {
         number
@@ -380,7 +406,7 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
                   nodes {
                     __typename
                     ... on CheckRun { name status conclusion }
-                    ... on StatusContext { context state }
+                    ... on StatusContext { context state description }
                   }
                 }
               }
@@ -413,7 +439,8 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 		],
 		{ cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
 	);
-	const node = JSON.parse(raw)?.data?.repository?.pullRequests?.nodes?.[0];
+	const nodes = JSON.parse(raw)?.data?.repository?.pullRequests?.nodes ?? [];
+	const node = selectBestPullRequestNode(nodes, headSha);
 	if (!node) return null;
 
 	const contextsConn = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts;
@@ -433,23 +460,29 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 				!isSkipped &&
 				conclusion !== null &&
 				!["SUCCESS", "NEUTRAL"].includes(conclusion);
+			const isSuccess = !isRunning && conclusion === "SUCCESS";
 			checks.push({
 				name,
 				isRunning,
 				isFailed,
+				isSuccess,
 				isSkipped,
 				isBot: REVIEW_BOT_CHECK_RE.test(name),
 			});
 		} else if (ctx.__typename === "StatusContext") {
 			const name = ctx.context ?? "unknown";
 			const rawState = String(ctx.state ?? "").toUpperCase();
+			const desc = String(ctx.description ?? "");
 			const isRunning = rawState === "PENDING" || rawState === "EXPECTED";
-			const isFailed = rawState === "FAILURE" || rawState === "ERROR";
+			const isSkipped = !isRunning && /review skipped/i.test(desc);
+			const isFailed = !isRunning && !isSkipped && (rawState === "FAILURE" || rawState === "ERROR");
+			const isSuccess = !isRunning && !isSkipped && rawState === "SUCCESS";
 			checks.push({
 				name,
 				isRunning,
 				isFailed,
-				isSkipped: false,
+				isSuccess,
+				isSkipped,
 				isBot: REVIEW_BOT_CHECK_RE.test(name),
 			});
 		}
@@ -532,7 +565,7 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 		pr =
 			options.pullRequest !== undefined
 				? options.pullRequest
-				: fetchBranchPullRequestSnapshot(rootDir, branch, targetBranch);
+				: fetchBranchPullRequestSnapshot(rootDir, branch, targetBranch, headSha);
 	} catch (err) {
 		const msg = err?.stderr ? String(err.stderr).trim() : String(err?.message ?? err);
 		return [
@@ -554,7 +587,6 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 				`Local HEAD (${localShaLabel}) has unreviewed commits beyond merged PR #${pr.number} (${prShaLabel}); open a new PR and run subagent "pr-triage" before merging`,
 			];
 		}
-		return [];
 	}
 
 	const errors = [];
@@ -565,7 +597,7 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 	}
 	if (pr.headRefOid && headSha && pr.headRefOid !== headSha) {
 		errors.push(
-			`PR #${pr.number} HEAD (${pr.headRefOid.slice(0, 7)}) differs from local HEAD (${headSha.slice(0, 7)}); push the latest commits and re-run subagent "pr-triage" before merging`,
+			`PR #${pr.number} HEAD (${pr.headRefOid.slice(0, 7)}) differs from local HEAD (${headSha.slice(0, 7)}); push the latest commits and re-run subagent "pr-triage", then land reviewed branches with "wt merge --no-commit --no-rebase --yes" (if "${targetBranch}" advanced, rebase, push, and re-run "pr-triage" first)`,
 		);
 	}
 
@@ -585,11 +617,26 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 	const ciChecks = checks.filter((c) => !isBotCheck(c));
 	const botChecks = checks.filter((c) => isBotCheck(c) && !c.isSkipped);
 	const requireBotCheck = options.requireBotCheck !== false;
+	const requiredCiCheck = options.requiredCiCheck ?? "check";
 
 	if (ciChecks.length === 0) {
 		errors.push(
 			`PR #${pr.number} has no registered GitHub Actions CI checks yet; wait for CI check registration and run subagent "pr-triage" before merging`,
 		);
+	} else if (requiredCiCheck) {
+		const requiredEntries = ciChecks.filter((c) => c.name === requiredCiCheck);
+		if (requiredEntries.length === 0) {
+			errors.push(
+				`PR #${pr.number} is missing required CI check "${requiredCiCheck}"; wait for CI registration and run subagent "pr-triage" before merging`,
+			);
+		} else if (
+			requiredEntries.every((c) => !c.isRunning) &&
+			!requiredEntries.some((c) => c.isSuccess ?? (!c.isRunning && !c.isFailed && !c.isSkipped))
+		) {
+			errors.push(
+				`PR #${pr.number} required CI check "${requiredCiCheck}" did not complete with SUCCESS; fix via worker and re-run subagent "pr-triage" before merging`,
+			);
+		}
 	}
 	if (requireBotCheck && botChecks.length === 0) {
 		errors.push(
@@ -695,10 +742,7 @@ const isMain =
 
 if (isMain) {
 	const args = process.argv.slice(2);
-	const readArgValue = (flag) => {
-		const idx = args.indexOf(flag);
-		return idx !== -1 && args[idx + 1] ? args[idx + 1] : undefined;
-	};
+	const readArgValue = (flag) => readCliFlagValue(args, flag);
 	const allowTestEdits = args.includes("--allow-test-edits") || process.env.ALLOW_TEST_EDITS === "1";
 	const allowHarnessEdits =
 		args.includes("--allow-harness-edits") || process.env.ALLOW_HARNESS_EDITS === "1";

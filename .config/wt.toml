@@ -17,6 +17,9 @@ if git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
 fi
 """
 
+[pre-commit]
+pr-review = "node scripts/check-standards.mjs --require-reviewed-pr {{ target }}"
+
 [pre-merge]
 pr-review = "node scripts/check-standards.mjs --require-reviewed-pr {{ target }}"
 lint = "npm run lint"

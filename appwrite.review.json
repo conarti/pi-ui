@@ -3,7 +3,7 @@
     "enabled": true,
     "auto": true,
     "drafts": false,
-    "baseBranches": ["main"],
+    "baseBranches": [],
     "pathFilters": [
       "!baselines/**",
       "!skills-lock.json",

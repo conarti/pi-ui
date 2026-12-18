@@ -16,7 +16,7 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every o
    ```bash
    node .agents/skills/deliver/scripts/pr-triage-collect.mjs collect --pr <number> --wait-bots-sec 150 --round <N>
    ```
-   If `collect` returns `botReviewStatus.status === "in_progress"`, repeat `collect --wait-bots-sec 150 --round <N>` for one more `150s` window until `"completed"` or `"not_started_or_timed_out"`. On follow-up rounds (`N >= 1`), prioritize new-test adequacy and preserved invariants, declining cosmetic trivia via `DECLINE`.
+   If `collect` returns `botReviewStatus.status === "in_progress"` or `botReviewStatus.checkStatus === "running"`, keep polling via `wait --pr <number> --timeout-sec 150 --round <N>` (up to 6 windows, ~15m, for slow reviews like CodeRabbit) until bots settle. Never declare `READY` while a bot review is still `in_progress`—if it remains stuck after 6 windows, escalate to `AUTHOR_DECISION`. On follow-up rounds (`N >= 1`), prioritize new-test adequacy and preserved invariants, declining cosmetic trivia via `DECLINE`.
 3. Audit PR formatting, pagination bounds, and acceptance artifacts (`acceptance.issues`, `hasMoreChecks`, `hasMoreReviewThreads`):
    - If `hasMoreChecks` or `hasMoreReviewThreads` is `true`, stop and return `AUTHOR_DECISION` noting the GraphQL pagination overflow.
    - If `acceptance.proofPath` is valid on disk (`verify-proof.mjs` passes on `proof.md`) while the GitHub PR body is missing sections, update the PR body via `gh pr edit <number> --body-file "<proofPath>"`.
@@ -39,11 +39,11 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every o
      - `"dismissed_by_bot"` / `"no_bot_reply_timeout"` / `"resolved_non_bot"`: thread is resolved; list it under `Closed as DECLINE` with `[bot dismissed]` or `[timeout]`.
      - **`"bot_pushed_back"`**: the review bot maintained its finding (`botReply`) and the thread remains **open**! Re-check `botReply` against the code immediately: if the bot exposed a real flaw in your decline, reclassify into **`FIX`** (when `N < 2`) or **`AUTHOR_DECISION`** (at `2/2`); if still contested, leave the thread open under **`AUTHOR_DECISION`** (never argue a second round in the thread or force-resolve over a bot pushback).
 5. **Early exit without waiting for CI:** if `ci.blockingFailedChecks` is non-empty or at least one `FIX` item is confirmed, return `NEEDS_FIX (round N/2)` immediately (when `N < 2`) or `AUTHOR_DECISION` (when `N >= 2`)—do not wait for a running CI pipeline that the fix commit will restart.
-6. **Wait for running CI** when `FIX` is empty and `ci.status === "running"` (or `ci.status === "none"` right after push):
+6. **Wait for running CI or in-progress bot reviews** when `FIX` is empty and (`ci.status === "running"` or `ci.status === "none"` right after push, OR `botReviewStatus.status === "in_progress"` or `botReviewStatus.checkStatus === "running"`):
    ```bash
    node .agents/skills/deliver/scripts/pr-triage-collect.mjs wait --pr <number> --timeout-sec 150 --round <N>
    ```
-   Repeat `wait` while `status === "still_running"`. If a blocking CI job fails, return `NEEDS_FIX (round N/2)` (or `AUTHOR_DECISION` at `2/2`) with the failure details.
+   Repeat `wait` while `status === "still_running"` (up to 6 windows, ~15m; never declare `READY` while a bot review is still `in_progress`—escalate to `AUTHOR_DECISION` if stuck). If a blocking CI job fails, return `NEEDS_FIX (round N/2)` (or `AUTHOR_DECISION` at `2/2`) with the failure details. Once `wait` settles, inspect `snapshot.unresolvedThreads`: route any newly arrived `unresolvedThreads` back through **Step 4** before returning the report!
 7. Return your report using **Report Format**.
 
 ## Guardrails
