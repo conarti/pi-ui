@@ -5,6 +5,7 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { formatTildeWorkspacePath } from "../../shared/context-window.ts";
 import { t } from "../../shared/i18n.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
+import { readSessionEntriesSnapshot } from "../../shared/turn-session.ts";
 import { normalizeLineEndings, type RowStatus } from "./core.ts";
 import type { ToolArgs } from "./types.ts";
 
@@ -132,7 +133,7 @@ function getHostSummaryIndex(manager: SessionManager): Map<string, string> {
 	const cached = hostSummaryCache.get(manager);
 	if (cached?.sessionId === sessionId) return cached.byCallId;
 	const byCallId = new Map<string, string>();
-	scanEntriesIntoMap(manager.getEntries(), 0, byCallId);
+	scanEntriesIntoMap(readSessionEntriesSnapshot(manager), 0, byCallId);
 	hostSummaryCache.set(manager, { sessionId, byCallId });
 	return byCallId;
 }

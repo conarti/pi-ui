@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { t } from "../../shared/i18n.ts";
 import { loadPiUiUserConfig, updatePiUiUserConfig } from "../../shared/pi-ui-config.ts";
+import { readSessionBranchSnapshot } from "../../shared/turn-session.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import { withConartiInternalRegistration } from "../slot-arbitration/index.ts";
 import { showContextInspector } from "./inspector-modal.ts";
@@ -72,7 +73,8 @@ export function registerContextInspectorFeature(pi: ExtensionAPI): void {
 					void showContextInspector(pi, activeCtx, "usage");
 				}
 			},
-			getActiveBranch: () => activeCtx?.sessionManager.getBranch(),
+			getActiveBranch: () =>
+				activeCtx ? readSessionBranchSnapshot(activeCtx.sessionManager) : undefined,
 		});
 
 		pi.on("session_start", (_event, ctx) => {
@@ -110,7 +112,9 @@ export function registerContextInspectorFeature(pi: ExtensionAPI): void {
 		});
 
 		pi.on("message_end", (event, ctx) => {
-			if (tuiActive) recorder.onMessageEnd(event.message, ctx.sessionManager.getBranch());
+			if (tuiActive) {
+				recorder.onMessageEnd(event.message, () => readSessionBranchSnapshot(ctx.sessionManager));
+			}
 		});
 
 		pi.on("turn_end", (event) => {

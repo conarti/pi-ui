@@ -109,14 +109,17 @@ function resolvePromptCardMetadata(
 	readonly messageId: string | undefined;
 	readonly formattedTime: string;
 } {
-	const ownTs = readOptionalTimestamp(Reflect.get(self, "timestamp"));
-	const effectiveTs = canonicalTurn?.timestamp ?? ownTs;
+	if (canonicalTurn) {
+		return {
+			effectiveTs: canonicalTurn.timestamp,
+			messageId: canonicalTurn.id,
+			formattedTime: canonicalTurn.formattedTime,
+		};
+	}
+	const effectiveTs = readOptionalTimestamp(Reflect.get(self, "timestamp"));
 	const rawMessageId = Reflect.get(self, "messageId");
-	const messageId =
-		canonicalTurn?.id ?? (rawMessageId !== undefined ? String(rawMessageId) : undefined);
-	const formattedTime = canonicalTurn
-		? canonicalTurn.formattedTime
-		: formatTurnTime(effectiveTs, { mode: loadPiUiUserConfig().timestamps });
+	const messageId = rawMessageId !== undefined ? String(rawMessageId) : undefined;
+	const formattedTime = formatTurnTime(effectiveTs, { mode: loadPiUiUserConfig().timestamps });
 	return { effectiveTs, messageId, formattedTime };
 }
 

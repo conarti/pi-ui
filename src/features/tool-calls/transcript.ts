@@ -30,6 +30,7 @@ export interface TranscriptOptions {
 	resolve(row: ToolRow): RowRenderers | undefined;
 	definition(name: string, base: OptionalDefinition): OptionalDefinition;
 	unwrap(definition: OptionalDefinition): OptionalDefinition;
+	isRowCurrent?(row: object): boolean;
 }
 
 export function createTranscriptRenderer(options: TranscriptOptions) {
@@ -58,13 +59,25 @@ export function createTranscriptRenderer(options: TranscriptOptions) {
 						native: !options.resolve({ toolName: row.toolName, toolDefinition: base }),
 						timing: options.runtime.timing(row.toolCallId),
 					});
-					if (options.publicRendering) {
-						row.toolDefinition = options.definition(row.toolName, base);
+					const nextDefinition = options.publicRendering
+						? options.definition(row.toolName, base)
+						: row.toolDefinition;
+					const definitionChanged =
+						options.publicRendering && row.toolDefinition !== nextDefinition;
+					if (definitionChanged) {
+						row.toolDefinition = nextDefinition;
 						row.callRendererComponent = undefined;
 						row.resultRendererComponent = undefined;
 					}
-					refreshRowShell(row);
-					row.updateDisplay?.();
+					const shellChanged = refreshRowShell(row);
+					if (
+						!options.publicRendering ||
+						definitionChanged ||
+						shellChanged ||
+						!options.isRowCurrent?.(row)
+					) {
+						row.updateDisplay?.();
+					}
 				});
 			}
 		};

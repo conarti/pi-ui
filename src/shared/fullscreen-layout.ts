@@ -253,6 +253,7 @@ class ViewportChromeCompositor implements CompositorHookTarget {
 			};
 			restoreDocHeader = () => {
 				headerContainer.render = origRender;
+				headerContainer.invalidate?.();
 			};
 		}
 
@@ -727,7 +728,11 @@ class ViewportChromeCompositor implements CompositorHookTarget {
 				this.scroll.setScrollbar("auto");
 			}
 		}
-		this.scroll.invalidate();
+		const docContainer: unknown = this.scroll.children?.[0];
+		if (isObjectRecord(docContainer)) {
+			Reflect.set(docContainer, "childLines", undefined);
+		}
+		Reflect.set(this.scroll, "childLines", undefined);
 		this.slots.topSlot?.dispose?.();
 		this.slots.rightRail?.dispose?.();
 	}

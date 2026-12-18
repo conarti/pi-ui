@@ -9,6 +9,8 @@ import {
 
 const REPLAY_TOOL_WAIT_THRESHOLD_MS = 50;
 
+export type BranchLookup = readonly unknown[] | (() => readonly unknown[] | undefined);
+
 /**
  * Автомат потокового сбора таймингов шагов ассистента для `Response Metrics`
  * с инъекцией часов для детерминированного тестирования без реальных задержек.
@@ -21,7 +23,7 @@ export interface ResponseMetricsRecorder {
 	onMessageUpdate(message: unknown, assistantMessageEvent: unknown, nowMs?: number): void;
 	onToolExecutionStart(nowMs?: number): void;
 	onToolExecutionEnd(nowMs?: number): void;
-	onMessageEnd(message: unknown, branch: readonly unknown[], nowMs?: number): void;
+	onMessageEnd(message: unknown, branch: BranchLookup, nowMs?: number): void;
 	onTurnEnd(message: unknown): ResponseMetricsData | undefined;
 }
 
@@ -162,12 +164,24 @@ function flushActiveToolWait(matching: ActiveStepTiming | undefined, completedAt
 }
 
 function resolveStepElapsedSinceUser(
-	branch: readonly unknown[],
+	branchLookup: BranchLookup | undefined,
 	completedAt: number,
 	turnUserSubmittedAt: number | undefined,
+	explicitUserMessageAt: number | undefined,
 ): number | undefined {
-	const branchElapsed = elapsedSinceLastUser(branch, completedAt);
-	if (branchElapsed !== undefined) return branchElapsed;
+	if (Array.isArray(branchLookup)) {
+		const branchElapsed = elapsedSinceLastUser(branchLookup, completedAt);
+		if (branchElapsed !== undefined) return branchElapsed;
+	} else {
+		if (explicitUserMessageAt !== undefined && explicitUserMessageAt <= completedAt) {
+			return completedAt - explicitUserMessageAt;
+		}
+		if (typeof branchLookup === "function") {
+			const branch = branchLookup() ?? [];
+			const branchElapsed = elapsedSinceLastUser(branch, completedAt);
+			if (branchElapsed !== undefined) return branchElapsed;
+		}
+	}
 	return turnUserSubmittedAt !== undefined && turnUserSubmittedAt <= completedAt
 		? completedAt - turnUserSubmittedAt
 		: undefined;
@@ -177,15 +191,28 @@ function buildFinalizedStepTiming(opts: {
 	messageTimestamp: number;
 	completedAt: number;
 	matching: ActiveStepTiming | undefined;
-	branch: readonly unknown[];
+	branchLookup: BranchLookup | undefined;
 	turnUserSubmittedAt: number | undefined;
+	explicitUserMessageAt: number | undefined;
 }): FinalizedStepTiming {
-	const { messageTimestamp, completedAt, matching, branch, turnUserSubmittedAt } = opts;
+	const {
+		messageTimestamp,
+		completedAt,
+		matching,
+		branchLookup,
+		turnUserSubmittedAt,
+		explicitUserMessageAt,
+	} = opts;
 	const totalToolWaitMs = flushActiveToolWait(matching, completedAt);
 	const firstContentAt = clampInstantToWindow(matching?.firstContentAt, messageTimestamp, completedAt);
 	const firstTextAt = clampInstantToWindow(matching?.firstTextAt, messageTimestamp, completedAt);
 	const lastContentAt = clampInstantToWindow(matching?.lastContentAt, messageTimestamp, completedAt);
-	const timeSinceUserMs = resolveStepElapsedSinceUser(branch, completedAt, turnUserSubmittedAt);
+	const timeSinceUserMs = resolveStepElapsedSinceUser(
+		branchLookup,
+		completedAt,
+		turnUserSubmittedAt,
+		explicitUserMessageAt,
+	);
 
 	return {
 		timestamp: messageTimestamp,
@@ -237,6 +264,7 @@ export function createResponseMetricsRecorder(clock: () => number = Date.now): R
 	let finalizedStepTiming: FinalizedStepTiming | undefined;
 	let activeThinkingLevel: string | undefined;
 	let turnUserSubmittedAt: number | undefined;
+	let explicitUserMessageAt: number | undefined;
 
 	return {
 		reset(): void {
@@ -244,6 +272,7 @@ export function createResponseMetricsRecorder(clock: () => number = Date.now): R
 			finalizedStepTiming = undefined;
 			activeThinkingLevel = undefined;
 			turnUserSubmittedAt = undefined;
+			explicitUserMessageAt = undefined;
 		},
 
 		onAgentStart(nowMs = clock()): void {
@@ -261,7 +290,12 @@ export function createResponseMetricsRecorder(clock: () => number = Date.now): R
 		onMessageStart(message: unknown, nowMs = clock()): void {
 			if (!isRecord(message)) return;
 			if (message.role === "user") {
-				turnUserSubmittedAt = isValidMs(message.timestamp) ? message.timestamp : nowMs;
+				if (isValidMs(message.timestamp)) {
+					turnUserSubmittedAt = message.timestamp;
+					explicitUserMessageAt = message.timestamp;
+				} else {
+					turnUserSubmittedAt = nowMs;
+				}
 				return;
 			}
 			if (message.role === "assistant" && isValidMs(message.timestamp)) {
@@ -298,19 +332,21 @@ export function createResponseMetricsRecorder(clock: () => number = Date.now): R
 			}
 		},
 
-		onMessageEnd(message: unknown, branch: readonly unknown[], nowMs = clock()): void {
+		onMessageEnd(message: unknown, branch: BranchLookup, nowMs = clock()): void {
 			if (!isRecord(message) || message.role !== "assistant" || !isValidMs(message.timestamp)) {
 				return;
 			}
 			const completedAt = Math.max(message.timestamp, nowMs);
 			const matching =
 				activeStepTiming?.timestamp === message.timestamp ? activeStepTiming : undefined;
+			const isIntermediateToolStep = readTrimmedString(message.stopReason) === "toolUse";
 			finalizedStepTiming = buildFinalizedStepTiming({
 				messageTimestamp: message.timestamp,
 				completedAt,
 				matching,
-				branch,
+				branchLookup: isIntermediateToolStep ? undefined : branch,
 				turnUserSubmittedAt,
+				explicitUserMessageAt,
 			});
 			activeStepTiming = undefined;
 		},

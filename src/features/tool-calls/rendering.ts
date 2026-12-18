@@ -103,7 +103,7 @@ export function syncNativeToolTimer(options: SyncNativeTimerOptions): void {
 	}
 }
 
-export function refreshRowShell(row: object): void {
+export function refreshRowShell(row: object): boolean {
 	const target = row as {
 		children?: unknown[];
 		selfRenderContainer?: unknown;
@@ -120,7 +120,7 @@ export function refreshRowShell(row: object): void {
 		!target.contentBox ||
 		!target.contentTextRegion
 	) {
-		return;
+		return false;
 	}
 	const wanted = target.hasRendererDefinition?.()
 		? target.getRenderShell?.() === "self"
@@ -133,5 +133,7 @@ export function refreshRowShell(row: object): void {
 		target.children[index] = wanted;
 		target.callRendererComponent = undefined;
 		target.resultRendererComponent = undefined;
+		return true;
 	}
+	return false;
 }

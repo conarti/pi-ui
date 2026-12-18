@@ -22,7 +22,7 @@ import {
 } from "../../shared/animation-scheduler.ts";
 import { fgRgb, getActiveGlobalTheme, isLightTheme } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
-import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import { claimHover, hookMethod } from "../../shared/runtime-hooks.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
@@ -346,7 +346,7 @@ export class ThinkingBlock implements Component {
 			activeTheme,
 			light,
 			isHovered: this.hoverSlot.hovered,
-			isFullscreen: Boolean(getActiveHostRuntime()?.isFullscreen),
+			isFullscreen: isActiveHostFullscreen(),
 			margin,
 			maxRowWidth,
 			textAvail,

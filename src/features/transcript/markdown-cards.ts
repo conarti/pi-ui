@@ -10,7 +10,7 @@ import {
 	themeFgRgb,
 } from "../../shared/ansi.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
-import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { getActiveHostRuntime, isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
 import type { InspectableLinkTarget } from "../../shared/link-targets.ts";
 import {
@@ -257,7 +257,7 @@ function renderCodeCardFromMarkdownToken(
 		width,
 		nextTokenType,
 		showFooter,
-		markCodeRows: Boolean(getActiveHostRuntime()?.isFullscreen),
+		markCodeRows: isActiveHostFullscreen(),
 	});
 }
 
@@ -424,7 +424,7 @@ function renderMarkdownHook(
 	}
 
 	const activeTheme = getActiveGlobalTheme();
-	const isFullscreen = Boolean(getActiveHostRuntime()?.isFullscreen);
+	const isFullscreen = isActiveHostFullscreen();
 	const cacheKey = [
 		baseLines,
 		width,

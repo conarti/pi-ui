@@ -18,7 +18,7 @@ import {
 	EMPTY_RENDER_LINES, formatCompactDuration, getActiveGlobalTheme, isLightTheme, themeFgRgb, type RgbTuple,
 } from "../../shared/ansi.ts";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
-import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { TOOL_DIAMOND, normalizeLineEndings, type RowStatus } from "./core.ts";
 import {
@@ -421,7 +421,7 @@ function formatCallHeadingLines(head: string, expanded: boolean, width: number):
 					idx === 0 ? chunk : `   ${chunk}`,
 				)
 			: [truncateToWidth(head, width, "…")];
-	if (!expanded && getActiveHostRuntime()?.isFullscreen) {
+	if (!expanded && isActiveHostFullscreen()) {
 		lines[0] = markSelectionChrome(lines[0]!);
 	}
 	return lines;

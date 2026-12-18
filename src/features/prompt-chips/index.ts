@@ -10,6 +10,10 @@ import {
 	type ComposerEditorPort,
 } from "../../shared/composer-port.ts";
 import { getGlobalSlot } from "../../shared/global-slot.ts";
+import {
+	readSessionBranchSnapshot,
+	readSessionEntriesSnapshot,
+} from "../../shared/turn-session.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
 import {
 	renderSingleLineSubmittedPrompt,
@@ -178,7 +182,10 @@ export function registerPromptChipsFeature(pi: ExtensionAPI): void {
 			state.lastHydratedSessionSignature = "";
 			state.lastDraftText = "";
 		}
-		const entries = ctx.sessionManager.getEntries?.() ?? ctx.sessionManager.getBranch?.() ?? [];
+		const entries =
+			typeof ctx.sessionManager.getEntries === "function"
+				? readSessionEntriesSnapshot(ctx.sessionManager)
+				: readSessionBranchSnapshot(ctx.sessionManager);
 		registry.restorePersistedEntries(entries);
 		state.lastHydratedSessionSignature = readSessionSignature(ctx.sessionManager) ?? "";
 		if (ctx.mode === "tui" && ctx.hasUI) {

@@ -1,7 +1,6 @@
 import {
 	SkillInvocationMessageComponent,
 	UserMessageComponent,
-	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, type Component } from "@earendil-works/pi-tui";
 import { getGlobalSlot } from "./global-slot.ts";
@@ -58,7 +57,8 @@ export interface BranchTurn {
 }
 
 export interface TurnSessionOptions {
-	readonly getBranch: ExtensionContext["sessionManager"]["getBranch"];
+	readonly getBranch: () => readonly unknown[] | undefined;
+	readonly getBranchSignature?: () => string | undefined;
 	readonly getChatRoot?: () => Component | undefined;
 	readonly reconstructPrompt?: TurnPromptReconstructor;
 	readonly getReconstructVersion?: () => number;
@@ -66,6 +66,13 @@ export interface TurnSessionOptions {
 	readonly getConfigVersion?: () => number;
 	readonly getRenderPassId?: () => number;
 	readonly cwd?: string;
+}
+
+export interface SessionSnapshotSource<TEntry = unknown> {
+	readonly getSessionId?: () => string;
+	readonly getLeafId?: () => string | null;
+	readonly getEntries?: () => TEntry[];
+	readonly getBranch?: () => TEntry[];
 }
 
 export interface TurnSession {
@@ -102,6 +109,71 @@ const ACTIVE_TURN_SESSION_KEY = Symbol.for("conarti.pi-ui.active-turn-session.v1
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
+}
+
+interface CachedSessionItems {
+	readonly signature: string;
+	readonly items: readonly unknown[];
+}
+
+const SESSION_ENTRIES_SNAPSHOT_KEY = Symbol.for("conarti.pi-ui.session-entries-snapshot.v1");
+const SESSION_BRANCH_SNAPSHOT_KEY = Symbol.for("conarti.pi-ui.session-branch-snapshot.v1");
+
+function getSessionEntriesSnapshotCache(): WeakMap<object, CachedSessionItems> {
+	return getGlobalSlot(
+		SESSION_ENTRIES_SNAPSHOT_KEY,
+		() => new WeakMap<object, CachedSessionItems>(),
+	);
+}
+
+function getSessionBranchSnapshotCache(): WeakMap<object, CachedSessionItems> {
+	return getGlobalSlot(
+		SESSION_BRANCH_SNAPSHOT_KEY,
+		() => new WeakMap<object, CachedSessionItems>(),
+	);
+}
+
+export function readSessionLeafSignature(source: unknown): string | undefined {
+	if (!isObjectRecord(source)) return undefined;
+	const getLeafId: unknown = Reflect.get(source, "getLeafId");
+	if (typeof getLeafId !== "function") return undefined;
+	const leafId: unknown = Reflect.apply(getLeafId, source, []);
+	if (leafId !== null && typeof leafId !== "string") return undefined;
+	const getSessionId: unknown = Reflect.get(source, "getSessionId");
+	const sessionId =
+		typeof getSessionId === "function" ? String(Reflect.apply(getSessionId, source, []) ?? "") : "";
+	return `${sessionId}:${leafId ?? ""}`;
+}
+
+function readCachedSessionItems<TEntry>(
+	source: SessionSnapshotSource<TEntry> | undefined,
+	cache: WeakMap<object, CachedSessionItems>,
+	readItems: (() => TEntry[]) | undefined,
+): readonly TEntry[] {
+	if (!source || typeof readItems !== "function") return [];
+	const signature = readSessionLeafSignature(source);
+	if (signature === undefined) {
+		return readItems.call(source) ?? [];
+	}
+	const cached = cache.get(source);
+	if (cached && cached.signature === signature) {
+		return cached.items as readonly TEntry[];
+	}
+	const items = readItems.call(source) ?? [];
+	cache.set(source, { signature, items });
+	return items;
+}
+
+export function readSessionEntriesSnapshot<TEntry = unknown>(
+	source: SessionSnapshotSource<TEntry> | undefined,
+): readonly TEntry[] {
+	return readCachedSessionItems(source, getSessionEntriesSnapshotCache(), source?.getEntries);
+}
+
+export function readSessionBranchSnapshot<TEntry = unknown>(
+	source: SessionSnapshotSource<TEntry> | undefined,
+): readonly TEntry[] {
+	return readCachedSessionItems(source, getSessionBranchSnapshotCache(), source?.getBranch);
 }
 
 export function readOptionalTimestamp(value: unknown): number | string | undefined {
@@ -382,11 +454,13 @@ function buildComponentTurnMap(
 	return map;
 }
 
-function readChatRootSnapshot(root: Component | undefined): {
+interface ChatRootSnapshot {
 	readonly length: number;
 	readonly first: unknown;
 	readonly last: unknown;
-} {
+}
+
+function readChatRootSnapshot(root: Component | undefined): ChatRootSnapshot {
 	if (!(root instanceof Container)) {
 		return { length: -1, first: undefined, last: undefined };
 	}
@@ -396,6 +470,18 @@ function readChatRootSnapshot(root: Component | undefined): {
 		first: children[0],
 		last: children[children.length - 1],
 	};
+}
+
+function matchesChatRootSnapshot(
+	cached: ChatRootSnapshot | undefined,
+	next: ChatRootSnapshot,
+): boolean {
+	return Boolean(
+		cached &&
+			cached.length === next.length &&
+			cached.first === next.first &&
+			cached.last === next.last,
+	);
 }
 
 function readRawComponentPrompt(component: TurnCardComponent, precedingSkillTag?: string): string {
@@ -421,6 +507,7 @@ function countSharedEntryPrefix(a: readonly unknown[], b: readonly unknown[]): n
 class InProcessTurnSession implements TurnSession {
 	private readonly options: TurnSessionOptions;
 	private seenEntries: readonly unknown[] = [];
+	private seenEntriesRef: readonly unknown[] | undefined;
 	private committedTurns: BranchTurn[] = [];
 	private combinedTurns: readonly BranchTurn[] = [];
 	private pendingUser: PendingUserRecord | undefined;
@@ -430,14 +517,13 @@ class InProcessTurnSession implements TurnSession {
 	private lastBranchConfigVersion = -1;
 	private lastBranchReconstructVersion = -1;
 	private lastBranchPassId = -1;
+	private lastBranchSignature: string | undefined;
 	private lastBranchSnapshot: readonly unknown[] = [];
 
 	private cachedChatRoot: Component | undefined;
 	private cachedMapVersion = -1;
-	private cachedChildLength = -1;
-	private cachedAltChildLength = -1;
-	private cachedFirstChild: unknown;
-	private cachedLastChild: unknown;
+	private cachedPrimarySnapshot: ChatRootSnapshot | undefined;
+	private cachedAltSnapshot: ChatRootSnapshot | undefined;
 	private cachedMountedCards: readonly MountedCardEntry[] = [];
 	private cachedComponentMap = new Map<TurnCardComponent, BranchTurn>();
 
@@ -463,7 +549,18 @@ class InProcessTurnSession implements TurnSession {
 		if (passId > 0 && passId === this.lastBranchPassId) {
 			return this.lastBranchSnapshot;
 		}
+		const signature = this.options.getBranchSignature?.();
+		if (signature !== undefined && signature === this.lastBranchSignature) {
+			if (passId > 0) {
+				this.lastBranchPassId = passId;
+			}
+			return this.lastBranchSnapshot;
+		}
 		const branch = this.options.getBranch() ?? [];
+		if (signature !== undefined) {
+			this.lastBranchSignature = signature;
+			this.lastBranchSnapshot = branch;
+		}
 		if (passId > 0) {
 			this.lastBranchPassId = passId;
 			this.lastBranchSnapshot = branch;
@@ -483,12 +580,21 @@ class InProcessTurnSession implements TurnSession {
 		const branch = this.readBranchForCurrentPass();
 		const configVersion = this.readConfigVersion();
 		const reconstructVersion = this.readReconstructVersion();
-		const same = countSharedEntryPrefix(this.seenEntries, branch);
 		const versionsUnchanged =
 			configVersion === this.lastBranchConfigVersion &&
 			reconstructVersion === this.lastBranchReconstructVersion;
 
+		if (
+			versionsUnchanged &&
+			branch === this.seenEntriesRef &&
+			branch.length === this.seenEntries.length
+		) {
+			return { branch, changed: false };
+		}
+
+		const same = countSharedEntryPrefix(this.seenEntries, branch);
 		if (same === this.seenEntries.length && branch.length === this.seenEntries.length && versionsUnchanged) {
+			this.seenEntriesRef = branch;
 			return { branch, changed: false };
 		}
 
@@ -504,6 +610,7 @@ class InProcessTurnSession implements TurnSession {
 			this.committedTurns = appendBranchTurns([], branch, branch, projectionOptions);
 		}
 		this.seenEntries = branch.slice();
+		this.seenEntriesRef = branch;
 		this.lastBranchConfigVersion = configVersion;
 		/* Record version after projection so initial registry hydration does not force a redundant pass */
 		this.lastBranchReconstructVersion = this.readReconstructVersion();
@@ -575,8 +682,10 @@ class InProcessTurnSession implements TurnSession {
 
 	invalidate(): void {
 		this.lastBranchPassId = -1;
+		this.lastBranchSignature = undefined;
 		this.cachedMapVersion = -1;
-		this.cachedAltChildLength = -1;
+		this.cachedPrimarySnapshot = undefined;
+		this.cachedAltSnapshot = undefined;
 		this.cachedMountedCards = [];
 		this.cachedComponentMap.clear();
 	}
@@ -599,16 +708,14 @@ class InProcessTurnSession implements TurnSession {
 
 	private hasValidComponentMap(
 		chatRoot: Component | undefined,
-		snapshot: ReturnType<typeof readChatRootSnapshot>,
+		snapshot: ChatRootSnapshot,
 		component: TurnCardComponent,
 	): boolean {
 		return (
 			chatRoot === this.cachedChatRoot &&
 			this.branchVersion === this.cachedMapVersion &&
-			(snapshot.length === this.cachedChildLength ||
-				snapshot.length === this.cachedAltChildLength) &&
-			snapshot.first === this.cachedFirstChild &&
-			snapshot.last === this.cachedLastChild &&
+			(matchesChatRootSnapshot(this.cachedPrimarySnapshot, snapshot) ||
+				matchesChatRootSnapshot(this.cachedAltSnapshot, snapshot)) &&
 			this.cachedComponentMap.has(component)
 		);
 	}
@@ -644,19 +751,15 @@ class InProcessTurnSession implements TurnSession {
 			mountedCards.length > 0 &&
 			this.matchesCachedMountedCards(mountedCards)
 		) {
-			this.cachedAltChildLength = snapshot.length;
-			this.cachedFirstChild = snapshot.first;
-			this.cachedLastChild = snapshot.last;
+			this.cachedAltSnapshot = snapshot;
 		} else {
 			this.cachedComponentMap = buildComponentTurnMap(turns, mountedCards, (entry, ordinal) =>
 				this.projectMountedComponent(entry.component, ordinal, entry.precedingSkillTag),
 			);
 			this.cachedChatRoot = chatRoot;
 			this.cachedMapVersion = this.branchVersion;
-			this.cachedChildLength = snapshot.length;
-			this.cachedAltChildLength = snapshot.length;
-			this.cachedFirstChild = snapshot.first;
-			this.cachedLastChild = snapshot.last;
+			this.cachedPrimarySnapshot = snapshot;
+			this.cachedAltSnapshot = undefined;
 			this.cachedMountedCards = mountedCards;
 		}
 		const map = this.cachedComponentMap;

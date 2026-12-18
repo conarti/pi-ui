@@ -235,11 +235,19 @@ export interface GroupedLayoutCache {
 	readonly grouped: unknown[];
 }
 
+const settledSnapshotCache = new WeakMap<object, ChildGroupingSnapshot>();
+
 export function captureChildGroupingSnapshot(child: unknown): ChildGroupingSnapshot {
+	if (typeof child === "object" && child !== null) {
+		const cached = settledSnapshotCache.get(child);
+		if (cached && matchesChildGroupingSnapshot(child, cached)) {
+			return cached;
+		}
+	}
 	if (isHostComponentKind(child, ToolExecutionComponent)) {
 		const row = child as ToolRowLike;
 		const settled = isSettledRow(row);
-		return {
+		const snap: ChildGroupingSnapshot = {
 			node: child,
 			kind: "tool",
 			args: row.args,
@@ -248,19 +256,29 @@ export function captureChildGroupingSnapshot(child: unknown): ChildGroupingSnaps
 			isPartial: row.isPartial,
 			expanded: row.expanded,
 		};
+		if (settled) settledSnapshotCache.set(row, snap);
+		return snap;
 	}
 	if (isHostComponentKind(child, AssistantMessageComponent)) {
 		const assistant = child as AssistantNodeLike;
 		const isStreaming = Boolean(assistant.isStreaming);
-		return {
+		const snap: ChildGroupingSnapshot = {
 			node: child,
 			kind: "assistant",
 			isStreaming,
 			lastMessage: isStreaming ? undefined : assistant.lastMessage,
 			hasExpandedThinking: isStreaming ? undefined : hasExpandedThinkingOverride(assistant),
 		};
+		if (!isStreaming && typeof child === "object" && child !== null) {
+			settledSnapshotCache.set(child, snap);
+		}
+		return snap;
 	}
-	return { node: child, kind: "other" };
+	const snap: ChildGroupingSnapshot = { node: child, kind: "other" };
+	if (typeof child === "object" && child !== null) {
+		settledSnapshotCache.set(child, snap);
+	}
+	return snap;
 }
 
 function matchesChildGroupingSnapshot(child: unknown, snap: ChildGroupingSnapshot): boolean {

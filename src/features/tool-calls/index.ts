@@ -6,6 +6,7 @@ import {
 import type { TuiMouseEvent } from "@earendil-works/pi-tui";
 import { acquireHostRuntime, getActiveHostRuntime, type HostRuntimeHandle } from "../../shared/host-runtime.ts";
 import { hookMethod } from "../../shared/runtime-hooks.ts";
+import { readSessionBranchSnapshot } from "../../shared/turn-session.ts";
 import { createSilentSessionChrome, type SessionChromePolicy } from "../silent-mode/index.ts";
 import {
 	notifyLiveToolDensityChange,
@@ -106,8 +107,8 @@ function bindToolExecutionEvents(
 	getSessionContext: () => ExtensionContext | undefined,
 ): void {
 	pi.on("session_tree", (_event, ctx) => {
-		const branch = ctx.sessionManager?.getBranch?.();
-		if (Array.isArray(branch)) nestedSummaries.restoreBranch(branch);
+		const branch = ctx.sessionManager ? readSessionBranchSnapshot(ctx.sessionManager) : undefined;
+		if (Array.isArray(branch) && branch.length > 0) nestedSummaries.restoreBranch(branch);
 		runtime.repaint();
 	});
 
@@ -155,6 +156,7 @@ interface SessionUiBridgeOptions {
 function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 	const { pi, getSessionContext, isSessionReady } = options;
 	let registeredConfiguration: string | undefined;
+	let registeredConfigJson: string | undefined;
 	let legacyResolver: ((row: ToolRow) => RowRenderers | undefined) | undefined;
 
 	const sessionChrome = createSilentSessionChrome(
@@ -179,6 +181,7 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 		resolve: coordinator.resolveCustomRow,
 		definition: coordinator.publicRowDefinition,
 		unwrap: coordinator.unwrapPublicBase,
+		isRowCurrent: coordinator.isPublicRowCurrent,
 	});
 
 	const invalidateRowDecisions = (failures: UIFailure[]) => {
@@ -204,8 +207,12 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 		const config = loadEffectiveConfig(resolvedCwd, projectTrusted);
 		const signature = JSON.stringify([resolvedCwd, config]);
 		if (signature === registeredConfiguration) return;
-		runtime.configure(config);
+		const nextConfigJson = JSON.stringify(config);
+		const configChanged = nextConfigJson !== registeredConfigJson;
 		registeredConfiguration = signature;
+		registeredConfigJson = nextConfigJson;
+		if (!configChanged) return;
+		runtime.configure(config);
 		invalidateRowDecisions(failures);
 	};
 
@@ -246,6 +253,7 @@ function createToolCallsUiBridge(options: SessionUiBridgeOptions) {
 		if (!canSwitchConfigLive(nextConfig, runtime.config)) return false;
 		runtime.configure(nextConfig);
 		registeredConfiguration = JSON.stringify([cwd, nextConfig]);
+		registeredConfigJson = JSON.stringify(nextConfig);
 		invalidateRowDecisions(failures);
 
 		const uiContext = getSessionContext() ?? ctx;
@@ -311,8 +319,8 @@ export function registerToolCallsFeature(pi: ExtensionAPI): void {
 			runtime.clearTimings();
 			nestedSummaries.clear();
 		}
-		const branch = ctx.sessionManager?.getBranch?.();
-		if (Array.isArray(branch)) nestedSummaries.restoreBranch(branch);
+		const branch = ctx.sessionManager ? readSessionBranchSnapshot(ctx.sessionManager) : undefined;
+		if (Array.isArray(branch) && branch.length > 0) nestedSummaries.restoreBranch(branch);
 		if (typeof ctx.isIdle === "function") runtime.setBusy(!ctx.isIdle());
 
 		const trusted = ctx.isProjectTrusted();

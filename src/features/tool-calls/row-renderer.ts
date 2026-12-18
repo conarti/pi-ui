@@ -330,7 +330,9 @@ class ToolRowRendererCoordinator {
 	private builtinStates = new WeakMap<object, RowState>();
 	private authorStates = new WeakMap<object, { state: RowState; component?: Component }>();
 	private publicBases = new WeakMap<object, AnyToolDefinition | undefined>();
-	private publicOwners = new WeakMap<object, { call?: unknown; result?: unknown }>();
+	private publicOwners = new WeakMap<object, { call?: unknown; result?: unknown; config?: unknown }>();
+	private publicDefinitions = new WeakMap<object, Map<string, AnyToolDefinition>>();
+	private noBaseSentinel: object = {};
 	private readonly compactRendererDefinitions = new WeakSet<object>();
 
 	constructor(private readonly options: ToolRowRendererCoordinatorOptions) {}
@@ -340,7 +342,17 @@ class ToolRowRendererCoordinator {
 		this.authorStates = new WeakMap();
 		this.publicOwners = new WeakMap();
 		this.publicBases = new WeakMap();
+		this.publicDefinitions = new WeakMap();
+		this.noBaseSentinel = {};
 	}
+
+	isPublicRowCurrent = (row: object): boolean => {
+		const r = row as { rendererState?: unknown; callRendererComponent?: unknown; result?: unknown; resultRendererComponent?: unknown };
+		if (typeof r.rendererState !== "object" || r.rendererState === null) return false;
+		const owner = this.publicOwners.get(r.rendererState);
+		if (!owner || owner.config !== this.options.runtime.config) return false;
+		return r.callRendererComponent !== undefined && (r.result === undefined || r.resultRendererComponent !== undefined);
+	};
 
 	unwrapPublicBase = (current: AnyToolDefinition | undefined): AnyToolDefinition | undefined => {
 		return current && this.publicBases.has(current) ? this.publicBases.get(current) : current;
@@ -400,6 +412,9 @@ class ToolRowRendererCoordinator {
 		base: AnyToolDefinition | undefined,
 	): AnyToolDefinition | undefined => {
 		const { runtime, isSessionReady } = this.options;
+		const baseKey = base ?? this.noBaseSentinel;
+		const existing = this.publicDefinitions.get(baseKey)?.get(name);
+		if (existing) return existing;
 		let config: unknown;
 		let decision: RowRenderers | undefined;
 		const decide = () => {
@@ -423,6 +438,7 @@ class ToolRowRendererCoordinator {
 			}
 			const changed = owner[kind] !== renderFn;
 			owner[kind] = renderFn;
+			owner.config = runtime.config;
 			return changed ? { ...ctx, lastComponent: undefined } : ctx;
 		};
 
@@ -448,6 +464,12 @@ class ToolRowRendererCoordinator {
 		} as AnyToolDefinition;
 
 		this.publicBases.set(definition, base);
+		let byName = this.publicDefinitions.get(baseKey);
+		if (!byName) {
+			byName = new Map();
+			this.publicDefinitions.set(baseKey, byName);
+		}
+		byName.set(name, definition);
 		return definition;
 	};
 

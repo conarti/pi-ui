@@ -31,7 +31,11 @@ import {
 } from "./host-tui-tree.ts";
 import { dismissTransientHoverPopups } from "./hover-popup.ts";
 import { hasBlockingModalOverlay } from "./modal-card.ts";
-import { loadPiUiUserConfig, withPiUiConfigRenderPass } from "./pi-ui-config.ts";
+import {
+	getPiUiRenderPassId,
+	loadPiUiUserConfig,
+	withPiUiConfigRenderPass,
+} from "./pi-ui-config.ts";
 import { hookMethod } from "./runtime-hooks.ts";
 import { registerSessionAction } from "./ui-action-bridge.ts";
 
@@ -154,11 +158,28 @@ registerHostTerminalBridge({
 	},
 });
 
+let lastActiveFullscreenPassId = -1;
+let lastActiveFullscreenValue = false;
+
 export function getActiveHostRuntime(): HostRuntimeHandle | undefined {
 	return getRuntimeSlot().active;
 }
 
+export function isActiveHostFullscreen(): boolean {
+	const passId = getPiUiRenderPassId();
+	if (passId > 0 && passId === lastActiveFullscreenPassId) {
+		return lastActiveFullscreenValue;
+	}
+	const value = Boolean(getRuntimeSlot().active?.isFullscreen);
+	if (passId > 0) {
+		lastActiveFullscreenPassId = passId;
+		lastActiveFullscreenValue = value;
+	}
+	return value;
+}
+
 export function disposeActiveHostRuntime(): void {
+	lastActiveFullscreenPassId = -1;
 	const slot = getRuntimeSlot();
 	const active = slot.active;
 	slot.active = undefined;
@@ -330,8 +351,12 @@ export async function acquireHostRuntime(
 	const modeListeners = new Set<(snapshot: HostModeSnapshot) => void>();
 	let disposed = false;
 	let disposeRenderAction: (() => void) | undefined;
+	let cachedFullscreenPassId = -1;
+	let cachedFullscreenState = false;
 
 	const buildModeSnapshot = (reason: HostModeChangeReason): HostModeSnapshot => {
+		cachedFullscreenPassId = -1;
+		lastActiveFullscreenPassId = -1;
 		if (disposed) {
 			return {
 				isFullscreen: false,
@@ -379,8 +404,17 @@ export async function acquireHostRuntime(
 		},
 		get isFullscreen() {
 			if (disposed) return false;
+			const passId = getPiUiRenderPassId();
+			if (passId > 0 && passId === cachedFullscreenPassId) {
+				return cachedFullscreenState;
+			}
 			const { layoutHost, scroll } = resolveFullscreenLayout(tui);
-			return Boolean(layoutHost && scroll);
+			const nextState = Boolean(layoutHost && scroll);
+			if (passId > 0) {
+				cachedFullscreenPassId = passId;
+				cachedFullscreenState = nextState;
+			}
+			return nextState;
 		},
 		get scroll() {
 			if (disposed) return undefined;

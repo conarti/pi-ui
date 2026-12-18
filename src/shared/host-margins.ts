@@ -17,6 +17,7 @@ import {
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
+import { EMPTY_RENDER_LINES } from "./ansi.ts";
 import { getActiveComposerEditor } from "./composer-port.ts";
 import { getGlobalSlot } from "./global-slot.ts";
 import { getContainerChildLines } from "./host-tui-tree.ts";
@@ -194,9 +195,9 @@ function hasSelfMarginedCustomComponent(child: object): boolean {
 	return isSelfMarginedComponent(inner);
 }
 
-function hasDensityToolRenderer(child: object): boolean {
-	const callComp: unknown = Reflect.get(child, "callRendererComponent");
-	const resultComp: unknown = Reflect.get(child, "resultRendererComponent");
+function hasDensityToolRenderer(child: HostToolShellInternals): boolean {
+	const callComp = child.callRendererComponent;
+	const resultComp = child.resultRendererComponent;
 	return (
 		(typeof callComp === "object" && callComp !== null && callComp.constructor?.name === "DensityLiveLines") ||
 		(typeof resultComp === "object" && resultComp !== null && resultComp.constructor?.name === "DensityLiveLines")
@@ -213,9 +214,10 @@ interface CachedToolShellState {
 const toolShellMarginCache = new WeakMap<ToolExecutionComponent, CachedToolShellState>();
 
 function hasSelfMarginedToolShell(child: ToolExecutionComponent): boolean {
-	const toolDef: unknown = Reflect.get(child, "toolDefinition");
-	const callComp: unknown = Reflect.get(child, "callRendererComponent");
-	const resultComp: unknown = Reflect.get(child, "resultRendererComponent");
+	const row = asToolShellInternals(child);
+	const toolDef = row.toolDefinition;
+	const callComp = row.callRendererComponent;
+	const resultComp = row.resultRendererComponent;
 	const cached = toolShellMarginCache.get(child);
 	if (
 		cached &&
@@ -225,21 +227,20 @@ function hasSelfMarginedToolShell(child: ToolExecutionComponent): boolean {
 	) {
 		return cached.selfMargined;
 	}
-	const getter: unknown = Reflect.get(child, "getRenderShell");
 	const selfMargined =
-		typeof getter === "function" &&
-		Reflect.apply(getter, child, []) === "self" &&
-		hasDensityToolRenderer(child);
+		typeof row.getRenderShell === "function" &&
+		row.getRenderShell() === "self" &&
+		hasDensityToolRenderer(row);
 	toolShellMarginCache.set(child, { toolDef, callComp, resultComp, selfMargined });
 	return selfMargined;
 }
 
 function isDensityToolGroup(child: Component): boolean {
 	if (child.constructor?.name !== "ToolGroupComponent") return false;
-	const rows: unknown = Reflect.get(child, "rows");
+	const rows = (child as { rows?: unknown }).rows;
 	if (!Array.isArray(rows) || rows.length === 0) return false;
 	const first: unknown = rows[0];
-	return typeof first === "object" && first !== null && hasDensityToolRenderer(first);
+	return typeof first === "object" && first !== null && hasDensityToolRenderer(first as HostToolShellInternals);
 }
 
 function isAlreadyMarginedChatChild(child: Component): boolean {
@@ -366,6 +367,7 @@ interface CachedInsetList {
 	readonly source: readonly Component[];
 	readonly skipFlags: readonly boolean[];
 	readonly wrapped: Component[] | undefined;
+	readonly toolRevision: number;
 }
 
 function matchesCachedInsetList(
@@ -375,10 +377,12 @@ function matchesCachedInsetList(
 	skipChildren?: ReadonlySet<Component>,
 ): boolean {
 	if (!cache || cache.source.length !== children.length) return false;
+	const checkToolFlags = kind === "editor" || cache.toolRevision !== toolDisplayRevision;
 	for (let i = 0; i < children.length; i += 1) {
 		const child = children[i]!;
 		if (child !== cache.source[i]) return false;
 		if (
+			checkToolFlags &&
 			(kind === "editor" || child instanceof ToolExecutionComponent) &&
 			shouldSkipInset(child, kind, skipChildren) !== cache.skipFlags[i]
 		) {
@@ -408,7 +412,7 @@ function createCachedInsetList(
 			changed = true;
 		}
 	}
-	return { source, skipFlags, wrapped: changed ? next : undefined };
+	return { source, skipFlags, wrapped: changed ? next : undefined, toolRevision: toolDisplayRevision };
 }
 
 function bindHostContainerMargins(
@@ -576,6 +580,126 @@ function handleRenderWidgetContainer(
 	return undefined;
 }
 
+const MAX_CACHED_SPACER_LINES = 32;
+const cachedSpacerArrays = new Map<number, string[]>();
+
+function getCachedSpacerLines(count: number): string[] {
+	if (count <= 0) return EMPTY_RENDER_LINES;
+	let cached = cachedSpacerArrays.get(count);
+	if (!cached) {
+		cached = new Array<string>(count).fill("");
+		cachedSpacerArrays.set(count, cached);
+	}
+	return cached;
+}
+
+interface SelfRenderedToolLinesCache {
+	readonly width: number;
+	readonly innerLines: readonly string[] | undefined;
+	readonly outLines: string[];
+}
+
+interface HostToolShellInternals {
+	argsPending?: boolean;
+	hideComponent?: boolean;
+	imageComponents?: unknown[];
+	selfRenderContainer?: Container;
+	selfRenderHeight?: number;
+	toolDefinition?: unknown;
+	callRendererComponent?: unknown;
+	resultRendererComponent?: unknown;
+	hasRendererDefinition?(): boolean;
+	getRenderShell?(): string;
+}
+
+const selfRenderedToolCache = new WeakMap<object, SelfRenderedToolLinesCache>();
+let toolDisplayRevision = 0;
+
+function asToolShellInternals(target: object): HostToolShellInternals {
+	return target as HostToolShellInternals;
+}
+
+function prependLeadingBlankLine(contentLines: readonly string[]): string[] {
+	const out = new Array<string>(contentLines.length + 1);
+	out[0] = "";
+	for (let i = 0; i < contentLines.length; i += 1) {
+		out[i + 1] = contentLines[i]!;
+	}
+	return out;
+}
+
+function canMemoizeDirectSelfShell(row: HostToolShellInternals): row is HostToolShellInternals & {
+	readonly selfRenderContainer: Container;
+} {
+	if (row.argsPending === true) return false;
+	if (Array.isArray(row.imageComponents) && row.imageComponents.length > 0) return false;
+	if (row.hasRendererDefinition?.() !== true || row.getRenderShell?.() !== "self") return false;
+	return row.selfRenderContainer instanceof Container;
+}
+
+function renderDirectSelfShellTool(
+	self: object,
+	row: HostToolShellInternals & { readonly selfRenderContainer: Container },
+	width: number,
+): string[] {
+	if (row.hideComponent === true) return EMPTY_RENDER_LINES;
+	const contentLines = row.selfRenderContainer.render(width);
+	row.selfRenderHeight = contentLines.length;
+	if (contentLines.length === 0) return EMPTY_RENDER_LINES;
+	const prev = selfRenderedToolCache.get(self);
+	if (prev && prev.width === width && prev.innerLines === contentLines) {
+		return prev.outLines;
+	}
+	const outLines = prependLeadingBlankLine(contentLines);
+	selfRenderedToolCache.set(self, { width, innerLines: contentLines, outLines });
+	return outLines;
+}
+
+function renderMemoizedToolExecution(
+	self: object,
+	args: unknown[],
+	original: (...callArgs: unknown[]) => unknown,
+): string[] {
+	const width = typeof args[0] === "number" ? args[0] : 0;
+	const row = asToolShellInternals(self);
+	if (canMemoizeDirectSelfShell(row)) {
+		return renderDirectSelfShellTool(self, row, width);
+	}
+	const nextLines = original.apply(self, args) as string[];
+	if (nextLines.length === 0) return EMPTY_RENDER_LINES;
+	const prev = selfRenderedToolCache.get(self);
+	if (prev && prev.width === width && sameLineContents(prev.outLines, nextLines)) {
+		return prev.outLines;
+	}
+	selfRenderedToolCache.set(self, { width, innerLines: undefined, outLines: nextLines });
+	return nextLines;
+}
+
+function installHostTranscriptComponentRenderCaches(): void {
+	const spacerProto = (Spacer as { prototype?: object } | undefined)?.prototype;
+	if (spacerProto) {
+		hookMethod(spacerProto, "render", "hostMargins.spacer.renderCache", (self, args, original) => {
+			const rawLines = (self as { lines?: unknown }).lines;
+			if (typeof rawLines === "number" && Number.isInteger(rawLines) && rawLines <= MAX_CACHED_SPACER_LINES) {
+				return getCachedSpacerLines(rawLines);
+			}
+			return original.apply(self, args);
+		});
+	}
+
+	const toolProto = (ToolExecutionComponent as { prototype?: object } | undefined)?.prototype;
+	if (toolProto) {
+		hookMethod(toolProto, "updateDisplay", "hostMargins.toolExecution.clearRenderCache", (self, args, original) => {
+			toolDisplayRevision += 1;
+			selfRenderedToolCache.delete(self as object);
+			return original.apply(self, args);
+		});
+		hookMethod(toolProto, "render", "hostMargins.toolExecution.renderCache", (self, args, original) =>
+			renderMemoizedToolExecution(self as object, args, original),
+		);
+	}
+}
+
 /**
  * Idempotently installs symmetric outer canvas margins (`x = 2 .. width - 3`) across
  * default Pi host containers (`chat`, `document`, `pending`, `status`, `editor`) and
@@ -585,6 +709,7 @@ export function installHostMargins(options?: HostMarginOptions): void {
 	if (options?.isComposerSlotOwned) {
 		getComposerSlotOwnershipState().isOwned = options.isComposerSlotOwned;
 	}
+	installHostTranscriptComponentRenderCaches();
 	const modeProto = (InteractiveMode as { prototype?: object } | undefined)?.prototype;
 	if (!modeProto) return;
 

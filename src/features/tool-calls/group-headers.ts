@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
-import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
+import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import { markSelectionChrome } from "../../shared/selection-copy.ts";
 import { CLASSIC_RESULT_PREFIX } from "./classic-rows.ts";
 import { formatDurationMs, type RowStatus } from "./core.ts";
@@ -289,5 +289,5 @@ export function drawDensityGroupHeader(ctx: GroupHeaderDrawContext): string[] {
 
 	const margin = " ".repeat(computeOuterCanvasMargin(width) + 2);
 	const title = fit(`${margin}${heading}${diffBadge}${meta}`);
-	return ["", !expanded && getActiveHostRuntime()?.isFullscreen ? markSelectionChrome(title) : title];
+	return ["", !expanded && isActiveHostFullscreen() ? markSelectionChrome(title) : title];
 }

@@ -74,6 +74,9 @@ import {
 } from "./shared/ui-action-bridge.ts";
 import {
 	createTurnSession,
+	readSessionBranchSnapshot,
+	readSessionEntriesSnapshot,
+	readSessionLeafSignature,
 	setActiveTurnSession,
 	type TurnSession,
 } from "./shared/turn-session.ts";
@@ -253,7 +256,8 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		disposeShell = undefined;
 		activeTurnSession?.dispose();
 		activeTurnSession = createTurnSession({
-			getBranch: () => ctx.sessionManager.getBranch(),
+			getBranch: () => readSessionBranchSnapshot(ctx.sessionManager),
+			getBranchSignature: () => readSessionLeafSignature(ctx.sessionManager),
 			getChatRoot: () => getActiveHostRuntime()?.chatContainer,
 			reconstructPrompt: reconstructTurnPromptText,
 			getReconstructVersion: () => getActivePromptChipRegistry().version,
@@ -265,7 +269,7 @@ export default function conartiPiUi(pi: ExtensionAPI): void {
 		setActiveTurnSession(activeTurnSession);
 
 		const wf = getSessionWorkflow();
-		const entries = ctx.sessionManager.getEntries?.() ?? [];
+		const entries = readSessionEntriesSnapshot(ctx.sessionManager);
 		const { restored } = wf.restore(entries, pi.getFlag("plan") === true);
 
 		applyModeTools(pi, wf.mode, {

@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { stopAllAnimations } from "../../shared/animation-scheduler.ts";
 import { clearHoverExcept } from "../../shared/runtime-hooks.ts";
+import { readSessionEntriesSnapshot } from "../../shared/turn-session.ts";
 import { hideLinkTargetPopup } from "./link-target-popup.ts";
 import { clearMarkdownCopyTimers, installMarkdownCardsAndHeadings } from "./markdown-cards.ts";
 import { registerInlineSkillExpansion } from "./skill-expansion.ts";
@@ -47,7 +48,7 @@ export function registerTranscriptFeature(pi: ExtensionAPI): void {
 			resetGlobalThinkingExpandState();
 		}
 		if (ctx.mode === "tui" && ctx.hasUI) {
-			restoreThinkingDurations(ctx.sessionManager.getEntries());
+			restoreThinkingDurations(readSessionEntriesSnapshot(ctx.sessionManager));
 		}
 	});
 
