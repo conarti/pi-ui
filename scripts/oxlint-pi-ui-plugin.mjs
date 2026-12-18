@@ -1040,16 +1040,88 @@ export default {
 			meta: { type: "problem", schema: [] },
 			create(context) {
 				const scopeStack = [];
-				const pushScope = () => scopeStack.push(new Set());
-				const popScope = () => scopeStack.pop();
-				const markSafeOptionsVar = (name) => {
-					if (scopeStack.length > 0) {
-						scopeStack[scopeStack.length - 1].add(name);
+				const pushScope = (isFunctionLike = false) => {
+					scopeStack.push({ bindings: new Map(), isFunctionLike });
+				};
+				const popScope = () => {
+					scopeStack.pop();
+				};
+				const pushBlockScope = () => pushScope(false);
+				const pushProgramScope = () => pushScope(true);
+				const collectPatternIdentifiers = (pattern, out) => {
+					if (!pattern) return;
+					switch (pattern.type) {
+						case "Identifier":
+							out.push(pattern.name);
+							return;
+						case "ObjectPattern":
+							for (const prop of pattern.properties ?? []) {
+								if (prop.type === "RestElement") {
+									collectPatternIdentifiers(prop.argument, out);
+								} else {
+									collectPatternIdentifiers(prop.value, out);
+								}
+							}
+							return;
+						case "ArrayPattern":
+							for (const elem of pattern.elements ?? []) {
+								if (elem) collectPatternIdentifiers(elem, out);
+							}
+							return;
+						case "AssignmentPattern":
+							collectPatternIdentifiers(pattern.left, out);
+							return;
+						case "RestElement":
+							collectPatternIdentifiers(pattern.argument, out);
+							return;
+						case "TSParameterProperty":
+							collectPatternIdentifiers(pattern.parameter, out);
+							return;
+						default:
+							return;
 					}
+				};
+				const bindInCurrentScope = (name, isSafe) => {
+					if (scopeStack.length > 0) {
+						scopeStack[scopeStack.length - 1].bindings.set(name, isSafe);
+					}
+				};
+				const bindPatternUnsafe = (pattern) => {
+					const names = [];
+					collectPatternIdentifiers(pattern, names);
+					for (const name of names) {
+						bindInCurrentScope(name, false);
+					}
+				};
+				const bindVarUnsafe = (name) => {
+					bindInCurrentScope(name, false);
+					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
+						if (scopeStack[i].isFunctionLike) {
+							scopeStack[i].bindings.set(name, false);
+							return;
+						}
+					}
+				};
+				const invalidateBinding = (name) => {
+					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
+						if (scopeStack[i].bindings.has(name)) {
+							scopeStack[i].bindings.set(name, false);
+							return;
+						}
+					}
+				};
+				const getRootIdentifierName = (expr) => {
+					let cur = unwrapTypeAndParens(expr);
+					while (cur && cur.type === "MemberExpression") {
+						cur = unwrapTypeAndParens(cur.object);
+					}
+					return cur?.type === "Identifier" ? cur.name : null;
 				};
 				const isSafeOptionsVar = (name) => {
 					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-						if (scopeStack[i].has(name)) return true;
+						if (scopeStack[i].bindings.has(name)) {
+							return scopeStack[i].bindings.get(name) === true;
+						}
 					}
 					return false;
 				};
@@ -1060,6 +1132,12 @@ export default {
 						unwrapTypeAndParens(unwrapped.callee)?.type === "Identifier" &&
 						unwrapTypeAndParens(unwrapped.callee).name === "buildSideRequestStreamOptions"
 					);
+				};
+				const isObjectAssignCallee = (callee) => {
+					if (!callee || callee.type !== "MemberExpression") return false;
+					if (getMemberPropertyName(callee) !== "assign") return false;
+					const obj = unwrapTypeAndParens(callee.object);
+					return obj?.type === "Identifier" && obj.name === "Object";
 				};
 				const isModelRegistryStreamCallee = (callee) => {
 					if (!callee || callee.type !== "MemberExpression") return false;
@@ -1081,25 +1159,124 @@ export default {
 					"build side LLM request options via buildSideRequestStreamOptions() from src/shared/side-request-options.ts so stateful conversation transports and message-thread continuations stay isolated (ADR-0010)";
 
 				return {
-					Program: pushScope,
+					Program: pushProgramScope,
 					"Program:exit": popScope,
-					BlockStatement: pushScope,
+					BlockStatement: pushBlockScope,
 					"BlockStatement:exit": popScope,
-					FunctionDeclaration: pushScope,
+					ForStatement: pushBlockScope,
+					"ForStatement:exit": popScope,
+					ForInStatement: pushBlockScope,
+					"ForInStatement:exit": popScope,
+					ForOfStatement: pushBlockScope,
+					"ForOfStatement:exit": popScope,
+					SwitchStatement: pushBlockScope,
+					"SwitchStatement:exit": popScope,
+
+					FunctionDeclaration(node) {
+						if (node.id?.type === "Identifier") {
+							bindInCurrentScope(node.id.name, false);
+						}
+						pushScope(true);
+						for (const param of node.params ?? []) {
+							bindPatternUnsafe(param);
+						}
+					},
 					"FunctionDeclaration:exit": popScope,
-					FunctionExpression: pushScope,
+
+					FunctionExpression(node) {
+						pushScope(true);
+						if (node.id?.type === "Identifier") {
+							bindInCurrentScope(node.id.name, false);
+						}
+						for (const param of node.params ?? []) {
+							bindPatternUnsafe(param);
+						}
+					},
 					"FunctionExpression:exit": popScope,
-					ArrowFunctionExpression: pushScope,
+
+					ArrowFunctionExpression(node) {
+						pushScope(true);
+						for (const param of node.params ?? []) {
+							bindPatternUnsafe(param);
+						}
+					},
 					"ArrowFunctionExpression:exit": popScope,
 
-					VariableDeclarator(node) {
-						if (node.id?.type === "Identifier" && isSideOptionsBuilderCall(node.init)) {
-							markSafeOptionsVar(node.id.name);
+					CatchClause(node) {
+						pushScope(false);
+						if (node.param) {
+							bindPatternUnsafe(node.param);
 						}
+					},
+					"CatchClause:exit": popScope,
+
+					ClassDeclaration(node) {
+						if (node.id?.type === "Identifier") {
+							bindInCurrentScope(node.id.name, false);
+						}
+					},
+
+					ImportDeclaration(node) {
+						for (const spec of node.specifiers ?? []) {
+							if (spec.local?.type === "Identifier") {
+								bindInCurrentScope(spec.local.name, false);
+							}
+						}
+					},
+
+					VariableDeclaration(node) {
+						for (const decl of node.declarations ?? []) {
+							if (
+								node.kind === "const" &&
+								decl.id?.type === "Identifier" &&
+								isSideOptionsBuilderCall(decl.init)
+							) {
+								bindInCurrentScope(decl.id.name, true);
+								continue;
+							}
+							const names = [];
+							collectPatternIdentifiers(decl.id, names);
+							for (const name of names) {
+								if (node.kind === "var") {
+									bindVarUnsafe(name);
+								} else {
+									bindInCurrentScope(name, false);
+								}
+							}
+						}
+					},
+
+					AssignmentExpression(node) {
+						const rootName = getRootIdentifierName(node.left);
+						if (rootName) {
+							invalidateBinding(rootName);
+							return;
+						}
+						const names = [];
+						collectPatternIdentifiers(node.left, names);
+						for (const name of names) {
+							invalidateBinding(name);
+						}
+					},
+
+					UpdateExpression(node) {
+						const rootName = getRootIdentifierName(node.argument);
+						if (rootName) invalidateBinding(rootName);
+					},
+
+					UnaryExpression(node) {
+						if (node.operator !== "delete") return;
+						const rootName = getRootIdentifierName(node.argument);
+						if (rootName) invalidateBinding(rootName);
 					},
 
 					CallExpression(node) {
 						const callee = unwrapTypeAndParens(node.callee);
+						if (isObjectAssignCallee(callee)) {
+							const targetName = getRootIdentifierName(node.arguments?.[0]);
+							if (targetName) invalidateBinding(targetName);
+							return;
+						}
 						if (!isModelRegistryStreamCallee(callee)) return;
 						const optionsArg = unwrapTypeAndParens(node.arguments?.[2]);
 						if (

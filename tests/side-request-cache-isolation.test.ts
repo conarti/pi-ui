@@ -377,7 +377,49 @@ describe("Side-request prompt-cache & stateful conversation isolation", () => {
 				"export function runGood(ctx: { modelRegistry: Registry }, m: unknown, c: unknown) {",
 				"\tconst opts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
 				"\tctx.modelRegistry.streamSimple(m, c, opts);",
+				"\tconst nestedOk = () => ctx.modelRegistry.streamSimple(m, c, opts);",
+				"\tnestedOk();",
 				"\tctx.modelRegistry.completeSimple(m, c, buildSideRequestStreamOptions(m, { sessionId: 's1' }));",
+				"}",
+			].join("\n"),
+			"utf8",
+		);
+		writeFileSync(
+			join(sandbox, "src", "features", "probe", "shadowed-and-mutated.ts"),
+			[
+				'import { buildSideRequestStreamOptions } from "../../shared/side-request-options.ts";',
+				"interface Registry { streamSimple(m: unknown, c: unknown, o?: unknown): unknown; }",
+				"export function runShadowedAndMutated(ctx: { modelRegistry: Registry }, m: unknown, c: unknown, raw: Record<string, unknown>) {",
+				"\tconst opts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\tfunction innerParam(opts: unknown) {",
+				"\t\tctx.modelRegistry.streamSimple(m, c, opts);",
+				"\t}",
+				"\tconst innerDestructured = ({ opts }: { opts: unknown }) => {",
+				"\t\tctx.modelRegistry.streamSimple(m, c, opts);",
+				"\t};",
+				"\t{",
+				"\t\tconst opts = raw;",
+				"\t\tctx.modelRegistry.streamSimple(m, c, opts);",
+				"\t}",
+				"\ttry {",
+				"\t\tthrow raw;",
+				"\t} catch (opts) {",
+				"\t\tctx.modelRegistry.streamSimple(m, c, opts);",
+				"\t}",
+				"\tlet mutableOpts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\tctx.modelRegistry.streamSimple(m, c, mutableOpts);",
+				"\tmutableOpts = raw;",
+				"\tctx.modelRegistry.streamSimple(m, c, mutableOpts);",
+				"\tconst mutatedAssign = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\tObject.assign(mutatedAssign, raw);",
+				"\tctx.modelRegistry.streamSimple(m, c, mutatedAssign);",
+				"\tconst mutatedProp = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\t(mutatedProp as Record<string, unknown>).sessionId = 'live';",
+				"\tctx.modelRegistry.streamSimple(m, c, mutatedProp);",
+				"\tconst mutatedDelete = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\tdelete (mutatedDelete as Record<string, unknown>).disableContinuation;",
+				"\tctx.modelRegistry.streamSimple(m, c, mutatedDelete);",
+				"\treturn [opts, innerParam, innerDestructured];",
 				"}",
 			].join("\n"),
 			"utf8",
@@ -407,5 +449,7 @@ describe("Side-request prompt-cache & stateful conversation isolation", () => {
 		expect(badHits).toHaveLength(4);
 		expect(badHits[0]?.message).toContain("buildSideRequestStreamOptions()");
 		expect(runLint("src/features/probe/good.ts")).toEqual([]);
+		const shadowedAndMutatedHits = runLint("src/features/probe/shadowed-and-mutated.ts");
+		expect(shadowedAndMutatedHits).toHaveLength(9);
 	});
 });
