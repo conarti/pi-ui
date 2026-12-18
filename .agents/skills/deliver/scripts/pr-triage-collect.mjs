@@ -23,6 +23,9 @@ const LOGIC_FILE_RE =
 
 const BOT_CONCEDE_RE =
 	/\bdismissed\b|\bwithdrawn?\b|\bno longer applies\b|\bgood catch\b|\byou(?:'re| are) (?:right|correct)\b|\bagreed?\b|\bvalid point\b|\bmakes sense\b|\bresolved\b/i;
+const BOT_AFFIRMATIVE_DISMISSED_RE = /^Dismissed\b|(?:^|[.!?]\s+|\n\s*)Dismissed\.?\s*$/i;
+const BOT_NEGATED_CONCEDE_RE =
+	/\b(?:not|never|cannot|can't|won't|isn't|aren't|don't|doesn't|hardly)\s+(?:be\s+|been\s+|really\s+|fully\s+)?(?:dismissed|withdrawn?|resolved|agreed?|right|correct|valid)\b/i;
 const BOT_PUSHBACK_RE =
 	/\bhowever\b[\s\S]{0,120}\b(?:still|must|need|can|fails?|breaks?|allows?|bypasses?)\b|\bstill\s+(?:a\s+bug|fails?|breaks?|allows?|bypasses?|vulnerable|missing|unresolved|incorrect|applies)\b|\bnot\s+(?:fixed|addressed|ruled out|guaranteed)\b|\bdoes not (?:prevent|handle|fix|address|rule out)\b/i;
 
@@ -235,13 +238,10 @@ export function classifyBotDeclineReply(botBody) {
 		.replace(/<!--[\s\S]*?-->/g, "")
 		.trim();
 	if (!cleaned) return "bot_pushed_back";
-	if (/\bDismissed\.?(?:\s|$)/i.test(cleaned)) {
-		return "dismissed_by_bot";
-	}
-	if (BOT_PUSHBACK_RE.test(cleaned)) {
+	if (BOT_PUSHBACK_RE.test(cleaned) || BOT_NEGATED_CONCEDE_RE.test(cleaned)) {
 		return "bot_pushed_back";
 	}
-	if (BOT_CONCEDE_RE.test(cleaned)) {
+	if (BOT_AFFIRMATIVE_DISMISSED_RE.test(cleaned) || BOT_CONCEDE_RE.test(cleaned)) {
 		return "dismissed_by_bot";
 	}
 	return "bot_pushed_back";

@@ -41,6 +41,22 @@ describe("PR triage collector & adversarial DECLINE verification", () => {
 			),
 		).toBe("bot_pushed_back");
 
+		expect(
+			classifyBotDeclineReply(
+				"The finding is not dismissed. However, it still fails when checks is empty.",
+			),
+		).toBe("bot_pushed_back");
+
+		expect(
+			classifyBotDeclineReply(
+				"Not resolved — this issue cannot be dismissed because headRefOid is unchecked.",
+			),
+		).toBe("bot_pushed_back");
+
+		expect(classifyBotDeclineReply("I don't agree that this is withdrawn.")).toBe(
+			"bot_pushed_back",
+		);
+
 		expect(classifyBotDeclineReply("")).toBe("bot_pushed_back");
 	});
 
