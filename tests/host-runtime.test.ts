@@ -23,6 +23,7 @@ import {
 	VStack,
 } from "@earendil-works/pi-tui";
 import { loadConfig } from "../src/features/tool-calls/config.ts";
+import { DEFAULT_CONFIG, mergeConfig } from "../src/features/tool-calls/config.ts";
 import {
 	getActiveViewportGeometry,
 	preserveViewportAnchor,
@@ -439,6 +440,53 @@ describe("Host Runtime seam (real InteractiveMode)", () => {
 			expect(migrated.thinking).toBe(true);
 			expect(migrated.working).toBe(true);
 		}
+	});
+
+	it("ignores stale same-file density when migrating legacy styles while preserving density, off, and project overrides", () => {
+		for (const legacyStyle of ["claude", "codex", "classic-rows", "exploration-tail"] as const) {
+			const merged = mergeConfig(
+				DEFAULT_CONFIG,
+				{ style: legacyStyle, density: "compact", thinking: true, working: false },
+				"global/compact-tools.json",
+			);
+			expect(merged.style).toBe("density");
+			expect(merged.density).toBe("grouped");
+			expect(merged.thinking).toBe(true);
+			expect(merged.working).toBe(false);
+
+			const legacyDir = createProjectDir({ style: legacyStyle, density: "compact" });
+			const loaded = loadConfig(legacyDir, true);
+			expect(loaded.style).toBe("density");
+			expect(loaded.density).toBe("grouped");
+		}
+
+		const explicitDensity = mergeConfig(
+			DEFAULT_CONFIG,
+			{ style: "density", density: "compact" },
+			"project/compact-tools.json",
+		);
+		expect(explicitDensity.style).toBe("density");
+		expect(explicitDensity.density).toBe("compact");
+
+		const disabledStyle = mergeConfig(
+			DEFAULT_CONFIG,
+			{ style: "off", density: "compact" },
+			"project/compact-tools.json",
+		);
+		expect(disabledStyle.style).toBe("off");
+
+		const migratedGlobal = mergeConfig(
+			DEFAULT_CONFIG,
+			{ style: "claude", density: "compact" },
+			"global/compact-tools.json",
+		);
+		const projectOverride = mergeConfig(
+			migratedGlobal,
+			{ density: "diff-focus" },
+			"project/.pi/compact-tools.json",
+		);
+		expect(projectOverride.style).toBe("density");
+		expect(projectOverride.density).toBe("diff-focus");
 	});
 
 	it("inspects real InteractiveMode layout tree, container childLines, and rendered overlays via host-tui-tree", async () => {

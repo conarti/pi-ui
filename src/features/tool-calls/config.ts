@@ -269,11 +269,13 @@ function resolveStyleAndDensity(
 	value: Record<string, unknown>,
 	path: string,
 ): { style: DisplayStyle; density: ToolDensity } {
-	const storedStyle = LEGACY_GROUPED_STYLES.has(value.style) ? "grouped" : value.style;
+	if (LEGACY_GROUPED_STYLES.has(value.style)) {
+		return { style: "density", density: "grouped" };
+	}
 	const rawStyle =
-		storedStyle === undefined
+		value.style === undefined
 			? undefined
-			: parseChoice<DisplayStyle>(storedStyle, DISPLAY_STYLES, "style", path);
+			: parseChoice<DisplayStyle>(value.style, DISPLAY_STYLES, "style", path);
 	const rawDensity =
 		value.density === undefined
 			? undefined
