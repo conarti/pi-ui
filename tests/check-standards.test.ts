@@ -911,7 +911,10 @@ describe("static analysis and repository guardrails", () => {
 					state: "MERGED",
 					isDraft: false,
 					headRefOid: baseOpts.headSha,
-					checks: [],
+					checks: [
+						{ name: "check", isRunning: false, isFailed: false, isSuccess: true, isBot: false },
+						{ name: "Appwrite", isRunning: false, isFailed: false, isSuccess: true, isBot: true },
+					],
 					unresolvedThreadCount: 0,
 				},
 			}),

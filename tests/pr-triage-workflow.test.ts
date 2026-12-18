@@ -4,10 +4,15 @@ import { describe, expect, it } from "vitest";
 import {
 	classifyBotDeclineReply,
 	classifyStatusChecks,
+	normalizeBotLogin,
 	normalizePullRequestPayload,
 	parseMergeConfidenceGrade,
 } from "../.agents/skills/deliver/scripts/pr-triage-collect.mjs";
-import { checkReviewedPullRequestGate } from "../scripts/check-standards.mjs";
+import {
+	checkReviewedPullRequestGate,
+	readCliFlagValue,
+	selectBestPullRequestNode,
+} from "../scripts/check-standards.mjs";
 
 const ROOT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -56,6 +61,14 @@ describe("PR triage collector & adversarial DECLINE verification", () => {
 		expect(classifyBotDeclineReply("I don't agree that this is withdrawn.")).toBe(
 			"bot_pushed_back",
 		);
+
+		expect(classifyBotDeclineReply("This is not yet resolved.")).toBe("bot_pushed_back");
+		expect(classifyBotDeclineReply("This issue is still not fully resolved.")).toBe(
+			"bot_pushed_back",
+		);
+		expect(classifyBotDeclineReply("This finding is yet to be addressed.")).toBe("bot_pushed_back");
+		expect(classifyBotDeclineReply("Still open on the latest commit.")).toBe("bot_pushed_back");
+		expect(classifyBotDeclineReply("This remains unresolved.")).toBe("bot_pushed_back");
 
 		expect(classifyBotDeclineReply("")).toBe("bot_pushed_back");
 	});
@@ -158,5 +171,173 @@ describe("PR triage collector & adversarial DECLINE verification", () => {
 		expect(
 			parseMergeConfidenceGrade("| `efd940f` | _Reviewed_ | 🔵 **A** · Mergeable |"),
 		).toBe("A");
+	});
+
+	it("normalizes bot logins by stripping [bot] suffix and lowercasing", () => {
+		expect(normalizeBotLogin("appwrite-hansi[bot]")).toBe("appwrite-hansi");
+		expect(normalizeBotLogin("CodeRabbitAI[bot]")).toBe("coderabbitai");
+		expect(normalizeBotLogin("coderabbitai")).toBe("coderabbitai");
+	});
+
+	it("enforces required CI check SUCCESS, MERGED PR parity, and wt merge guidance", () => {
+		const baseOpts = {
+			targetBranch: "main",
+			branch: "chore/test",
+			headSha: "abcdef1234567890abcdef1234567890abcdef12",
+			allowDirectMerge: false,
+		};
+
+		const missingRequiredCi = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 83,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [
+					{ name: "lint-only", isRunning: false, isFailed: false, isSuccess: true, isBot: false },
+					{ name: "Appwrite", isRunning: false, isFailed: false, isSuccess: true, isBot: true },
+				],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(missingRequiredCi.some((e) => e.includes('missing required CI check "check"'))).toBe(true);
+
+		const neutralRequiredCi = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 83,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [
+					{ name: "check", isRunning: false, isFailed: false, isSuccess: false, isBot: false },
+					{ name: "Appwrite", isRunning: false, isFailed: false, isSuccess: true, isBot: true },
+				],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(neutralRequiredCi.some((e) => e.includes("did not complete with SUCCESS"))).toBe(true);
+
+		const skippedRequiredCi = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 83,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [
+					{ name: "check", isRunning: false, isFailed: false, isSkipped: true, isBot: false },
+					{ name: "Appwrite", isRunning: false, isFailed: false, isSuccess: true, isBot: true },
+				],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(skippedRequiredCi.some((e) => e.includes("did not complete with SUCCESS"))).toBe(true);
+
+		const mergedWithUnresolved = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 83,
+				state: "MERGED",
+				isDraft: false,
+				headRefOid: baseOpts.headSha,
+				checks: [],
+				unresolvedThreadCount: 2,
+			},
+		});
+		expect(mergedWithUnresolved.some((e) => e.includes("GitHub Actions CI"))).toBe(true);
+		expect(mergedWithUnresolved.some((e) => e.includes("review-bot"))).toBe(true);
+		expect(mergedWithUnresolved.some((e) => e.includes("2 unresolved review thread(s)"))).toBe(true);
+
+		const shaMismatch = checkReviewedPullRequestGate(ROOT_DIR, {
+			...baseOpts,
+			pullRequest: {
+				number: 83,
+				state: "OPEN",
+				isDraft: false,
+				headRefOid: "1111111111111111111111111111111111111111",
+				checks: [
+					{ name: "check", isRunning: false, isFailed: false, isSuccess: true, isBot: false },
+					{ name: "Appwrite", isRunning: false, isFailed: false, isSuccess: true, isBot: true },
+				],
+				unresolvedThreadCount: 0,
+			},
+		});
+		expect(shaMismatch.some((e) => e.includes("wt merge --no-commit --no-rebase --yes"))).toBe(
+			true,
+		);
+	});
+
+	it("selects best matching PR node when multiple PRs share a branch name", () => {
+		const nodes = [
+			{ number: 10, state: "MERGED", headRefOid: "oldsha" },
+			{ number: 11, state: "MERGED", headRefOid: "targetsha" },
+			{ number: 12, state: "OPEN", headRefOid: "othersha" },
+			{ number: 13, state: "OPEN", headRefOid: "targetsha" },
+		];
+		expect(selectBestPullRequestNode(nodes, "targetsha")?.number).toBe(13);
+		expect(selectBestPullRequestNode(nodes.slice(0, 3), "targetsha")?.number).toBe(11);
+		expect(selectBestPullRequestNode(nodes.slice(0, 3), "nomatch")?.number).toBe(12);
+		expect(selectBestPullRequestNode(nodes.slice(0, 2), "nomatch")?.number).toBe(10);
+		expect(selectBestPullRequestNode([], "targetsha")).toBeNull();
+	});
+
+	it("does not consume subsequent CLI flags in readCliFlagValue", () => {
+		expect(readCliFlagValue(["--require-reviewed-pr", "--allow-direct-merge"], "--require-reviewed-pr")).toBeUndefined();
+		expect(readCliFlagValue(["--require-reviewed-pr", "main", "--allow-direct-merge"], "--require-reviewed-pr")).toBe("main");
+		expect(readCliFlagValue(["--require-reviewed-pr"], "--require-reviewed-pr")).toBeUndefined();
+	});
+
+	it("extracts PR labels, CodeRabbit in-progress comment, trigger checkbox ID, and completed review state", () => {
+		const normalized = normalizePullRequestPayload(
+			{
+				number: 83,
+				title: "fix(workflow): test",
+				url: "https://github.com/conarti/pi-ui/pull/83",
+				state: "OPEN",
+				isDraft: false,
+				mergeable: "MERGEABLE",
+				baseRefName: "main",
+				headRefName: "chore/test",
+				headRefOid: "abc1234",
+				body: "",
+				labels: {
+					nodes: [{ name: "allow-test-edits" }, { name: "allow-harness-edits" }],
+				},
+				commits: { nodes: [{ commit: { oid: "abc1234", statusCheckRollup: { contexts: { nodes: [] } } } }] },
+				reviews: { nodes: [] },
+				comments: {
+					nodes: [
+						{
+							databaseId: 4201,
+							author: { login: "coderabbitai" },
+							body: "<!-- This is an auto-generated comment: skip review by coderabbit.ai -->\n- [ ] <!-- trigger --> Trigger review\n",
+						},
+						{
+							databaseId: 4202,
+							author: { login: "coderabbitai" },
+							body: "Currently processing new changes in this PR. Review in progress by coderabbit.ai",
+						},
+					],
+				},
+				reviewThreads: { nodes: [] },
+			},
+			{ runStandardsCheck: false },
+		) as {
+			pr: { labels: string[] };
+			botReviewStatus: {
+				status: string;
+				hasCompletedCodeRabbitReview: boolean;
+				coderabbitInProgressComment: boolean;
+				coderabbitTriggerCommentId: number | null;
+			};
+		};
+
+		expect(normalized.pr.labels).toEqual(["allow-test-edits", "allow-harness-edits"]);
+		expect(normalized.botReviewStatus.status).toBe("in_progress");
+		expect(normalized.botReviewStatus.hasCompletedCodeRabbitReview).toBe(false);
+		expect(normalized.botReviewStatus.coderabbitInProgressComment).toBe(true);
+		expect(normalized.botReviewStatus.coderabbitTriggerCommentId).toBe(4201);
 	});
 });
