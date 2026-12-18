@@ -1,20 +1,30 @@
 #!/usr/bin/env node
 /**
- * Bot-agnostic GitHub PR state collector, bounded CI/review-bot waiter, and thread resolver
- * for `.pi/agents/pr-triage.md` (supports Appwrite Reviews, CodeRabbit, Copilot, and human reviews).
+ * Bot-agnostic GitHub PR state collector, active-bot waiter, conditional re-review trigger,
+ * and adversarial DECLINE reply verifier for `.pi/agents/pr-triage.md`
+ * (supports Appwrite Reviews, CodeRabbit, Copilot, and human reviews).
  *
  * Commands:
- *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs collect --pr <number> [--dir <acceptance-dir>] [--worktree <path>]
- *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs wait --pr <number> [--timeout-sec 150] [--poll-sec 10]
- *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs reply-and-resolve --pr <number> --thread-id <PRRT_...> --comment-id <db_id> --body "..."
+ *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs collect --pr <number> [--wait-bots-sec 150] [--context-lines 30] [--round 0] [--require-clean]
+ *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs wait --pr <number> [--timeout-sec 150] [--round 0]
+ *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs decline-thread --pr <number> --thread-id <PRRT_...> --comment-id <db_id> --body "..." [--wait-reply-sec 75]
+ *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs resolve-fixed --pr <number> --thread-id <PRRT_...> --comment-id <db_id> --body "Fixed in <sha>."
+ *   node .agents/skills/deliver/scripts/pr-triage-collect.mjs rerequest-bots --pr <number> [--round 1] [--since-sha <sha>]
  */
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyAcceptanceArtifacts } from "./verify-proof.mjs";
 
 const BOT_NAME_RE = /appwrite|coderabbit|copilot|qodo|codium|greptile|bugbot|claude|cursor/i;
+const LOGIC_FILE_RE =
+	/^(?:src\/|scripts\/|\.config\/|oxlint\.config\.ts$|package\.json$|tsconfig\.json$|vitest\.config\.ts$|\.pi\/agents\/|\.agents\/skills\/[^/]+\/scripts\/)/;
+
+const BOT_CONCEDE_RE =
+	/\bdismissed\b|\bwithdrawn?\b|\bno longer applies\b|\bgood catch\b|\byou(?:'re| are) (?:right|correct)\b|\bagreed?\b|\bvalid point\b|\bmakes sense\b|\bresolved\b/i;
+const BOT_PUSHBACK_RE =
+	/\bhowever\b[\s\S]{0,120}\b(?:still|must|need|can|fails?|breaks?|allows?|bypasses?)\b|\bstill\s+(?:a\s+bug|fails?|breaks?|allows?|bypasses?|vulnerable|missing|unresolved|incorrect|applies)\b|\bnot\s+(?:fixed|addressed|ruled out|guaranteed)\b|\bdoes not (?:prevent|handle|fix|address|rule out)\b/i;
 
 const PR_GRAPHQL_QUERY = `
 query($owner: String!, $repo: String!, $pr: Int!) {
@@ -34,9 +44,13 @@ query($owner: String!, $repo: String!, $pr: Int!) {
         nodes {
           commit {
             oid
+            committedDate
             statusCheckRollup {
               state
               contexts(first: 100) {
+                pageInfo {
+                  hasNextPage
+                }
                 nodes {
                   __typename
                   ... on CheckRun {
@@ -72,7 +86,7 @@ query($owner: String!, $repo: String!, $pr: Int!) {
           }
         }
       }
-      comments(last: 30) {
+      comments(last: 40) {
         nodes {
           databaseId
           body
@@ -146,6 +160,28 @@ query($owner: String!, $repo: String!, $pr: Int!, $after: String!) {
 }
 `;
 
+const SINGLE_THREAD_QUERY = `
+query($threadId: ID!) {
+  node(id: $threadId) {
+    ... on PullRequestReviewThread {
+      id
+      isResolved
+      comments(last: 20) {
+        nodes {
+          id
+          databaseId
+          body
+          createdAt
+          author {
+            login
+          }
+        }
+      }
+    }
+  }
+}
+`;
+
 export function resolveOwnerRepo(cwd = process.cwd()) {
 	const raw = execFileSync("gh", ["repo", "view", "--json", "nameWithOwner"], {
 		cwd,
@@ -189,6 +225,28 @@ export function parseMergeConfidenceGrade(text) {
 	return null;
 }
 
+/**
+ * Classifies a review bot's counter-reply after `pr-triage` posts a `DECLINE` explanation:
+ * - `"dismissed_by_bot"` when the bot withdraws/dismisses its finding (e.g. Appwrite `Dismissed.`);
+ * - `"bot_pushed_back"` when the bot maintains its objection or refutes the explanation.
+ */
+export function classifyBotDeclineReply(botBody) {
+	const cleaned = String(botBody ?? "")
+		.replace(/<!--[\s\S]*?-->/g, "")
+		.trim();
+	if (!cleaned) return "bot_pushed_back";
+	if (/\bDismissed\.?(?:\s|$)/i.test(cleaned)) {
+		return "dismissed_by_bot";
+	}
+	if (BOT_PUSHBACK_RE.test(cleaned)) {
+		return "bot_pushed_back";
+	}
+	if (BOT_CONCEDE_RE.test(cleaned)) {
+		return "dismissed_by_bot";
+	}
+	return "bot_pushed_back";
+}
+
 export function classifyStatusChecks(contexts = []) {
 	const ciChecks = [];
 	const botChecks = [];
@@ -200,14 +258,16 @@ export function classifyStatusChecks(contexts = []) {
 			const rawStatus = String(node.status ?? "").toUpperCase();
 			const conclusion = node.conclusion ? String(node.conclusion).toUpperCase() : null;
 			const isRunning = rawStatus !== "COMPLETED";
+			const isSkipped = !isRunning && conclusion === "SKIPPED";
 			const isFailed =
 				!isRunning &&
+				!isSkipped &&
 				conclusion !== null &&
-				!["SUCCESS", "NEUTRAL", "SKIPPED"].includes(conclusion);
+				!["SUCCESS", "NEUTRAL"].includes(conclusion);
 			const item = {
 				name,
 				kind: "CheckRun",
-				status: isRunning ? "running" : isFailed ? "failed" : "success",
+				status: isRunning ? "running" : isSkipped ? "skipped" : isFailed ? "failed" : "success",
 				rawStatus,
 				conclusion,
 				url: node.detailsUrl ?? null,
@@ -217,14 +277,16 @@ export function classifyStatusChecks(contexts = []) {
 		} else if (node.__typename === "StatusContext") {
 			const name = node.context ?? "unknown";
 			const rawState = String(node.state ?? "").toUpperCase();
+			const desc = String(node.description ?? "");
 			const isRunning = rawState === "PENDING" || rawState === "EXPECTED";
-			const isFailed = rawState === "FAILURE" || rawState === "ERROR";
+			const isSkipped = !isRunning && /review skipped/i.test(desc);
+			const isFailed = !isRunning && (rawState === "FAILURE" || rawState === "ERROR");
 			const item = {
 				name,
 				kind: "StatusContext",
-				status: isRunning ? "running" : isFailed ? "failed" : "success",
+				status: isRunning ? "running" : isSkipped ? "skipped" : isFailed ? "failed" : "success",
 				rawStatus: rawState,
-				conclusion: rawState,
+				conclusion: isSkipped ? "SKIPPED" : rawState,
 				description: node.description ?? null,
 				url: node.targetUrl ?? null,
 			};
@@ -235,13 +297,21 @@ export function classifyStatusChecks(contexts = []) {
 
 	const summarize = (items) => {
 		if (items.length === 0) {
-			return { status: "none", running: [], failed: [], passed: [] };
+			return { status: "none", running: [], failed: [], passed: [], skipped: [] };
 		}
 		const failed = items.filter((i) => i.status === "failed");
 		const running = items.filter((i) => i.status === "running");
 		const passed = items.filter((i) => i.status === "success");
-		const status = failed.length > 0 ? "failed" : running.length > 0 ? "running" : "success";
-		return { status, running, failed, passed };
+		const skipped = items.filter((i) => i.status === "skipped");
+		const status =
+			failed.length > 0
+				? "failed"
+				: running.length > 0
+					? "running"
+					: passed.length > 0
+						? "success"
+						: "skipped";
+		return { status, running, failed, passed, skipped };
 	};
 
 	return {
@@ -250,8 +320,50 @@ export function classifyStatusChecks(contexts = []) {
 	};
 }
 
+function readLocalCodeSnippet(worktree, relPath, centerLine, contextLines = 30) {
+	if (!worktree || !relPath || contextLines <= 0) return null;
+	const fullPath = resolve(worktree, relPath);
+	if (!existsSync(fullPath)) return null;
+	try {
+		const allLines = readFileSync(fullPath, "utf8").split(/\r?\n/);
+		const target = Number(centerLine) > 0 ? Number(centerLine) : 1;
+		const half = Math.max(5, Math.floor(contextLines / 2));
+		const start = Math.max(1, target - half);
+		const end = Math.min(allLines.length, target + half);
+		const numbered = [];
+		for (let ln = start; ln <= end; ln += 1) {
+			const marker = ln === target ? ">" : " ";
+			numbered.push(`${marker}${String(ln).padStart(4, " ")} | ${allLines[ln - 1]}`);
+		}
+		return numbered.join("\n");
+	} catch {
+		return null;
+	}
+}
+
+export function hasLogicChangesSince(worktree, sinceSha, baseRefName = "main") {
+	if (!worktree) return true;
+	const refRange = sinceSha ? `${sinceSha}..HEAD` : `origin/${baseRefName}...HEAD`;
+	try {
+		const files = execFileSync("git", ["diff", "--name-only", refRange], {
+			cwd: worktree,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		})
+			.split(/\r?\n/)
+			.map((f) => f.trim())
+			.filter(Boolean);
+		if (files.length === 0) return false;
+		return files.some((f) => LOGIC_FILE_RE.test(f));
+	} catch {
+		return true;
+	}
+}
+
 export function normalizePullRequestPayload(prNode, options = {}) {
 	const headOid = prNode.headRefOid;
+	const worktree = options.worktree ?? process.cwd();
+	const contextLines = Number(options.contextLines ?? 30);
 	const commitNode = prNode.commits?.nodes?.[0]?.commit;
 	const contexts = commitNode?.statusCheckRollup?.contexts?.nodes ?? [];
 	const { ci, botChecks } = classifyStatusChecks(contexts);
@@ -268,7 +380,8 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		bodyPreview: String(r.body ?? "").trim().slice(0, 600),
 	}));
 
-	const botIssueComments = (prNode.comments?.nodes ?? [])
+	const allComments = prNode.comments?.nodes ?? [];
+	const botIssueComments = allComments
 		.filter((c) => BOT_NAME_RE.test(c.author?.login ?? ""))
 		.map((c) => ({
 			databaseId: c.databaseId ?? null,
@@ -278,12 +391,13 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			bodyPreview: String(c.body ?? "").trim().slice(0, 600),
 		}));
 
-	const allComments = prNode.comments?.nodes ?? [];
-	const coderabbitSkippedAutoReview = allComments.some(
-		(c) =>
-			/coderabbit/i.test(c.author?.login ?? "") &&
-			/skip review by coderabbit\.ai|fewer than 10 stars/i.test(c.body ?? ""),
-	);
+	const coderabbitSkippedAutoReview =
+		botChecks.skipped.some((c) => /coderabbit/i.test(c.name)) ||
+		allComments.some(
+			(c) =>
+				/coderabbit/i.test(c.author?.login ?? "") &&
+				/skip review by coderabbit\.ai|fewer than 10 stars/i.test(c.body ?? ""),
+		);
 	const triggerMarker = headOid ? `<!-- pi-ui-coderabbit-trigger:${headOid} -->` : null;
 	const coderabbitTriggerComment = triggerMarker
 		? allComments.find((c) => String(c.body ?? "").includes(triggerMarker))
@@ -300,6 +414,11 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 		botChecks.passed.some((c) => /coderabbit/i.test(c.name)) ||
 		botChecks.failed.some((c) => /coderabbit/i.test(c.name));
 
+	const lastReviewedSha =
+		[...botReviews]
+			.reverse()
+			.find((r) => r.commitOid && r.commitOid !== headOid)?.commitOid ?? null;
+
 	const unresolvedThreads = (prNode.reviewThreads?.nodes ?? [])
 		.filter((t) => !t.isResolved)
 		.map((t) => {
@@ -310,13 +429,15 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 				createdAt: c.createdAt ?? null,
 				body: String(c.body ?? "").trim(),
 			}));
+			const line = t.line ?? t.originalLine ?? null;
 			return {
 				threadId: t.id,
 				firstCommentId: comments[0]?.databaseId ?? null,
 				path: t.path ?? null,
-				line: t.line ?? t.originalLine ?? null,
+				line,
 				isOutdated: Boolean(t.isOutdated),
 				author: comments[0]?.author ?? "unknown",
+				codeSnippet: t.path ? readLocalCodeSnippet(worktree, t.path, line, contextLines) : null,
 				comments,
 			};
 		});
@@ -324,12 +445,25 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 	const acceptanceDir = inferAcceptanceDir(prNode.headRefName, options.acceptanceDir);
 	const acceptance = verifyAcceptanceArtifacts({
 		acceptanceDir,
-		worktree: options.worktree ?? process.cwd(),
+		worktree,
 		baseRef: `origin/${prNode.baseRefName}`,
 		prTitle: prNode.title,
 		prBody: prNode.body ?? "",
 		runStandardsCheck: options.runStandardsCheck !== false,
 	});
+
+	const committedAtMs = commitNode?.committedDate ? Date.parse(commitNode.committedDate) : NaN;
+	const commitAgeSec = Number.isFinite(committedAtMs)
+		? Math.max(0, Math.round((Date.now() - committedAtMs) / 1000))
+		: null;
+	const botSessionStatus =
+		botChecks.running.length > 0
+			? "in_progress"
+			: botReviewsOnHead.length > 0 || botChecks.passed.length > 0 || botChecks.failed.length > 0
+				? "completed"
+				: commitAgeSec !== null && commitAgeSec < 420
+					? "in_progress"
+					: "not_started_or_timed_out";
 
 	return {
 		pr: {
@@ -342,6 +476,7 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			baseRefName: prNode.baseRefName,
 			headRefName: prNode.headRefName,
 			headRefOid: headOid,
+			lastReviewedSha,
 		},
 		ci: {
 			status: ci.status,
@@ -350,6 +485,10 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			passedCount: ci.passed.length,
 		},
 		botReviewStatus: {
+			status: botSessionStatus,
+			...(botSessionStatus === "in_progress"
+				? { hint: "Call collect or wait again for the next 150s window until review bots settle." }
+				: {}),
 			checkStatus: botChecks.status,
 			coderabbitSkippedAutoReview,
 			coderabbitReviewedHead,
@@ -357,11 +496,14 @@ export function normalizePullRequestPayload(prNode, options = {}) {
 			coderabbitTriggerAtMs: Number.isFinite(coderabbitTriggerAtMs) ? coderabbitTriggerAtMs : null,
 			runningBotChecks: botChecks.running,
 			failedBotChecks: botChecks.failed,
+			skippedBotChecks: botChecks.skipped,
 			botReviewsOnHead,
 			allBotReviews: botReviews.slice(-5),
 			recentBotComments: botIssueComments.slice(-3),
 		},
+		unresolvedCount: unresolvedThreads.length,
 		unresolvedThreads,
+		hasMoreChecks: Boolean(commitNode?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage),
 		hasMoreReviewThreads: Boolean(prNode.reviewThreads?.pageInfo?.hasNextPage),
 		acceptance,
 	};
@@ -428,8 +570,17 @@ function fetchPrSnapshot(prNumber, options = {}) {
 	return normalizePullRequestPayload(prNode, options);
 }
 
+/**
+ * Conditionally triggers `@coderabbitai review` when CodeRabbit skips auto-review (`<10` stars):
+ * - Runs on round `0` (initial PR review), or on follow-up rounds `< 2` ONLY when runtime/gate
+ *   logic files changed since the previous reviewed commit (skipping cosmetic doc/proof edits
+ *   and skipping ceiling `round >= 2`, mirroring `platform` conditional re-review rules).
+ */
 function maybeTriggerSkippedCodeRabbit(prNumber, snapshot, options = {}) {
 	if (options.autoTriggerBots === false) return false;
+	const round = Number(options.round ?? 0);
+	if (round >= 2) return false;
+
 	const headOid = snapshot.pr.headRefOid;
 	const bot = snapshot.botReviewStatus;
 	if (
@@ -441,10 +592,22 @@ function maybeTriggerSkippedCodeRabbit(prNumber, snapshot, options = {}) {
 	) {
 		return false;
 	}
-	const cwd = options.worktree ?? process.cwd();
+
+	const worktree = options.worktree ?? process.cwd();
+	if (round > 0 && snapshot.pr.lastReviewedSha) {
+		const logicChanged = hasLogicChangesSince(
+			worktree,
+			snapshot.pr.lastReviewedSha,
+			snapshot.pr.baseRefName,
+		);
+		if (!logicChanged && !options.forceRerequest) {
+			return false;
+		}
+	}
+
 	const body = `@coderabbitai review\n\n<!-- pi-ui-coderabbit-trigger:${headOid} -->`;
 	execFileSync("gh", ["pr", "comment", String(Number(prNumber)), "--body", body], {
-		cwd,
+		cwd: worktree,
 		encoding: "utf8",
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -455,7 +618,8 @@ async function waitForChecksAndBots(prNumber, options = {}) {
 	const timeoutMs = Number(options.timeoutSec ?? 150) * 1000;
 	const pollMs = Number(options.pollSec ?? 10) * 1000;
 	const graceMs = Number(options.graceSec ?? 20) * 1000;
-	const coderabbitWaitCapMs = Number(options.coderabbitWaitSec ?? 120) * 1000;
+	const coderabbitWaitCapMs = Number(options.coderabbitWaitSec ?? 135) * 1000;
+	const waitForCi = options.waitForCi !== false;
 	const startedAt = Date.now();
 	const deadline = startedAt + timeoutMs;
 	let localTriggerAtMs = null;
@@ -466,24 +630,30 @@ async function waitForChecksAndBots(prNumber, options = {}) {
 			localTriggerAtMs = Date.now();
 			snapshot = fetchPrSnapshot(prNumber, options);
 		}
-		if (snapshot.ci.status === "failed") {
+		if (waitForCi && snapshot.ci.status === "failed") {
 			return { status: "ci_failed", snapshot };
 		}
 		const now = Date.now();
 		const inGracePeriod = now - startedAt < graceMs;
 		const waitingForRegistration =
 			inGracePeriod &&
-			(snapshot.ci.status === "none" || snapshot.botReviewStatus.checkStatus === "none");
+			((waitForCi && snapshot.ci.status === "none") ||
+				snapshot.botReviewStatus.status === "in_progress");
 		const triggerOriginMs =
 			localTriggerAtMs ?? snapshot.botReviewStatus.coderabbitTriggerAtMs ?? null;
 		const waitingForTriggeredCodeRabbit =
 			triggerOriginMs !== null &&
 			!snapshot.botReviewStatus.coderabbitReviewedHead &&
 			now - triggerOriginMs < coderabbitWaitCapMs;
-		const ciDone = snapshot.ci.status === "success" || snapshot.ci.status === "none";
+		const ciDone = !waitForCi || snapshot.ci.status === "success" || snapshot.ci.status === "none";
 		const botsDone =
-			snapshot.botReviewStatus.checkStatus !== "running" && !waitingForTriggeredCodeRabbit;
+			snapshot.botReviewStatus.status !== "in_progress" && !waitingForTriggeredCodeRabbit;
 		if (!waitingForRegistration && ciDone && botsDone) {
+			/* Brief 3s settle so trailing inline review comments land alongside summary reviews. */
+			if (now - startedAt > 1000) {
+				await new Promise((r) => setTimeout(r, 3000));
+				snapshot = fetchPrSnapshot(prNumber, options);
+			}
 			return { status: "settled", snapshot };
 		}
 		if (now + pollMs > deadline) {
@@ -493,15 +663,8 @@ async function waitForChecksAndBots(prNumber, options = {}) {
 	}
 }
 
-function replyAndResolveThread(options) {
-	const cwd = options.worktree ?? process.cwd();
-	const { owner, repo } = resolveOwnerRepo(cwd);
-	const { prNumber, threadId, commentId, body } = options;
-	if (!prNumber || !threadId || !commentId || !body) {
-		throw new Error("reply-and-resolve requires --pr, --thread-id, --comment-id, and --body");
-	}
-
-	execFileSync(
+function postThreadReply(owner, repo, prNumber, commentId, body, cwd) {
+	const raw = execFileSync(
 		"gh",
 		[
 			"api",
@@ -513,7 +676,10 @@ function replyAndResolveThread(options) {
 		],
 		{ cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
 	);
+	return JSON.parse(raw);
+}
 
+function resolveThreadById(threadId, cwd) {
 	const resolveMutation = `
 mutation($threadId: ID!) {
   resolveReviewThread(input: { threadId: $threadId }) {
@@ -531,6 +697,144 @@ mutation($threadId: ID!) {
 	return JSON.parse(out);
 }
 
+function fetchSingleThread(threadId, cwd) {
+	const raw = execFileSync(
+		"gh",
+		["api", "graphql", "-f", `query=${SINGLE_THREAD_QUERY}`, "-f", `threadId=${threadId}`],
+		{ cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+	);
+	return JSON.parse(raw)?.data?.node ?? null;
+}
+
+/**
+ * Posts a `DECLINE` technical explanation to a review thread WITHOUT immediately resolving it,
+ * waits for the review bot's counter-verification reply (e.g. Appwrite `Dismissed.` or pushback),
+ * and only resolves the thread if the bot dismisses/concedes (or does not reply within timeout).
+ * If the bot pushes back, leaves the thread OPEN so `pr-triage` re-evaluates (`FIX` or `AUTHOR_DECISION`).
+ */
+async function declineAndVerifyThread(options) {
+	const cwd = options.worktree ?? process.cwd();
+	const { owner, repo } = resolveOwnerRepo(cwd);
+	const { prNumber, threadId, commentId, body } = options;
+	const waitReplyMs = Number(options.waitReplySec ?? 75) * 1000;
+	const pollMs = Number(options.pollSec ?? 6) * 1000;
+
+	if (!prNumber || !threadId || !commentId || !body) {
+		throw new Error("decline-thread requires --pr, --thread-id, --comment-id, and --body");
+	}
+
+	const beforeThread = fetchSingleThread(threadId, cwd);
+	const originalAuthor = beforeThread?.comments?.nodes?.[0]?.author?.login ?? "";
+	const isBotThread = BOT_NAME_RE.test(originalAuthor);
+
+	const posted = postThreadReply(owner, repo, prNumber, commentId, body, cwd);
+	const replyDatabaseId = Number(posted?.id ?? 0);
+	const replyCreatedAtMs = posted?.created_at ? Date.parse(posted.created_at) : Date.now();
+
+	if (!isBotThread || waitReplyMs <= 0) {
+		resolveThreadById(threadId, cwd);
+		return {
+			outcome: "resolved_non_bot",
+			resolved: true,
+			replyCommentId: replyDatabaseId,
+			botReply: null,
+		};
+	}
+
+	const deadline = Date.now() + waitReplyMs;
+	while (Date.now() < deadline) {
+		await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(1000, deadline - Date.now()))));
+		const thread = fetchSingleThread(threadId, cwd);
+		const comments = thread?.comments?.nodes ?? [];
+		const botCounter = comments.find((c) => {
+			const author = c.author?.login ?? "";
+			if (!BOT_NAME_RE.test(author)) return false;
+			if (replyDatabaseId > 0 && Number(c.databaseId ?? 0) > replyDatabaseId) return true;
+			if (replyDatabaseId > 0 && String(c.body ?? "").includes(`reply:${replyDatabaseId}`)) {
+				return true;
+			}
+			const createdMs = c.createdAt ? Date.parse(c.createdAt) : 0;
+			return createdMs > replyCreatedAtMs + 500;
+		});
+
+		if (botCounter) {
+			const verdict = classifyBotDeclineReply(botCounter.body);
+			if (verdict === "dismissed_by_bot") {
+				resolveThreadById(threadId, cwd);
+				return {
+					outcome: "dismissed_by_bot",
+					resolved: true,
+					replyCommentId: replyDatabaseId,
+					botAuthor: botCounter.author?.login ?? originalAuthor,
+					botReply: String(botCounter.body ?? "").trim(),
+				};
+			}
+			return {
+				outcome: "bot_pushed_back",
+				resolved: false,
+				replyCommentId: replyDatabaseId,
+				botAuthor: botCounter.author?.login ?? originalAuthor,
+				botReply: String(botCounter.body ?? "").trim(),
+				hint: "Bot maintained its finding after your reply. Re-verify its counter-argument against the code: promote to FIX (if round < 2 and valid) or leave unresolved for AUTHOR_DECISION.",
+			};
+		}
+	}
+
+	resolveThreadById(threadId, cwd);
+	return {
+		outcome: "no_bot_reply_timeout",
+		resolved: true,
+		replyCommentId: replyDatabaseId,
+		botAuthor: originalAuthor,
+		botReply: null,
+	};
+}
+
+function resolveFixedThread(options) {
+	const cwd = options.worktree ?? process.cwd();
+	const { owner, repo } = resolveOwnerRepo(cwd);
+	const { prNumber, threadId, commentId, body } = options;
+	if (!prNumber || !threadId || !commentId || !body) {
+		throw new Error("resolve-fixed requires --pr, --thread-id, --comment-id, and --body");
+	}
+	const posted = postThreadReply(owner, repo, prNumber, commentId, body, cwd);
+	resolveThreadById(threadId, cwd);
+	return {
+		outcome: "resolved_fixed",
+		resolved: true,
+		replyCommentId: Number(posted?.id ?? 0),
+	};
+}
+
+function rerequestBotsConditionally(prNumber, options = {}) {
+	const worktree = options.worktree ?? process.cwd();
+	const round = Number(options.round ?? 1);
+	const snapshot = fetchPrSnapshot(prNumber, { ...options, worktree });
+	if (round >= 2) {
+		return { triggered: false, reason: "round_cap_reached (2/2)" };
+	}
+	const sinceSha = options.sinceSha ?? snapshot.pr.lastReviewedSha;
+	const logicChanged = hasLogicChangesSince(worktree, sinceSha, snapshot.pr.baseRefName);
+	if (!logicChanged && !options.force) {
+		return {
+			triggered: false,
+			reason: "cosmetic_or_non_logic_diff_only",
+			sinceSha,
+		};
+	}
+	const triggeredCodeRabbit = maybeTriggerSkippedCodeRabbit(prNumber, snapshot, {
+		...options,
+		worktree,
+		round,
+		forceRerequest: true,
+	});
+	return {
+		triggered: triggeredCodeRabbit,
+		reason: triggeredCodeRabbit ? "coderabbit_review_requested" : "bots_auto_triggered_by_push",
+		sinceSha,
+	};
+}
+
 const isMain =
 	process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
 
@@ -544,27 +848,62 @@ if (isMain) {
 	const prRaw = readFlag("--pr");
 	const worktree = readFlag("--worktree") ?? process.cwd();
 	const acceptanceDir = readFlag("--dir");
+	const round = Number(readFlag("--round") ?? 0);
+	const contextLines = Number(readFlag("--context-lines") ?? 30);
 
 	if (subcommand === "collect") {
 		if (!prRaw) throw new Error("Missing --pr <number>");
-		let snapshot = fetchPrSnapshot(Number(prRaw), { worktree, acceptanceDir });
-		if (rest.includes("--trigger-bots") && maybeTriggerSkippedCodeRabbit(Number(prRaw), snapshot, { worktree })) {
-			snapshot = fetchPrSnapshot(Number(prRaw), { worktree, acceptanceDir });
+		const waitBotsSec = Number(readFlag("--wait-bots-sec") ?? 0);
+		let snapshot;
+		if (waitBotsSec > 0) {
+			const waited = await waitForChecksAndBots(Number(prRaw), {
+				worktree,
+				acceptanceDir,
+				contextLines,
+				round,
+				timeoutSec: waitBotsSec,
+				waitForCi: false,
+				autoTriggerBots: !rest.includes("--no-trigger-bots"),
+			});
+			snapshot = waited.snapshot;
+		} else {
+			snapshot = fetchPrSnapshot(Number(prRaw), { worktree, acceptanceDir, contextLines });
+			if (
+				rest.includes("--trigger-bots") &&
+				maybeTriggerSkippedCodeRabbit(Number(prRaw), snapshot, { worktree, round })
+			) {
+				snapshot = fetchPrSnapshot(Number(prRaw), { worktree, acceptanceDir, contextLines });
+			}
 		}
 		process.stdout.write(`${JSON.stringify(snapshot, null, 2)}\n`);
+		if (rest.includes("--require-clean") && !snapshot.acceptance.ok) {
+			process.exitCode = 1;
+		}
 	} else if (subcommand === "wait") {
 		if (!prRaw) throw new Error("Missing --pr <number>");
 		const result = await waitForChecksAndBots(Number(prRaw), {
 			worktree,
 			acceptanceDir,
+			contextLines,
+			round,
 			timeoutSec: Number(readFlag("--timeout-sec") ?? 150),
 			pollSec: Number(readFlag("--poll-sec") ?? 10),
 			graceSec: Number(readFlag("--grace-sec") ?? 20),
 			autoTriggerBots: !rest.includes("--no-trigger-bots"),
 		});
 		process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-	} else if (subcommand === "reply-and-resolve") {
-		const res = replyAndResolveThread({
+	} else if (subcommand === "decline-thread" || subcommand === "reply-and-resolve") {
+		const res = await declineAndVerifyThread({
+			prNumber: prRaw,
+			threadId: readFlag("--thread-id"),
+			commentId: readFlag("--comment-id"),
+			body: readFlag("--body"),
+			waitReplySec: Number(readFlag("--wait-reply-sec") ?? 75),
+			worktree,
+		});
+		process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+	} else if (subcommand === "resolve-fixed") {
+		const res = resolveFixedThread({
 			prNumber: prRaw,
 			threadId: readFlag("--thread-id"),
 			commentId: readFlag("--comment-id"),
@@ -572,9 +911,18 @@ if (isMain) {
 			worktree,
 		});
 		process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+	} else if (subcommand === "rerequest-bots") {
+		if (!prRaw) throw new Error("Missing --pr <number>");
+		const res = rerequestBotsConditionally(Number(prRaw), {
+			worktree,
+			round,
+			sinceSha: readFlag("--since-sha"),
+			force: rest.includes("--force"),
+		});
+		process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
 	} else {
 		process.stderr.write(
-			"Usage: pr-triage-collect.mjs <collect|wait|reply-and-resolve> --pr <number> [...flags]\n",
+			"Usage: pr-triage-collect.mjs <collect|wait|decline-thread|resolve-fixed|rerequest-bots> --pr <number> [...flags]\n",
 		);
 		process.exit(1);
 	}

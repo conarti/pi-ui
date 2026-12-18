@@ -50,8 +50,9 @@ Once the user approves Route B:
 
 1. **Run isolated `pr-triage`**:
    - Launch `subagent` with `agent: "pr-triage"`, `cwd: "<worktree-path>"`, `run_in_background: true`, passing PR `#<number>`, issue `#<issue>`, `/tmp/pi-ui-acceptance-<slug>`, and fix-round counter `0/2`. End the turn and await completion.
-2. **Bounded fix loop (`max 2 rounds`)**:
+2. **Bounded fix loop (`max 2 rounds`) & conditional bot re-review**:
    - On `NEEDS_FIX (round N/2)` (while completed fix rounds `< 2`), pass the verified `FIX` items together with the slice's **Preserved Invariants** to `agent: "worker"` in the same worktree (`Red -> Green` for behavioral bugs, updated `proof.md` if output changed, `git push`), then re-run `pr-triage` with `N+1/2`.
+   - Trigger follow-up bot re-reviews (`@coderabbitai review` via `pr-triage-collect.mjs --round <N>`) conditionally—only when runtime or gate code changed (including conflict resolution on `rebase`); skip extra bot runs on cosmetic `proof.md`/PR-body/doc edits, clean conflict-free rebases, and at ceiling `2/2`.
    - After `2` fix rounds, stop auto-iterating and surface any remaining item under `AUTHOR_DECISION`.
 3. **Deliver a 5–7 line summary to the user**:
    - Issue & PR URL (`branch`, commit SHA);

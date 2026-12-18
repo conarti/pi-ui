@@ -427,17 +427,31 @@ query($owner: String!, $repo: String!, $headRefName: String!, $baseRefName: Stri
 			const rawStatus = String(ctx.status ?? "").toUpperCase();
 			const conclusion = ctx.conclusion ? String(ctx.conclusion).toUpperCase() : null;
 			const isRunning = rawStatus !== "COMPLETED";
+			const isSkipped = !isRunning && conclusion === "SKIPPED";
 			const isFailed =
 				!isRunning &&
+				!isSkipped &&
 				conclusion !== null &&
-				!["SUCCESS", "NEUTRAL", "SKIPPED"].includes(conclusion);
-			checks.push({ name, isRunning, isFailed, isBot: REVIEW_BOT_CHECK_RE.test(name) });
+				!["SUCCESS", "NEUTRAL"].includes(conclusion);
+			checks.push({
+				name,
+				isRunning,
+				isFailed,
+				isSkipped,
+				isBot: REVIEW_BOT_CHECK_RE.test(name),
+			});
 		} else if (ctx.__typename === "StatusContext") {
 			const name = ctx.context ?? "unknown";
 			const rawState = String(ctx.state ?? "").toUpperCase();
 			const isRunning = rawState === "PENDING" || rawState === "EXPECTED";
 			const isFailed = rawState === "FAILURE" || rawState === "ERROR";
-			checks.push({ name, isRunning, isFailed, isBot: REVIEW_BOT_CHECK_RE.test(name) });
+			checks.push({
+				name,
+				isRunning,
+				isFailed,
+				isSkipped: false,
+				isBot: REVIEW_BOT_CHECK_RE.test(name),
+			});
 		}
 	}
 
@@ -569,7 +583,7 @@ export function checkReviewedPullRequestGate(rootDir = ROOT_DIR, options = {}) {
 	const isBotCheck = (c) => c.isBot ?? REVIEW_BOT_CHECK_RE.test(c.name);
 	const checks = pr.checks ?? [];
 	const ciChecks = checks.filter((c) => !isBotCheck(c));
-	const botChecks = checks.filter((c) => isBotCheck(c));
+	const botChecks = checks.filter((c) => isBotCheck(c) && !c.isSkipped);
 	const requireBotCheck = options.requireBotCheck !== false;
 
 	if (ciChecks.length === 0) {

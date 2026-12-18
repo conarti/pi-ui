@@ -44,6 +44,7 @@ export interface ReviewedPullRequestCheckSnapshot {
 		name: string;
 		isRunning: boolean;
 		isFailed: boolean;
+		isSkipped?: boolean;
 		isBot?: boolean;
 	}>;
 	unresolvedThreadCount?: number;
