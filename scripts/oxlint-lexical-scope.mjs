@@ -54,6 +54,7 @@ export function collectPatternBoundNames(patternNode, out = new Set()) {
 export function createLexicalScopeTracker() {
 	const scopeStack = [];
 	const deferredChecks = [];
+	const activeSwitchCaseScopes = new WeakSet();
 
 	const pushScope = (isFunctionLike = false) => {
 		scopeStack.push({ bindings: new Map(), isFunctionLike });
@@ -152,9 +153,12 @@ export function createLexicalScopeTracker() {
 		const visit = (node) => {
 			if (!node || typeof node !== "object") return;
 			if (
-				node.type === "FunctionDeclaration" ||
-				node.type === "FunctionExpression" ||
-				node.type === "ArrowFunctionExpression"
+				node !== root &&
+				(node.type === "FunctionDeclaration" ||
+					node.type === "FunctionExpression" ||
+					node.type === "ArrowFunctionExpression" ||
+					node.type === "StaticBlock" ||
+					node.type === "TSModuleBlock")
 			) {
 				return;
 			}
@@ -242,12 +246,38 @@ export function createLexicalScopeTracker() {
 		},
 
 		BlockStatement(node) {
-			pushScope(false);
+			const isFunctionBody =
+				(node.parent?.type === "FunctionDeclaration" ||
+					node.parent?.type === "FunctionExpression" ||
+					node.parent?.type === "ArrowFunctionExpression") &&
+				node.parent.body === node;
+			pushScope(isFunctionBody);
 			for (const stmt of node.body ?? []) {
 				preBindStatement(stmt);
 			}
+			if (isFunctionBody) {
+				preBindHoistedVars(node);
+			}
 		},
 		"BlockStatement:exit": popScope,
+
+		StaticBlock(node) {
+			pushScope(true);
+			for (const stmt of node.body ?? []) {
+				preBindStatement(stmt);
+			}
+			preBindHoistedVars(node);
+		},
+		"StaticBlock:exit": popScope,
+
+		TSModuleBlock(node) {
+			pushScope(true);
+			for (const stmt of node.body ?? []) {
+				preBindStatement(stmt);
+			}
+			preBindHoistedVars(node);
+		},
+		"TSModuleBlock:exit": popScope,
 
 		ForStatement(node) {
 			pushScope(false);
@@ -279,46 +309,55 @@ export function createLexicalScopeTracker() {
 		},
 		"ForOfStatement:exit": popScope,
 
-		SwitchStatement(node) {
-			pushScope(false);
-			for (const switchCase of node.cases ?? []) {
-				for (const stmt of switchCase.consequent ?? []) {
-					preBindStatement(stmt);
+		SwitchCase(node) {
+			const parentSwitch = node.parent;
+			if (
+				parentSwitch?.type === "SwitchStatement" &&
+				!activeSwitchCaseScopes.has(parentSwitch)
+			) {
+				activeSwitchCaseScopes.add(parentSwitch);
+				pushScope(false);
+				for (const switchCase of parentSwitch.cases ?? []) {
+					for (const stmt of switchCase.consequent ?? []) {
+						preBindStatement(stmt);
+					}
 				}
 			}
 		},
-		"SwitchStatement:exit": popScope,
+		"SwitchStatement:exit"(node) {
+			if (activeSwitchCaseScopes.has(node)) {
+				activeSwitchCaseScopes.delete(node);
+				popScope();
+			}
+		},
 
 		FunctionDeclaration(node) {
 			if (node.id?.type === "Identifier") {
 				bindCurrentUntracked(node.id.name);
 			}
-			pushScope(true);
+			pushScope(false);
 			for (const param of node.params ?? []) {
 				bindPatternUntracked(param);
 			}
-			preBindHoistedVars(node.body);
 		},
 		"FunctionDeclaration:exit": popScope,
 
 		FunctionExpression(node) {
-			pushScope(true);
+			pushScope(false);
 			if (node.id?.type === "Identifier") {
 				bindCurrentUntracked(node.id.name);
 			}
 			for (const param of node.params ?? []) {
 				bindPatternUntracked(param);
 			}
-			preBindHoistedVars(node.body);
 		},
 		"FunctionExpression:exit": popScope,
 
 		ArrowFunctionExpression(node) {
-			pushScope(true);
+			pushScope(false);
 			for (const param of node.params ?? []) {
 				bindPatternUntracked(param);
 			}
-			preBindHoistedVars(node.body);
 		},
 		"ArrowFunctionExpression:exit": popScope,
 

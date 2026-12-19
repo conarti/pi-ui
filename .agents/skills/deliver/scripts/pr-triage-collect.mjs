@@ -29,7 +29,7 @@ const BOT_NEGATED_CONCEDE_RE =
 const BOT_PUSHBACK_RE =
 	/\bhowever\b[\s\S]{0,120}\b(?:still|must|need|can|fails?|breaks?|allows?|bypasses?)\b|\bstill\s+(?:a\s+bug|fails?|breaks?|allows?|bypasses?|vulnerable|missing|unresolved|incorrect|applies)\b|\bnot\s+(?:fixed|addressed|ruled out|guaranteed)\b|\bdoes not (?:prevent|handle|fix|address|rule out)\b/i;
 const BOT_TRANSIENT_ERROR_RE =
-	/\bsorry,\s+i\s+(?:couldn['’]?t|could\s+not|can['’]?t|cannot|was\s+unable\s+to)\s+(?:answer|respond|process|complete|review)\b|\b(?:rate\s+limit\s+exceeded|service\s+(?:is\s+)?temporarily\s+unavailable|something\s+went\s+wrong\s+while\s+processing)\b/i;
+	/^(?:@[a-z0-9_-]+\s+)?(?:sorry,\s+i\s+(?:couldn['’]?t|could\s+not|can['’]?t|cannot|was\s+unable\s+to)\s+(?:answer|respond|process|complete|review)(?:\s+(?:that|your\s+request|this))?(?:\s+right\s+now)?(?:\s+due\s+to\s+a\s+temporary\s+error)?|rate\s+limit\s+exceeded(?:,\s*please\s+try\s+again\s+later)?|(?:the\s+)?service\s+(?:is\s+)?temporarily\s+unavailable|something\s+went\s+wrong\s+while\s+processing(?:\s+your\s+request)?)[.!]?$/i;
 const CODERABBIT_TRIGGER_CHECKBOX_RE =
 	/^(\s*(?:>\s*)?-\s*)\[ \](\s*(?:<!--[^>]*-->\s*)?Trigger review\b.*)$/im;
 

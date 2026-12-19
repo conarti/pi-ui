@@ -1212,4 +1212,89 @@ describe("static analysis and repository guardrails", () => {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
 	});
+
+	it("isolates StaticBlock, TSModuleBlock, SwitchStatement discriminant, and param default scopes", () => {
+		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-scope-boundaries-"));
+		try {
+			for (const linked of ["node_modules", "baselines", "scripts", "oxlint.config.ts"]) {
+				symlinkSync(join(ROOT_DIR, linked), join(tmpRoot, linked));
+			}
+			mkdirSync(join(tmpRoot, "src", "features", "demo"), { recursive: true });
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "static-and-namespace.ts"),
+				[
+					"interface RuntimeLike { readonly isFullscreen: boolean }",
+					"declare function getActiveHostRuntime(): RuntimeLike | undefined;",
+					"export const rt = getActiveHostRuntime();",
+					"export class StaticHolder {",
+					"\tstatic {",
+					"\t\tvar rt = { isFullscreen: false };",
+					"\t\tconst safeStatic = rt.isFullscreen;",
+					"\t\tvoid safeStatic;",
+					"\t}",
+					"}",
+					"export namespace DemoNs {",
+					"\tvar rt = { isFullscreen: false };",
+					"\texport const safeNs = rt.isFullscreen;",
+					"}",
+					"export const badOuterAfterBlocks = Boolean(rt?.isFullscreen);",
+				].join("\n"),
+				"utf8",
+			);
+
+			const staticNsDiagnostics = runOxlintJson(tmpRoot, [
+				"src/features/demo/static-and-namespace.ts",
+			]).filter((d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)");
+			expect(staticNsDiagnostics).toHaveLength(1);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "switch-discriminant.ts"),
+				[
+					"interface RuntimeLike { readonly isFullscreen: boolean }",
+					"declare function getActiveHostRuntime(): RuntimeLike | undefined;",
+					"export function probeSwitch(): boolean {",
+					"\tconst rt = getActiveHostRuntime();",
+					"\tswitch (rt?.isFullscreen) {",
+					"\t\tcase true:",
+					"\t\t\treturn Boolean(rt.isFullscreen);",
+					"\t\tdefault:",
+					"\t\t\tconst rt = { isFullscreen: false };",
+					"\t\t\treturn rt.isFullscreen;",
+					"\t}",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			const switchDiagnostics = runOxlintJson(tmpRoot, [
+				"src/features/demo/switch-discriminant.ts",
+			]).filter((d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)");
+			expect(switchDiagnostics).toHaveLength(1);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "param-default-var.ts"),
+				[
+					"interface RuntimeLike { readonly isFullscreen: boolean }",
+					"declare function getActiveHostRuntime(): RuntimeLike | undefined;",
+					"export function probeDefault(flag = getActiveHostRuntime() ? true : false): boolean {",
+					"\tconst rt = getActiveHostRuntime();",
+					"\tfunction inner(probe = rt?.isFullscreen): boolean {",
+					"\t\tvar rt = { isFullscreen: false };",
+					"\t\treturn Boolean(probe) || rt.isFullscreen;",
+					"\t}",
+					"\treturn flag || inner();",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			const paramDefaultDiagnostics = runOxlintJson(tmpRoot, [
+				"src/features/demo/param-default-var.ts",
+			]).filter((d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)");
+			expect(paramDefaultDiagnostics).toHaveLength(1);
+		} finally {
+			rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
 });

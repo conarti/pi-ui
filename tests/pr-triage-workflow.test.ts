@@ -488,4 +488,28 @@ describe("PR triage collector & adversarial DECLINE verification", () => {
 			}),
 		).toEqual([]);
 	});
+
+	it("anchors transient bot outage matching so quoted outage phrases in pushbacks return bot_pushed_back", () => {
+		expect(
+			classifyBotDeclineReply(
+				"The retry handler drops requests on 'Service temporarily unavailable' responses. Please retain this finding.",
+			),
+		).toBe("bot_pushed_back");
+		expect(
+			classifyBotDeclineReply(
+				"Returning 'Rate limit exceeded' without backoff breaks callers. Keep this thread open.",
+			),
+		).toBe("bot_pushed_back");
+		expect(
+			classifyBotDeclineReply(
+				"When the upstream logs 'Something went wrong while processing', the UI swallows the error.",
+			),
+		).toBe("bot_pushed_back");
+		expect(
+			classifyBotDeclineReply("@coderabbitai Service temporarily unavailable!"),
+		).toBe("bot_transient_error");
+		expect(
+			classifyBotDeclineReply("The service is temporarily unavailable."),
+		).toBe("bot_transient_error");
+	});
 });
