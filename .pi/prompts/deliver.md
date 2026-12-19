@@ -2,4 +2,4 @@
 description: Coordinate two-touchpoint HITL delivery (1-screen brief, background worker with TUI proof, PR triage)
 argument-hint: "[#issue | task description]"
 ---
-Read `.agents/skills/deliver/SKILL.md` and run Step 1 (1-screen Pre-flight Brief) for: ${@:-the next unblocked `ready-for-agent` GitHub issue}. Stay strictly read-only until I approve the brief.
+Прочитай `.agents/skills/deliver/SKILL.md` и выполни Шаг 1 (короткий Pre-flight Brief на 1 экран **на русском языке**, сохраняя технические имена, пути и термины `GLOSSARY.md`) для: ${@:-следующей незаблокированной задачи GitHub с меткой `ready-for-agent`}. Оставайся строго в режиме чтения до моего подтверждения брифа.

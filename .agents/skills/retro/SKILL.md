@@ -24,7 +24,7 @@ Stay **strictly read-only** until the user explicitly selects items from your re
      2. **Subagent economy & failures**: `max-turns`, `failed`, `>100-turns` runs, or repeated `NEEDS_FIX` rounds.
      3. **Gate gaps or noise**: CI failures after local checks, real bugs caught by external review bots (`FIX`), or existing checks (`npm run check`, `check:bugfix`, `verify-proof.mjs`) that were skipped.
 
-     If the session ran cleanly with zero returns and zero subagent blowups (and no target slice was requested), reply: *"Session ran cleanly; no code or workflow changes needed."* and stop.
+     If the session ran cleanly with zero returns and zero subagent blowups (and no target slice was requested), reply in Russian: *"Сессия прошла чисто — правки кода или процесса не требуются."* and stop.
 
    - **Code & Environment Cross-Check** (mandatory for targeted audits and every confirmed failure/return):
      - search `src/features/**` and `src/shared/**` via `rg` to count how many modules repeat the same fragile pattern or manual boilerplate (`3+` occurrences -> Level 1 candidate for a shared primitive + migrating existing call sites);
@@ -32,7 +32,7 @@ Stay **strictly read-only** until the user explicitly selects items from your re
 3. **Cross-check non-trivial process or architecture forks against the Guild vault** (when `/Users/macbook/Documents/obsidian/Гильдия` exists on disk): delegate a single read-only lookup to `subagent` `agent: "explorer"` (`thinking: "medium"`):
    - read `/Users/macbook/Documents/obsidian/Гильдия/00. Карта тем.md`, check `Транскрипты/_Входящие/`, and search `Дайджесты чатов/`;
    - read 1–3 primary sources in full and return exact `file://` links and `[MM:SS]` timestamps.
-4. **Classify candidates down the Priority Ladder, filter noise, and output three concise blocks**:
+4. **Classify candidates down the Priority Ladder, filter noise, and output three concise blocks in Russian** (keeping technical identifiers, file paths, and commands intact):
    - **Diagnosis (3–5 lines)**: where human attention, time, or tokens were actually lost (anchored to specific runs, interruptions, or `rg` counts) and why the wrong path was shorter than the right path.
    - **Do (1–3 high-ROI items)**: ladder tier (`Level 1 / 2 / 3`), exact change (shared API/default + migrating poisoned examples, repo static gate/frame invariant, or workflow pointer), target files, and Guild citation (`file://` + `[MM:SS]` when consulted). Explicitly mark stale `.pi`/skill rules and `no-ops` for **deletion** whenever Level 1 or Level 2 closes the root cause.
    - **Skip (filtered noise)**: symptoms deliberately left without new rules and which Noise Filter criterion eliminated them.

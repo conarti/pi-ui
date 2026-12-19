@@ -66,6 +66,8 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every o
 
 ## Report Format
 
+Write item descriptions in Russian while keeping verdict/bucket tokens, check names, and file paths in their exact technical form:
+
 - **Verdict:** `READY` | `NEEDS_FIX (round N/2)` | `AUTHOR_DECISION`
 - **PR & HEAD:** `#<number>` (`<branch>`, SHA `<short_sha>`), CI `<status>`, bot review `<verdict / Tier if posted>`, mergeable `<state>`
 - **Closed as `DECLINE`:** `<author> (<path>:<line>) [<bot dismissed | bot error | timeout>] - reason` (or `none`)

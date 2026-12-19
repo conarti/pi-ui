@@ -18,7 +18,7 @@ Act as a **thin coordinator**: gather ground truth, agree on a 1-screen brief, d
 1. **Gather primary context** in parallel:
    - Fetch target GitHub issue(s) via `gh issue view <n> --json number,title,body,labels,comments` (if no target was given, list open `ready-for-agent` issues via `docs/agents/issue-tracker.md` and check open blockers).
    - Read `GLOSSARY.md`, ADRs touching the slice (`docs/adr/`), `docs/host-tui-contracts.md` (when touching viewport compositing, margins, wheel/mouse, `CustomEditor`, chips, overlays, subagents, or host lifecycle), and the concrete target modules in `src/` and `tests/`.
-2. **Present a 1-screen Pre-flight Brief**:
+2. **Present a 1-screen Pre-flight Brief in Russian** (keeping exact file paths, code identifiers, commands, and canonical `GLOSSARY.md` terms in English):
    - **Goal (`as-is -> to-be`) & commit prefix**: plain-language behavioral delta and Conventional Commit type (`feat`, `fix`, `refactor`; note `ADR-0009` existing-test lock whenever `fix:` applies).
    - **Route** (Risk × Observability):
      - *Route A — Live TUI Prototype*: when 2+ layout/density/interaction options compete without an agreed target, propose `/prototype` (`docs/agents/prototyping.md`, `PI_UI_PROTO_VARIANT=A|B|C` via `npm run preview:wt`) first.
@@ -54,7 +54,7 @@ Once the user approves Route B:
    - On `NEEDS_FIX (round N/2)` (while completed fix rounds `< 2`), pass the verified `FIX` items together with the slice's **Preserved Invariants** to `agent: "worker"` in the same worktree (`Red -> Green` for behavioral bugs, updated `proof.md` if output changed, `git push`), then re-run `pr-triage` with `N+1/2`.
    - Trigger follow-up bot re-reviews (`@coderabbitai review` via `pr-triage-collect.mjs --round <N>`) conditionally—only when runtime or gate code changed (including conflict resolution on `rebase`); skip extra bot runs on cosmetic `proof.md`/PR-body/doc edits, clean conflict-free rebases, and at ceiling `2/2`.
    - After `2` fix rounds, stop auto-iterating and surface any remaining item under `AUTHOR_DECISION`.
-3. **Deliver a 5–7 line summary to the user**:
+3. **Deliver a 5–7 line summary to the user in Russian** (keeping exact technical identifiers, paths, and check statuses intact):
    - Issue & PR URL (`branch`, commit SHA);
    - GitHub CI status + external review bot verdict (Appwrite Reviews grade/verdict and/or CodeRabbit status) + `pr-triage` outcome;
    - Key `TUI Proof` delta (`Before -> After`);
