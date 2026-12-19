@@ -451,5 +451,43 @@ describe("Side-request prompt-cache & stateful conversation isolation", () => {
 		expect(runLint("src/features/probe/good.ts")).toEqual([]);
 		const shadowedAndMutatedHits = runLint("src/features/probe/shadowed-and-mutated.ts");
 		expect(shadowedAndMutatedHits).toHaveLength(9);
+
+		writeFileSync(
+			join(sandbox, "src", "features", "probe", "forward-and-aliased.ts"),
+			[
+				'import { buildSideRequestStreamOptions } from "../../shared/side-request-options.ts";',
+				"interface Registry { streamSimple(m: unknown, c: unknown, o?: unknown): unknown; }",
+				"export function runForwardAndAliased(ctx: { modelRegistry: Registry }, m: unknown, c: unknown, raw: Record<string, unknown>) {",
+				"\tconst opts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\t{",
+				"\t\tconst call = () => ctx.modelRegistry.streamSimple(m, c, opts);",
+				"\t\tconst opts = raw;",
+				"\t\tcall();",
+				"\t}",
+				"\t{",
+				"\t\tconst localOpts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\t\tconst call = () => ctx.modelRegistry.streamSimple(m, c, localOpts);",
+				"\t\t(localOpts as Record<string, unknown>).disableContinuation = false;",
+				"\t\tcall();",
+				"\t}",
+				"\tconst aliasedOpts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\tconst alias = aliasedOpts;",
+				"\t(alias as Record<string, unknown>).disableContinuation = false;",
+				"\tctx.modelRegistry.streamSimple(m, c, aliasedOpts);",
+				"\tconst assignedOpts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\tlet alias2: unknown;",
+				"\talias2 = assignedOpts;",
+				"\tctx.modelRegistry.streamSimple(m, c, assignedOpts);",
+				"\tconst escapedOpts = buildSideRequestStreamOptions(m, { sessionId: 's1' });",
+				"\tconst leak = (v: unknown) => v;",
+				"\tleak(escapedOpts);",
+				"\tctx.modelRegistry.streamSimple(m, c, escapedOpts);",
+				"\treturn [opts, alias2];",
+				"}",
+			].join("\n"),
+			"utf8",
+		);
+		const forwardAndAliasedHits = runLint("src/features/probe/forward-and-aliased.ts");
+		expect(forwardAndAliasedHits).toHaveLength(5);
 	});
 });

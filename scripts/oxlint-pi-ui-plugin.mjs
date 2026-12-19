@@ -1040,14 +1040,21 @@ export default {
 			meta: { type: "problem", schema: [] },
 			create(context) {
 				const scopeStack = [];
+				const deferredChecks = [];
 				const pushScope = (isFunctionLike = false) => {
 					scopeStack.push({ bindings: new Map(), isFunctionLike });
 				};
 				const popScope = () => {
 					scopeStack.pop();
 				};
-				const pushBlockScope = () => pushScope(false);
-				const pushProgramScope = () => pushScope(true);
+				const ensureCell = (scope, name) => {
+					let cell = scope.bindings.get(name);
+					if (!cell) {
+						cell = { safe: false, invalidated: false };
+						scope.bindings.set(name, cell);
+					}
+					return cell;
+				};
 				const collectPatternIdentifiers = (pattern, out) => {
 					if (!pattern) return;
 					switch (pattern.type) {
@@ -1081,9 +1088,65 @@ export default {
 							return;
 					}
 				};
-				const bindInCurrentScope = (name, isSafe) => {
+				const preBindName = (name) => {
 					if (scopeStack.length > 0) {
-						scopeStack[scopeStack.length - 1].bindings.set(name, isSafe);
+						ensureCell(scopeStack[scopeStack.length - 1], name);
+					}
+				};
+				const preBindPattern = (pattern) => {
+					const names = [];
+					collectPatternIdentifiers(pattern, names);
+					for (const name of names) {
+						preBindName(name);
+					}
+				};
+				const preBindStatement = (stmt) => {
+					if (!stmt || typeof stmt !== "object") return;
+					if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
+						preBindStatement(stmt.declaration);
+						return;
+					}
+					if (stmt.type === "ExportDefaultDeclaration" && stmt.declaration) {
+						if (
+							(stmt.declaration.type === "FunctionDeclaration" ||
+								stmt.declaration.type === "ClassDeclaration") &&
+							stmt.declaration.id?.type === "Identifier"
+						) {
+							preBindName(stmt.declaration.id.name);
+						}
+						return;
+					}
+					if (stmt.type === "VariableDeclaration" && stmt.kind !== "var") {
+						for (const decl of stmt.declarations ?? []) {
+							preBindPattern(decl.id);
+						}
+						return;
+					}
+					if (
+						(stmt.type === "FunctionDeclaration" || stmt.type === "ClassDeclaration") &&
+						stmt.id?.type === "Identifier"
+					) {
+						preBindName(stmt.id.name);
+						return;
+					}
+					if (stmt.type === "ImportDeclaration") {
+						for (const spec of stmt.specifiers ?? []) {
+							if (spec.local?.type === "Identifier") {
+								preBindName(spec.local.name);
+							}
+						}
+					}
+				};
+				const bindInCurrentScope = (name, isSafe) => {
+					if (scopeStack.length === 0) return;
+					const cell = ensureCell(scopeStack[scopeStack.length - 1], name);
+					if (isSafe) {
+						if (!cell.invalidated) {
+							cell.safe = true;
+						}
+					} else {
+						cell.safe = false;
+						cell.invalidated = true;
 					}
 				};
 				const bindPatternUnsafe = (pattern) => {
@@ -1097,16 +1160,91 @@ export default {
 					bindInCurrentScope(name, false);
 					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
 						if (scopeStack[i].isFunctionLike) {
-							scopeStack[i].bindings.set(name, false);
+							const cell = ensureCell(scopeStack[i], name);
+							cell.safe = false;
+							cell.invalidated = true;
 							return;
 						}
 					}
 				};
-				const invalidateBinding = (name) => {
-					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-						if (scopeStack[i].bindings.has(name)) {
-							scopeStack[i].bindings.set(name, false);
+				const preBindHoistedVars = (root) => {
+					if (!root || typeof root !== "object") return;
+					const visit = (node) => {
+						if (!node || typeof node !== "object") return;
+						if (
+							node.type === "FunctionDeclaration" ||
+							node.type === "FunctionExpression" ||
+							node.type === "ArrowFunctionExpression"
+						) {
 							return;
+						}
+						if (node.type === "VariableDeclaration" && node.kind === "var") {
+							for (const decl of node.declarations ?? []) {
+								bindPatternUnsafe(decl.id);
+							}
+						}
+						for (const key of Object.keys(node)) {
+							if (key === "parent") continue;
+							const val = node[key];
+							if (Array.isArray(val)) {
+								for (const item of val) {
+									if (item && typeof item === "object" && typeof item.type === "string") {
+										visit(item);
+									}
+								}
+							} else if (val && typeof val === "object" && typeof val.type === "string") {
+								visit(val);
+							}
+						}
+					};
+					visit(root);
+				};
+				const resolveBindingCell = (name) => {
+					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
+						const cell = scopeStack[i].bindings.get(name);
+						if (cell) return cell;
+					}
+					return null;
+				};
+				const invalidateBinding = (name) => {
+					const cell = resolveBindingCell(name);
+					if (cell) {
+						cell.safe = false;
+						cell.invalidated = true;
+					}
+				};
+				const invalidateExprRoots = (expr) => {
+					const unwrapped = unwrapTypeAndParens(expr);
+					if (!unwrapped) return;
+					if (unwrapped.type === "Identifier") {
+						invalidateBinding(unwrapped.name);
+						return;
+					}
+					if (unwrapped.type === "ConditionalExpression") {
+						invalidateExprRoots(unwrapped.consequent);
+						invalidateExprRoots(unwrapped.alternate);
+						return;
+					}
+					if (unwrapped.type === "LogicalExpression") {
+						invalidateExprRoots(unwrapped.left);
+						invalidateExprRoots(unwrapped.right);
+						return;
+					}
+					if (unwrapped.type === "SequenceExpression") {
+						for (const item of unwrapped.expressions ?? []) {
+							invalidateExprRoots(item);
+						}
+					}
+				};
+				const invalidateArgList = (args, skipIndex = -1) => {
+					for (let i = 0; i < (args?.length ?? 0); i += 1) {
+						if (i === skipIndex) continue;
+						const arg = args[i];
+						if (!arg) continue;
+						if (arg.type === "SpreadElement") {
+							invalidateExprRoots(arg.argument);
+						} else {
+							invalidateExprRoots(arg);
 						}
 					}
 				};
@@ -1116,14 +1254,6 @@ export default {
 						cur = unwrapTypeAndParens(cur.object);
 					}
 					return cur?.type === "Identifier" ? cur.name : null;
-				};
-				const isSafeOptionsVar = (name) => {
-					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-						if (scopeStack[i].bindings.has(name)) {
-							return scopeStack[i].bindings.get(name) === true;
-						}
-					}
-					return false;
 				};
 				const isSideOptionsBuilderCall = (expr) => {
 					const unwrapped = unwrapTypeAndParens(expr);
@@ -1159,17 +1289,68 @@ export default {
 					"build side LLM request options via buildSideRequestStreamOptions() from src/shared/side-request-options.ts so stateful conversation transports and message-thread continuations stay isolated (ADR-0010)";
 
 				return {
-					Program: pushProgramScope,
-					"Program:exit": popScope,
-					BlockStatement: pushBlockScope,
+					Program(node) {
+						pushScope(true);
+						for (const stmt of node.body ?? []) {
+							preBindStatement(stmt);
+						}
+						preBindHoistedVars(node);
+					},
+					"Program:exit"() {
+						for (const check of deferredChecks) {
+							if (!check.cell || !check.cell.safe) {
+								context.report({ node: check.node, message });
+							}
+						}
+						popScope();
+					},
+
+					BlockStatement(node) {
+						pushScope(false);
+						for (const stmt of node.body ?? []) {
+							preBindStatement(stmt);
+						}
+					},
 					"BlockStatement:exit": popScope,
-					ForStatement: pushBlockScope,
+
+					ForStatement(node) {
+						pushScope(false);
+						if (node.init?.type === "VariableDeclaration" && node.init.kind !== "var") {
+							for (const decl of node.init.declarations ?? []) {
+								preBindPattern(decl.id);
+							}
+						}
+					},
 					"ForStatement:exit": popScope,
-					ForInStatement: pushBlockScope,
+
+					ForInStatement(node) {
+						pushScope(false);
+						if (node.left?.type === "VariableDeclaration" && node.left.kind !== "var") {
+							for (const decl of node.left.declarations ?? []) {
+								preBindPattern(decl.id);
+							}
+						}
+					},
 					"ForInStatement:exit": popScope,
-					ForOfStatement: pushBlockScope,
+
+					ForOfStatement(node) {
+						pushScope(false);
+						if (node.left?.type === "VariableDeclaration" && node.left.kind !== "var") {
+							for (const decl of node.left.declarations ?? []) {
+								preBindPattern(decl.id);
+							}
+						}
+					},
 					"ForOfStatement:exit": popScope,
-					SwitchStatement: pushBlockScope,
+
+					SwitchStatement(node) {
+						pushScope(false);
+						for (const switchCase of node.cases ?? []) {
+							for (const stmt of switchCase.consequent ?? []) {
+								preBindStatement(stmt);
+							}
+						}
+					},
 					"SwitchStatement:exit": popScope,
 
 					FunctionDeclaration(node) {
@@ -1180,6 +1361,7 @@ export default {
 						for (const param of node.params ?? []) {
 							bindPatternUnsafe(param);
 						}
+						preBindHoistedVars(node.body);
 					},
 					"FunctionDeclaration:exit": popScope,
 
@@ -1191,6 +1373,7 @@ export default {
 						for (const param of node.params ?? []) {
 							bindPatternUnsafe(param);
 						}
+						preBindHoistedVars(node.body);
 					},
 					"FunctionExpression:exit": popScope,
 
@@ -1199,6 +1382,7 @@ export default {
 						for (const param of node.params ?? []) {
 							bindPatternUnsafe(param);
 						}
+						preBindHoistedVars(node.body);
 					},
 					"ArrowFunctionExpression:exit": popScope,
 
@@ -1234,6 +1418,9 @@ export default {
 								bindInCurrentScope(decl.id.name, true);
 								continue;
 							}
+							if (decl.init) {
+								invalidateExprRoots(decl.init);
+							}
 							const names = [];
 							collectPatternIdentifiers(decl.id, names);
 							for (const name of names) {
@@ -1247,6 +1434,7 @@ export default {
 					},
 
 					AssignmentExpression(node) {
+						invalidateExprRoots(node.right);
 						const rootName = getRootIdentifierName(node.left);
 						if (rootName) {
 							invalidateBinding(rootName);
@@ -1256,6 +1444,39 @@ export default {
 						collectPatternIdentifiers(node.left, names);
 						for (const name of names) {
 							invalidateBinding(name);
+						}
+					},
+
+					ObjectExpression(node) {
+						for (const prop of node.properties ?? []) {
+							if (prop.type === "SpreadElement") {
+								invalidateExprRoots(prop.argument);
+							} else if (prop.type === "Property") {
+								invalidateExprRoots(prop.value);
+							}
+						}
+					},
+
+					ArrayExpression(node) {
+						for (const elem of node.elements ?? []) {
+							if (!elem) continue;
+							if (elem.type === "SpreadElement") {
+								invalidateExprRoots(elem.argument);
+							} else {
+								invalidateExprRoots(elem);
+							}
+						}
+					},
+
+					ReturnStatement(node) {
+						if (node.argument) {
+							invalidateExprRoots(node.argument);
+						}
+					},
+
+					YieldExpression(node) {
+						if (node.argument) {
+							invalidateExprRoots(node.argument);
 						}
 					},
 
@@ -1270,19 +1491,29 @@ export default {
 						if (rootName) invalidateBinding(rootName);
 					},
 
+					NewExpression(node) {
+						invalidateArgList(node.arguments);
+					},
+
 					CallExpression(node) {
 						const callee = unwrapTypeAndParens(node.callee);
 						if (isObjectAssignCallee(callee)) {
 							const targetName = getRootIdentifierName(node.arguments?.[0]);
 							if (targetName) invalidateBinding(targetName);
+							invalidateArgList(node.arguments);
 							return;
 						}
-						if (!isModelRegistryStreamCallee(callee)) return;
+						if (!isModelRegistryStreamCallee(callee)) {
+							invalidateArgList(node.arguments);
+							return;
+						}
+						invalidateArgList(node.arguments, 2);
 						const optionsArg = unwrapTypeAndParens(node.arguments?.[2]);
-						if (
-							isSideOptionsBuilderCall(optionsArg) ||
-							(optionsArg?.type === "Identifier" && isSafeOptionsVar(optionsArg.name))
-						) {
+						if (isSideOptionsBuilderCall(optionsArg)) {
+							return;
+						}
+						if (optionsArg?.type === "Identifier") {
+							deferredChecks.push({ node, cell: resolveBindingCell(optionsArg.name) });
 							return;
 						}
 						context.report({ node, message });
