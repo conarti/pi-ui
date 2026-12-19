@@ -969,34 +969,41 @@ export default {
 			meta: { type: "problem", schema: [] },
 			create(context) {
 				const tracker = createLexicalScopeTracker();
+				const isTrackedRuntimeInit = (expr) => {
+					if (isHostRuntimeAcquirerExpr(expr)) return true;
+					const unwrapped = unwrapTypeAndParens(expr);
+					return (
+						unwrapped?.type === "Identifier" &&
+						tracker.resolveCell(unwrapped.name)?.tracked === true
+					);
+				};
 				const message =
 					"do not read .isFullscreen directly on getActiveHostRuntime() / acquireHostRuntime() in src/features/; use isActiveHostFullscreen() or getRenderPassContext() from src/shared/host-runtime.ts";
 
 				return {
 					...tracker.createScopeVisitors(),
 
-					VariableDeclaration(node) {
+					"VariableDeclarator:exit"(node) {
+						const kind = node.parent?.kind;
+						if (kind === "var" && !node.init) {
+							return;
+						}
 						const setTracked =
-							node.kind === "var"
+							kind === "var"
 								? tracker.setResolvedBindingTracked
 								: tracker.setCurrentBindingTracked;
-						for (const decl of node.declarations ?? []) {
-							if (decl.id?.type === "Identifier") {
-								setTracked(decl.id.name, isHostRuntimeAcquirerExpr(decl.init));
-								continue;
-							}
-							for (const name of collectPatternBoundNames(decl.id)) {
-								setTracked(name, false);
-							}
+						if (node.id?.type === "Identifier") {
+							setTracked(node.id.name, isTrackedRuntimeInit(node.init));
+							return;
+						}
+						for (const name of collectPatternBoundNames(node.id)) {
+							setTracked(name, false);
 						}
 					},
 
-					AssignmentExpression(node) {
+					"AssignmentExpression:exit"(node) {
 						if (node.left?.type === "Identifier") {
-							tracker.setResolvedBindingTracked(
-								node.left.name,
-								isHostRuntimeAcquirerExpr(node.right),
-							);
+							tracker.setResolvedBindingTracked(node.left.name, isTrackedRuntimeInit(node.right));
 							return;
 						}
 						for (const name of collectPatternBoundNames(node.left)) {
@@ -1006,11 +1013,7 @@ export default {
 
 					MemberExpression(node) {
 						if (getMemberPropertyName(node) !== "isFullscreen") return;
-						const obj = unwrapTypeAndParens(node.object);
-						if (
-							isHostRuntimeAcquirerExpr(obj) ||
-							(obj?.type === "Identifier" && tracker.resolveCell(obj.name)?.tracked === true)
-						) {
+						if (isTrackedRuntimeInit(node.object)) {
 							context.report({ node, message });
 						}
 					},

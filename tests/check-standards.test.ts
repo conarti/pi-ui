@@ -1183,6 +1183,31 @@ describe("static analysis and repository guardrails", () => {
 				(d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)",
 			);
 			expect(badDiagnostics).toHaveLength(3);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "scoped-rhs-var.ts"),
+				[
+					"interface RuntimeLike { readonly isFullscreen: boolean }",
+					"declare function getActiveHostRuntime(): RuntimeLike | undefined;",
+					"export function scopedRhsAndVar(): boolean {",
+					"\tvar hoistedRt = getActiveHostRuntime();",
+					"\tvar hoistedRt;",
+					"\tconst badHoisted = Boolean(hoistedRt?.isFullscreen);",
+					"\tlet rhsRt: { isFullscreen?: boolean } | undefined = getActiveHostRuntime();",
+					"\trhsRt = rhsRt?.isFullscreen ? { isFullscreen: false } : { isFullscreen: false };",
+					"\tconst afterRhsSafe = Boolean(rhsRt.isFullscreen);",
+					"\tvar redeclRhs = getActiveHostRuntime();",
+					"\tvar redeclRhs = redeclRhs?.isFullscreen ? undefined : undefined;",
+					"\treturn badHoisted || afterRhsSafe || Boolean(redeclRhs);",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			const rhsVarDiagnostics = runOxlintJson(tmpRoot, [
+				"src/features/demo/scoped-rhs-var.ts",
+			]).filter((d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)");
+			expect(rhsVarDiagnostics).toHaveLength(3);
 		} finally {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
