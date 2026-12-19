@@ -18,7 +18,6 @@
 	"globalThis": [
 		"src/shared/global-slot.ts",
 		"src/features/plan-approval/approval-overlay.ts",
-		"src/features/prompt-suggestion/index.ts",
 		"src/features/silent-mode/activity.ts",
 		"src/features/silent-mode/silent-controller.ts",
 		"src/features/subagent/capability-capture.ts",

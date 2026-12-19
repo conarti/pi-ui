@@ -36,7 +36,7 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every o
        --body "<1-2 plain technical sentences explaining why current code satisfies the contract>"
      ```
    - **Inspect `decline-thread`'s JSON `outcome`:**
-     - `"dismissed_by_bot"` / `"no_bot_reply_timeout"` / `"resolved_non_bot"`: thread is resolved; list it under `Closed as DECLINE` with `[bot dismissed]` or `[timeout]`.
+     - `"dismissed_by_bot"` / `"bot_transient_error"` / `"no_bot_reply_timeout"` / `"resolved_non_bot"`: thread is resolved; list it under `Closed as DECLINE` with `[bot dismissed]`, `[bot error]`, or `[timeout]`.
      - **`"bot_pushed_back"`**: the review bot maintained its finding (`botReply`) and the thread remains **open**! Re-check `botReply` against the code immediately: if the bot exposed a real flaw in your decline, reclassify into **`FIX`** (when `N < 2`) or **`AUTHOR_DECISION`** (at `2/2`); if still contested, leave the thread open under **`AUTHOR_DECISION`** (never argue a second round in the thread or force-resolve over a bot pushback).
 5. **Early exit without waiting for CI:** if `ci.blockingFailedChecks` is non-empty or at least one `FIX` item is confirmed, return `NEEDS_FIX (round N/2)` immediately (when `N < 2`) or `AUTHOR_DECISION` (when `N >= 2`)—do not wait for a running CI pipeline that the fix commit will restart.
 6. **Wait for running CI or in-progress bot reviews** when `FIX` is empty and (`ci.status === "running"` or `ci.status === "none"` right after push, OR `botReviewStatus.status === "in_progress"` or `botReviewStatus.checkStatus === "running"`):
@@ -68,6 +68,6 @@ Independent acceptance and Pull Request triager after `worker`. Evaluate every o
 
 - **Verdict:** `READY` | `NEEDS_FIX (round N/2)` | `AUTHOR_DECISION`
 - **PR & HEAD:** `#<number>` (`<branch>`, SHA `<short_sha>`), CI `<status>`, bot review `<verdict / Tier if posted>`, mergeable `<state>`
-- **Closed as `DECLINE`:** `<author> (<path>:<line>) [<bot dismissed | timeout>] - reason` (or `none`)
+- **Closed as `DECLINE`:** `<author> (<path>:<line>) [<bot dismissed | bot error | timeout>] - reason` (or `none`)
 - **In `FIX` for worker:** `<threadId / check> (<path>:<line>) - exact defect and invariant to preserve` (or `none`)
 - **For author decision:** `<threadId> (<path>:<line>) - 1-sentence trade-off and recommended option` (or `none`)

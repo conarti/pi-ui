@@ -1120,4 +1120,71 @@ describe("static analysis and repository guardrails", () => {
 			rmSync(tmpRoot, { recursive: true, force: true });
 		}
 	});
+
+	it("respects lexical shadowing and let reassignment in no-unmemoized-fullscreen-probe", () => {
+		const tmpRoot = mkdtempSync(join(realpathSync(tmpdir()), "pi-ui-fullscreen-scope-"));
+		try {
+			for (const linked of ["node_modules", "baselines", "scripts", "oxlint.config.ts"]) {
+				symlinkSync(join(ROOT_DIR, linked), join(tmpRoot, linked));
+			}
+			mkdirSync(join(tmpRoot, "src", "features", "demo"), { recursive: true });
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "scoped-good.ts"),
+				[
+					"interface RuntimeLike { readonly isFullscreen: boolean }",
+					"declare function getActiveHostRuntime(): RuntimeLike | undefined;",
+					"export function scopedGood(): boolean {",
+					"\tconst rt = getActiveHostRuntime();",
+					"\tvoid rt;",
+					"\tfunction helper(rt: { isFullscreen: boolean }): boolean {",
+					"\t\treturn rt.isFullscreen;",
+					"\t}",
+					"\tlet innerVal = false;",
+					"\t{",
+					"\t\tconst rt = { isFullscreen: false };",
+					"\t\tinnerVal = rt.isFullscreen;",
+					"\t}",
+					"\tlet mutableRt: { isFullscreen?: boolean } | undefined = getActiveHostRuntime();",
+					"\tmutableRt = { isFullscreen: false };",
+					"\treturn helper({ isFullscreen: false }) || innerVal || Boolean(mutableRt.isFullscreen);",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			writeFileSync(
+				join(tmpRoot, "src", "features", "demo", "scoped-bad.ts"),
+				[
+					"interface RuntimeLike { readonly isFullscreen: boolean }",
+					"declare function getActiveHostRuntime(): RuntimeLike | undefined;",
+					"declare function acquireHostRuntime(ctx: unknown): Promise<RuntimeLike | undefined>;",
+					"export async function scopedBad(ctx: unknown): Promise<boolean> {",
+					"\tconst direct = Boolean(getActiveHostRuntime()?.isFullscreen);",
+					"\tconst acquired = await acquireHostRuntime(ctx);",
+					"\tconst fromConst = Boolean(acquired?.isFullscreen);",
+					"\tlet rt: { isFullscreen?: boolean } | undefined = getActiveHostRuntime();",
+					"\trt = { isFullscreen: false };",
+					"\tconst afterSafe = Boolean(rt.isFullscreen);",
+					"\trt = await acquireHostRuntime(ctx);",
+					"\tconst afterReacquire = Boolean(rt?.isFullscreen);",
+					"\treturn direct || fromConst || afterSafe || afterReacquire;",
+					"}",
+				].join("\n"),
+				"utf8",
+			);
+
+			const goodDiagnostics = runOxlintJson(tmpRoot, ["src/features/demo/scoped-good.ts"]).filter(
+				(d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)",
+			);
+			expect(goodDiagnostics).toEqual([]);
+
+			const badDiagnostics = runOxlintJson(tmpRoot, ["src/features/demo/scoped-bad.ts"]).filter(
+				(d) => d.code === "pi-ui(no-unmemoized-fullscreen-probe)",
+			);
+			expect(badDiagnostics).toHaveLength(3);
+		} finally {
+			rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
 });

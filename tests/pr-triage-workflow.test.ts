@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
 	classifyBotDeclineReply,
 	classifyStatusChecks,
+	declineAndVerifyThread,
 	normalizeBotLogin,
 	normalizePullRequestPayload,
 	parseMergeConfidenceGrade,
@@ -71,6 +72,132 @@ describe("PR triage collector & adversarial DECLINE verification", () => {
 		expect(classifyBotDeclineReply("This remains unresolved.")).toBe("bot_pushed_back");
 
 		expect(classifyBotDeclineReply("")).toBe("bot_pushed_back");
+	});
+
+	it("classifies transient bot infrastructure apologies as bot_transient_error without misclassifying polite technical pushbacks", () => {
+		expect(classifyBotDeclineReply("Sorry, I couldn't answer that right now.")).toBe(
+			"bot_transient_error",
+		);
+		expect(
+			classifyBotDeclineReply(
+				"Sorry, I couldn't answer that right now.\n\n<!-- appwrite-hansi:reply:123 -->",
+			),
+		).toBe("bot_transient_error");
+		expect(
+			classifyBotDeclineReply(
+				"Sorry, I could not process your request due to a temporary error.",
+			),
+		).toBe("bot_transient_error");
+		expect(classifyBotDeclineReply("Rate limit exceeded, please try again later.")).toBe(
+			"bot_transient_error",
+		);
+		expect(classifyBotDeclineReply("Service temporarily unavailable.")).toBe(
+			"bot_transient_error",
+		);
+		expect(classifyBotDeclineReply("Something went wrong while processing your request.")).toBe(
+			"bot_transient_error",
+		);
+
+		expect(classifyBotDeclineReply("Sorry, this still fails when opts is aliased.")).toBe(
+			"bot_pushed_back",
+		);
+		expect(
+			classifyBotDeclineReply(
+				"Sorry, I disagree: the variable is not invalidated on reassignment.",
+			),
+		).toBe("bot_pushed_back");
+		expect(classifyBotDeclineReply("Sorry, this does not prevent shadowing.")).toBe(
+			"bot_pushed_back",
+		);
+		expect(
+			classifyBotDeclineReply(
+				"Sorry, I cannot review `opts` because the finding is not dismissed.",
+			),
+		).toBe("bot_pushed_back");
+	});
+
+	it("resolves review thread on bot_transient_error and leaves it open on bot_pushed_back", async () => {
+		const resolvedIds: string[] = [];
+		const makeDeps = (botReplyBody: string) => {
+			let fetchCount = 0;
+			return {
+				resolveOwnerRepo: () => ({ owner: "conarti", repo: "pi-ui" }),
+				postThreadReply: () => ({ id: 500, created_at: "2026-01-01T00:00:00Z" }),
+				resolveThreadById: (threadId: string) => {
+					resolvedIds.push(threadId);
+					return { ok: true };
+				},
+				sleep: async () => {},
+				fetchSingleThread: () => {
+					fetchCount += 1;
+					const baseNodes = [
+						{
+							id: "c1",
+							databaseId: 100,
+							body: "Original bot finding.",
+							createdAt: "2026-01-01T00:00:00Z",
+							author: { login: "appwrite-reviews" },
+						},
+					];
+					if (fetchCount === 1) {
+						return {
+							id: "PRRT_1",
+							isResolved: false,
+							firstComment: { nodes: [{ author: { login: "appwrite-reviews" } }] },
+							comments: { nodes: baseNodes },
+						};
+					}
+					return {
+						id: "PRRT_1",
+						isResolved: false,
+						firstComment: { nodes: [{ author: { login: "appwrite-reviews" } }] },
+						comments: {
+							nodes: [
+								...baseNodes,
+								{
+									id: "c2",
+									databaseId: 501,
+									body: botReplyBody,
+									createdAt: "2026-01-01T00:00:10Z",
+									author: { login: "appwrite-reviews" },
+								},
+							],
+						},
+					};
+				},
+			};
+		};
+
+		const transientResult = await declineAndVerifyThread(
+			{
+				prNumber: 86,
+				threadId: "PRRT_transient",
+				commentId: 100,
+				body: "Current scope tracker already resets bindings on shadowing.",
+				waitReplySec: 10,
+				pollSec: 1,
+			},
+			makeDeps("Sorry, I couldn't answer that right now.\n\n<!-- appwrite-hansi:reply:500 -->"),
+		);
+		expect(transientResult.outcome).toBe("bot_transient_error");
+		expect(transientResult.resolved).toBe(true);
+		expect(transientResult.botAuthor).toBe("appwrite-reviews");
+		expect(resolvedIds).toEqual(["PRRT_transient"]);
+
+		const pushbackResult = await declineAndVerifyThread(
+			{
+				prNumber: 86,
+				threadId: "PRRT_pushback",
+				commentId: 100,
+				body: "Current scope tracker already resets bindings on shadowing.",
+				waitReplySec: 10,
+				pollSec: 1,
+			},
+			makeDeps("Sorry, this still fails when opts is aliased."),
+		);
+		expect(pushbackResult.outcome).toBe("bot_pushed_back");
+		expect(pushbackResult.resolved).toBe(false);
+		expect(resolvedIds).toEqual(["PRRT_transient"]);
 	});
 
 	it("treats SKIPPED CodeRabbit check runs as unreviewed so auto-trigger fires and pre-merge waits for a real bot review", () => {

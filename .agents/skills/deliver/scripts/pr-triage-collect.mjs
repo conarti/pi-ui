@@ -28,6 +28,8 @@ const BOT_NEGATED_CONCEDE_RE =
 	/\b(?:not|never|cannot|can't|won't|isn't|aren't|don't|doesn't|hardly|no)\s+(?:[a-z']+\s+){0,3}(?:dismissed|withdrawn?|resolved|agreed?|right|correct|valid|fixed|addressed)\b|\byet\s+to\s+be\s+(?:dismissed|withdrawn?|resolved|fixed|addressed)\b|\bstill\s+open\b|\bremains\s+unresolved\b/i;
 const BOT_PUSHBACK_RE =
 	/\bhowever\b[\s\S]{0,120}\b(?:still|must|need|can|fails?|breaks?|allows?|bypasses?)\b|\bstill\s+(?:a\s+bug|fails?|breaks?|allows?|bypasses?|vulnerable|missing|unresolved|incorrect|applies)\b|\bnot\s+(?:fixed|addressed|ruled out|guaranteed)\b|\bdoes not (?:prevent|handle|fix|address|rule out)\b/i;
+const BOT_TRANSIENT_ERROR_RE =
+	/\bsorry,\s+i\s+(?:couldn['’]?t|could\s+not|can['’]?t|cannot|was\s+unable\s+to)\s+(?:answer|respond|process|complete|review)\b|\b(?:rate\s+limit\s+exceeded|service\s+(?:is\s+)?temporarily\s+unavailable|something\s+went\s+wrong\s+while\s+processing)\b/i;
 const CODERABBIT_TRIGGER_CHECKBOX_RE =
 	/^(\s*(?:>\s*)?-\s*)\[ \](\s*(?:<!--[^>]*-->\s*)?Trigger review\b.*)$/im;
 
@@ -252,6 +254,7 @@ export function parseMergeConfidenceGrade(text) {
 /**
  * Classifies a review bot's counter-reply after `pr-triage` posts a `DECLINE` explanation:
  * - `"dismissed_by_bot"` when the bot withdraws/dismisses its finding (e.g. Appwrite `Dismissed.`);
+ * - `"bot_transient_error"` when the bot replies with a short transient infrastructure/inability apology;
  * - `"bot_pushed_back"` when the bot maintains its objection or refutes the explanation.
  */
 export function classifyBotDeclineReply(botBody) {
@@ -264,6 +267,14 @@ export function classifyBotDeclineReply(botBody) {
 	}
 	if (BOT_AFFIRMATIVE_DISMISSED_RE.test(cleaned) || BOT_CONCEDE_RE.test(cleaned)) {
 		return "dismissed_by_bot";
+	}
+	if (
+		cleaned.length <= 240 &&
+		!cleaned.includes("`") &&
+		!/\bdisagree\b/i.test(cleaned) &&
+		BOT_TRANSIENT_ERROR_RE.test(cleaned)
+	) {
+		return "bot_transient_error";
 	}
 	return "bot_pushed_back";
 }
@@ -802,12 +813,23 @@ function fetchSingleThread(threadId, cwd) {
 /**
  * Posts a `DECLINE` technical explanation to a review thread WITHOUT immediately resolving it,
  * waits for the review bot's counter-verification reply (e.g. Appwrite `Dismissed.` or pushback),
- * and only resolves the thread if the bot dismisses/concedes (or does not reply within timeout).
+ * and only resolves the thread if the bot dismisses/concedes, returns a transient bot error,
+ * or does not reply within timeout.
  * If the bot pushes back, leaves the thread OPEN so `pr-triage` re-evaluates (`FIX` or `AUTHOR_DECISION`).
  */
-async function declineAndVerifyThread(options) {
+export async function declineAndVerifyThread(options, deps = {}) {
 	const cwd = options.worktree ?? process.cwd();
-	const { owner, repo } = resolveOwnerRepo(cwd);
+	const resolveRepo = deps.resolveOwnerRepo ?? resolveOwnerRepo;
+	const getThread = deps.fetchSingleThread ?? fetchSingleThread;
+	const postReply = deps.postThreadReply ?? postThreadReply;
+	const resolveThread = deps.resolveThreadById ?? resolveThreadById;
+	const sleep =
+		deps.sleep ??
+		((ms) =>
+			new Promise((r) => {
+				setTimeout(r, ms);
+			}));
+	const { owner, repo } = resolveRepo(cwd);
 	const { prNumber, threadId, commentId, body } = options;
 	const waitReplyMs = Number(options.waitReplySec ?? 75) * 1000;
 	const pollMs = Number(options.pollSec ?? 6) * 1000;
@@ -816,7 +838,7 @@ async function declineAndVerifyThread(options) {
 		throw new Error("decline-thread requires --pr, --thread-id, --comment-id, and --body");
 	}
 
-	const beforeThread = fetchSingleThread(threadId, cwd);
+	const beforeThread = getThread(threadId, cwd);
 	const originalAuthor =
 		beforeThread?.firstComment?.nodes?.[0]?.author?.login ??
 		beforeThread?.comments?.nodes?.[0]?.author?.login ??
@@ -824,12 +846,12 @@ async function declineAndVerifyThread(options) {
 	const normalizedOriginalAuthor = normalizeBotLogin(originalAuthor);
 	const isBotThread = BOT_NAME_RE.test(originalAuthor);
 
-	const posted = postThreadReply(owner, repo, prNumber, commentId, body, cwd);
+	const posted = postReply(owner, repo, prNumber, commentId, body, cwd);
 	const replyDatabaseId = Number(posted?.id ?? 0);
 	const replyCreatedAtMs = posted?.created_at ? Date.parse(posted.created_at) : Date.now();
 
 	if (!isBotThread || waitReplyMs <= 0) {
-		resolveThreadById(threadId, cwd);
+		resolveThread(threadId, cwd);
 		return {
 			outcome: "resolved_non_bot",
 			resolved: true,
@@ -840,8 +862,8 @@ async function declineAndVerifyThread(options) {
 
 	const deadline = Date.now() + waitReplyMs;
 	while (Date.now() < deadline) {
-		await new Promise((r) => setTimeout(r, Math.min(pollMs, Math.max(1000, deadline - Date.now()))));
-		const thread = fetchSingleThread(threadId, cwd);
+		await sleep(Math.min(pollMs, Math.max(1000, deadline - Date.now())));
+		const thread = getThread(threadId, cwd);
 		const comments = thread?.comments?.nodes ?? [];
 		const botCounter = comments.find((c) => {
 			const author = c.author?.login ?? "";
@@ -859,10 +881,10 @@ async function declineAndVerifyThread(options) {
 
 		if (botCounter) {
 			const verdict = classifyBotDeclineReply(botCounter.body);
-			if (verdict === "dismissed_by_bot") {
-				resolveThreadById(threadId, cwd);
+			if (verdict === "dismissed_by_bot" || verdict === "bot_transient_error") {
+				resolveThread(threadId, cwd);
 				return {
-					outcome: "dismissed_by_bot",
+					outcome: verdict,
 					resolved: true,
 					replyCommentId: replyDatabaseId,
 					botAuthor: botCounter.author?.login ?? originalAuthor,
@@ -880,7 +902,7 @@ async function declineAndVerifyThread(options) {
 		}
 	}
 
-	resolveThreadById(threadId, cwd);
+	resolveThread(threadId, cwd);
 	return {
 		outcome: "no_bot_reply_timeout",
 		resolved: true,

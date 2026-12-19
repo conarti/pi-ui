@@ -1,5 +1,7 @@
 /* Local ESTree AST plugin for @conarti/pi-ui architectural invariants (ADR-0006, ADR-0008, ADR-0010) */
 
+import { collectPatternBoundNames, createLexicalScopeTracker } from "./oxlint-lexical-scope.mjs";
+
 const BANNED_SRC_SYMBOLS = new Set([
 	"setHostRuntimeAdapter",
 	"HostRuntimeAdapter",
@@ -263,24 +265,6 @@ function isTaintedContextExpression(exprNode, tainted) {
 		}
 	}
 	return false;
-}
-
-function collectPatternBoundNames(patternNode, out) {
-	if (!patternNode) return;
-	if (patternNode.type === "Identifier") {
-		out.add(patternNode.name);
-	} else if (patternNode.type === "AssignmentPattern") {
-		collectPatternBoundNames(patternNode.left, out);
-	} else if (patternNode.type === "RestElement") {
-		collectPatternBoundNames(patternNode.argument, out);
-	} else if (patternNode.type === "ObjectPattern") {
-		for (const prop of patternNode.properties ?? []) {
-			if (prop?.type === "Property") collectPatternBoundNames(prop.value, out);
-			else collectPatternBoundNames(prop, out);
-		}
-	} else if (patternNode.type === "ArrayPattern") {
-		for (const el of patternNode.elements ?? []) collectPatternBoundNames(el, out);
-	}
 }
 
 const TS_RUNTIME_EXPRESSION_WRAPPERS = new Set([
@@ -984,51 +968,49 @@ export default {
 		"no-unmemoized-fullscreen-probe": {
 			meta: { type: "problem", schema: [] },
 			create(context) {
-				const scopeStack = [];
-				const pushScope = () => scopeStack.push(new Set());
-				const popScope = () => scopeStack.pop();
-				const markRuntimeVar = (name) => {
-					if (scopeStack.length > 0) {
-						scopeStack[scopeStack.length - 1].add(name);
-					}
-				};
-				const isRuntimeVar = (name) => {
-					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-						if (scopeStack[i].has(name)) return true;
-					}
-					return false;
-				};
+				const tracker = createLexicalScopeTracker();
 				const message =
 					"do not read .isFullscreen directly on getActiveHostRuntime() / acquireHostRuntime() in src/features/; use isActiveHostFullscreen() or getRenderPassContext() from src/shared/host-runtime.ts";
 
 				return {
-					Program: pushScope,
-					"Program:exit": popScope,
-					BlockStatement: pushScope,
-					"BlockStatement:exit": popScope,
-					FunctionDeclaration: pushScope,
-					"FunctionDeclaration:exit": popScope,
-					FunctionExpression: pushScope,
-					"FunctionExpression:exit": popScope,
-					ArrowFunctionExpression: pushScope,
-					"ArrowFunctionExpression:exit": popScope,
+					...tracker.createScopeVisitors(),
 
-					VariableDeclarator(node) {
-						if (node.id?.type === "Identifier" && isHostRuntimeAcquirerExpr(node.init)) {
-							markRuntimeVar(node.id.name);
+					VariableDeclaration(node) {
+						const setTracked =
+							node.kind === "var"
+								? tracker.setResolvedBindingTracked
+								: tracker.setCurrentBindingTracked;
+						for (const decl of node.declarations ?? []) {
+							if (decl.id?.type === "Identifier") {
+								setTracked(decl.id.name, isHostRuntimeAcquirerExpr(decl.init));
+								continue;
+							}
+							for (const name of collectPatternBoundNames(decl.id)) {
+								setTracked(name, false);
+							}
 						}
 					},
 
 					AssignmentExpression(node) {
-						if (node.left?.type === "Identifier" && isHostRuntimeAcquirerExpr(node.right)) {
-							markRuntimeVar(node.left.name);
+						if (node.left?.type === "Identifier") {
+							tracker.setResolvedBindingTracked(
+								node.left.name,
+								isHostRuntimeAcquirerExpr(node.right),
+							);
+							return;
+						}
+						for (const name of collectPatternBoundNames(node.left)) {
+							tracker.setResolvedBindingTracked(name, false);
 						}
 					},
 
 					MemberExpression(node) {
 						if (getMemberPropertyName(node) !== "isFullscreen") return;
 						const obj = unwrapTypeAndParens(node.object);
-						if (isHostRuntimeAcquirerExpr(obj) || (obj?.type === "Identifier" && isRuntimeVar(obj.name))) {
+						if (
+							isHostRuntimeAcquirerExpr(obj) ||
+							(obj?.type === "Identifier" && tracker.resolveCell(obj.name)?.tracked === true)
+						) {
 							context.report({ node, message });
 						}
 					},
@@ -1039,185 +1021,12 @@ export default {
 		"isolated-side-requests": {
 			meta: { type: "problem", schema: [] },
 			create(context) {
-				const scopeStack = [];
-				const deferredChecks = [];
-				const pushScope = (isFunctionLike = false) => {
-					scopeStack.push({ bindings: new Map(), isFunctionLike });
-				};
-				const popScope = () => {
-					scopeStack.pop();
-				};
-				const ensureCell = (scope, name) => {
-					let cell = scope.bindings.get(name);
-					if (!cell) {
-						cell = { safe: false, invalidated: false };
-						scope.bindings.set(name, cell);
-					}
-					return cell;
-				};
-				const collectPatternIdentifiers = (pattern, out) => {
-					if (!pattern) return;
-					switch (pattern.type) {
-						case "Identifier":
-							out.push(pattern.name);
-							return;
-						case "ObjectPattern":
-							for (const prop of pattern.properties ?? []) {
-								if (prop.type === "RestElement") {
-									collectPatternIdentifiers(prop.argument, out);
-								} else {
-									collectPatternIdentifiers(prop.value, out);
-								}
-							}
-							return;
-						case "ArrayPattern":
-							for (const elem of pattern.elements ?? []) {
-								if (elem) collectPatternIdentifiers(elem, out);
-							}
-							return;
-						case "AssignmentPattern":
-							collectPatternIdentifiers(pattern.left, out);
-							return;
-						case "RestElement":
-							collectPatternIdentifiers(pattern.argument, out);
-							return;
-						case "TSParameterProperty":
-							collectPatternIdentifiers(pattern.parameter, out);
-							return;
-						default:
-							return;
-					}
-				};
-				const preBindName = (name) => {
-					if (scopeStack.length > 0) {
-						ensureCell(scopeStack[scopeStack.length - 1], name);
-					}
-				};
-				const preBindPattern = (pattern) => {
-					const names = [];
-					collectPatternIdentifiers(pattern, names);
-					for (const name of names) {
-						preBindName(name);
-					}
-				};
-				const preBindStatement = (stmt) => {
-					if (!stmt || typeof stmt !== "object") return;
-					if (stmt.type === "ExportNamedDeclaration" && stmt.declaration) {
-						preBindStatement(stmt.declaration);
-						return;
-					}
-					if (stmt.type === "ExportDefaultDeclaration" && stmt.declaration) {
-						if (
-							(stmt.declaration.type === "FunctionDeclaration" ||
-								stmt.declaration.type === "ClassDeclaration") &&
-							stmt.declaration.id?.type === "Identifier"
-						) {
-							preBindName(stmt.declaration.id.name);
-						}
-						return;
-					}
-					if (stmt.type === "VariableDeclaration" && stmt.kind !== "var") {
-						for (const decl of stmt.declarations ?? []) {
-							preBindPattern(decl.id);
-						}
-						return;
-					}
-					if (
-						(stmt.type === "FunctionDeclaration" || stmt.type === "ClassDeclaration") &&
-						stmt.id?.type === "Identifier"
-					) {
-						preBindName(stmt.id.name);
-						return;
-					}
-					if (stmt.type === "ImportDeclaration") {
-						for (const spec of stmt.specifiers ?? []) {
-							if (spec.local?.type === "Identifier") {
-								preBindName(spec.local.name);
-							}
-						}
-					}
-				};
-				const bindInCurrentScope = (name, isSafe) => {
-					if (scopeStack.length === 0) return;
-					const cell = ensureCell(scopeStack[scopeStack.length - 1], name);
-					if (isSafe) {
-						if (!cell.invalidated) {
-							cell.safe = true;
-						}
-					} else {
-						cell.safe = false;
-						cell.invalidated = true;
-					}
-				};
-				const bindPatternUnsafe = (pattern) => {
-					const names = [];
-					collectPatternIdentifiers(pattern, names);
-					for (const name of names) {
-						bindInCurrentScope(name, false);
-					}
-				};
-				const bindVarUnsafe = (name) => {
-					bindInCurrentScope(name, false);
-					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-						if (scopeStack[i].isFunctionLike) {
-							const cell = ensureCell(scopeStack[i], name);
-							cell.safe = false;
-							cell.invalidated = true;
-							return;
-						}
-					}
-				};
-				const preBindHoistedVars = (root) => {
-					if (!root || typeof root !== "object") return;
-					const visit = (node) => {
-						if (!node || typeof node !== "object") return;
-						if (
-							node.type === "FunctionDeclaration" ||
-							node.type === "FunctionExpression" ||
-							node.type === "ArrowFunctionExpression"
-						) {
-							return;
-						}
-						if (node.type === "VariableDeclaration" && node.kind === "var") {
-							for (const decl of node.declarations ?? []) {
-								bindPatternUnsafe(decl.id);
-							}
-						}
-						for (const key of Object.keys(node)) {
-							if (key === "parent") continue;
-							const val = node[key];
-							if (Array.isArray(val)) {
-								for (const item of val) {
-									if (item && typeof item === "object" && typeof item.type === "string") {
-										visit(item);
-									}
-								}
-							} else if (val && typeof val === "object" && typeof val.type === "string") {
-								visit(val);
-							}
-						}
-					};
-					visit(root);
-				};
-				const resolveBindingCell = (name) => {
-					for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
-						const cell = scopeStack[i].bindings.get(name);
-						if (cell) return cell;
-					}
-					return null;
-				};
-				const invalidateBinding = (name) => {
-					const cell = resolveBindingCell(name);
-					if (cell) {
-						cell.safe = false;
-						cell.invalidated = true;
-					}
-				};
+				const tracker = createLexicalScopeTracker();
 				const invalidateExprRoots = (expr) => {
 					const unwrapped = unwrapTypeAndParens(expr);
 					if (!unwrapped) return;
 					if (unwrapped.type === "Identifier") {
-						invalidateBinding(unwrapped.name);
+						tracker.invalidateBinding(unwrapped.name);
 						return;
 					}
 					if (unwrapped.type === "ConditionalExpression") {
@@ -1289,124 +1098,7 @@ export default {
 					"build side LLM request options via buildSideRequestStreamOptions() from src/shared/side-request-options.ts so stateful conversation transports and message-thread continuations stay isolated (ADR-0010)";
 
 				return {
-					Program(node) {
-						pushScope(true);
-						for (const stmt of node.body ?? []) {
-							preBindStatement(stmt);
-						}
-						preBindHoistedVars(node);
-					},
-					"Program:exit"() {
-						for (const check of deferredChecks) {
-							if (!check.cell || !check.cell.safe) {
-								context.report({ node: check.node, message });
-							}
-						}
-						popScope();
-					},
-
-					BlockStatement(node) {
-						pushScope(false);
-						for (const stmt of node.body ?? []) {
-							preBindStatement(stmt);
-						}
-					},
-					"BlockStatement:exit": popScope,
-
-					ForStatement(node) {
-						pushScope(false);
-						if (node.init?.type === "VariableDeclaration" && node.init.kind !== "var") {
-							for (const decl of node.init.declarations ?? []) {
-								preBindPattern(decl.id);
-							}
-						}
-					},
-					"ForStatement:exit": popScope,
-
-					ForInStatement(node) {
-						pushScope(false);
-						if (node.left?.type === "VariableDeclaration" && node.left.kind !== "var") {
-							for (const decl of node.left.declarations ?? []) {
-								preBindPattern(decl.id);
-							}
-						}
-					},
-					"ForInStatement:exit": popScope,
-
-					ForOfStatement(node) {
-						pushScope(false);
-						if (node.left?.type === "VariableDeclaration" && node.left.kind !== "var") {
-							for (const decl of node.left.declarations ?? []) {
-								preBindPattern(decl.id);
-							}
-						}
-					},
-					"ForOfStatement:exit": popScope,
-
-					SwitchStatement(node) {
-						pushScope(false);
-						for (const switchCase of node.cases ?? []) {
-							for (const stmt of switchCase.consequent ?? []) {
-								preBindStatement(stmt);
-							}
-						}
-					},
-					"SwitchStatement:exit": popScope,
-
-					FunctionDeclaration(node) {
-						if (node.id?.type === "Identifier") {
-							bindInCurrentScope(node.id.name, false);
-						}
-						pushScope(true);
-						for (const param of node.params ?? []) {
-							bindPatternUnsafe(param);
-						}
-						preBindHoistedVars(node.body);
-					},
-					"FunctionDeclaration:exit": popScope,
-
-					FunctionExpression(node) {
-						pushScope(true);
-						if (node.id?.type === "Identifier") {
-							bindInCurrentScope(node.id.name, false);
-						}
-						for (const param of node.params ?? []) {
-							bindPatternUnsafe(param);
-						}
-						preBindHoistedVars(node.body);
-					},
-					"FunctionExpression:exit": popScope,
-
-					ArrowFunctionExpression(node) {
-						pushScope(true);
-						for (const param of node.params ?? []) {
-							bindPatternUnsafe(param);
-						}
-						preBindHoistedVars(node.body);
-					},
-					"ArrowFunctionExpression:exit": popScope,
-
-					CatchClause(node) {
-						pushScope(false);
-						if (node.param) {
-							bindPatternUnsafe(node.param);
-						}
-					},
-					"CatchClause:exit": popScope,
-
-					ClassDeclaration(node) {
-						if (node.id?.type === "Identifier") {
-							bindInCurrentScope(node.id.name, false);
-						}
-					},
-
-					ImportDeclaration(node) {
-						for (const spec of node.specifiers ?? []) {
-							if (spec.local?.type === "Identifier") {
-								bindInCurrentScope(spec.local.name, false);
-							}
-						}
-					},
+					...tracker.createScopeVisitors(),
 
 					VariableDeclaration(node) {
 						for (const decl of node.declarations ?? []) {
@@ -1415,19 +1107,17 @@ export default {
 								decl.id?.type === "Identifier" &&
 								isSideOptionsBuilderCall(decl.init)
 							) {
-								bindInCurrentScope(decl.id.name, true);
+								tracker.markTrackedConst(decl.id.name);
 								continue;
 							}
 							if (decl.init) {
 								invalidateExprRoots(decl.init);
 							}
-							const names = [];
-							collectPatternIdentifiers(decl.id, names);
-							for (const name of names) {
+							for (const name of collectPatternBoundNames(decl.id)) {
 								if (node.kind === "var") {
-									bindVarUnsafe(name);
+									tracker.bindVarUntracked(name);
 								} else {
-									bindInCurrentScope(name, false);
+									tracker.bindCurrentUntracked(name);
 								}
 							}
 						}
@@ -1437,13 +1127,11 @@ export default {
 						invalidateExprRoots(node.right);
 						const rootName = getRootIdentifierName(node.left);
 						if (rootName) {
-							invalidateBinding(rootName);
+							tracker.invalidateBinding(rootName);
 							return;
 						}
-						const names = [];
-						collectPatternIdentifiers(node.left, names);
-						for (const name of names) {
-							invalidateBinding(name);
+						for (const name of collectPatternBoundNames(node.left)) {
+							tracker.invalidateBinding(name);
 						}
 					},
 
@@ -1482,13 +1170,13 @@ export default {
 
 					UpdateExpression(node) {
 						const rootName = getRootIdentifierName(node.argument);
-						if (rootName) invalidateBinding(rootName);
+						if (rootName) tracker.invalidateBinding(rootName);
 					},
 
 					UnaryExpression(node) {
 						if (node.operator !== "delete") return;
 						const rootName = getRootIdentifierName(node.argument);
-						if (rootName) invalidateBinding(rootName);
+						if (rootName) tracker.invalidateBinding(rootName);
 					},
 
 					NewExpression(node) {
@@ -1499,7 +1187,7 @@ export default {
 						const callee = unwrapTypeAndParens(node.callee);
 						if (isObjectAssignCallee(callee)) {
 							const targetName = getRootIdentifierName(node.arguments?.[0]);
-							if (targetName) invalidateBinding(targetName);
+							if (targetName) tracker.invalidateBinding(targetName);
 							invalidateArgList(node.arguments);
 							return;
 						}
@@ -1513,7 +1201,12 @@ export default {
 							return;
 						}
 						if (optionsArg?.type === "Identifier") {
-							deferredChecks.push({ node, cell: resolveBindingCell(optionsArg.name) });
+							const cell = tracker.resolveCell(optionsArg.name);
+							tracker.deferCheck(() => {
+								if (!cell || !cell.tracked) {
+									context.report({ node, message });
+								}
+							});
 							return;
 						}
 						context.report({ node, message });

@@ -6,6 +6,7 @@ import {
 	type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey } from "@earendil-works/pi-tui";
+import { getGlobalSlot } from "../../shared/global-slot.ts";
 import { getActiveHostRuntime } from "../../shared/host-runtime.ts";
 import { hasBlockingModalOverlay } from "../../shared/modal-card.ts";
 import {
@@ -56,8 +57,7 @@ interface PromptSuggestionBridge {
 }
 
 function getSuggestionBridgeSlot(): { bridge?: PromptSuggestionBridge } {
-	const g = globalThis as Record<symbol, { bridge?: PromptSuggestionBridge } | undefined>;
-	return (g[SUGGESTION_BRIDGE_KEY] ??= {});
+	return getGlobalSlot<{ bridge?: PromptSuggestionBridge }>(SUGGESTION_BRIDGE_KEY, () => ({}));
 }
 
 export function isPromptSuggestionsEnabled(): boolean {
@@ -207,6 +207,60 @@ function launchBackgroundPromptSuggestion(params: BackgroundSuggestionParams): v
 	})();
 }
 
+function registerPromptSuggestionCommand(pi: ExtensionAPI): void {
+	pi.registerCommand("suggestions", {
+		description: t("suggestions.command"),
+		getArgumentCompletions: (prefix) => {
+			const typed = prefix.trimStart().toLowerCase();
+			const items = SUGGESTIONS_MODES.filter(
+				(choice) => choice.startsWith(typed) && choice !== typed.trimEnd(),
+			).map((choice) => ({ value: choice, label: choice }));
+			return items.length > 0 ? items : null;
+		},
+		handler: async (args, ctx) => {
+			const arg = args.trim().toLowerCase();
+			if (arg !== "" && arg !== "on" && arg !== "off") {
+				ctx.ui.notify(t("suggestions.usage"), "warning");
+				return;
+			}
+
+			const current = isPromptSuggestionsEnabled();
+			const next = arg === "on" ? true : arg === "off" ? false : !current;
+			const active = setPromptSuggestionsEnabled(next);
+			ctx.ui.notify(
+				t("suggestions.toggled", { state: active ? t("state.on") : t("state.off") }),
+				"info",
+			);
+		},
+	});
+}
+
+function createPromptSuggestionBridge(state: {
+	readonly isEnabled: () => boolean;
+	readonly setEnabled: (next: boolean) => boolean;
+	readonly getActiveSuggestion: () => string | undefined;
+	readonly clearActiveSuggestion: () => void;
+}): PromptSuggestionBridge {
+	return {
+		isEnabled: () => state.isEnabled(),
+		setEnabled: (next) => state.setEnabled(next),
+		hasActive: () => Boolean(state.isEnabled() && state.getActiveSuggestion()),
+		accept: (editor) => {
+			const active = state.getActiveSuggestion();
+			if (!state.isEnabled() || !active) return false;
+			state.clearActiveSuggestion();
+			editor.acceptTextWithUndoSnapshot(active);
+			return true;
+		},
+		dismiss: () => {
+			if (!state.getActiveSuggestion()) return false;
+			state.clearActiveSuggestion();
+			requestRender();
+			return true;
+		},
+	};
+}
+
 export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 	const superseder = installExternalSuggestionSuperseder(pi, () => {
 		enabled = resolveEffectivePromptSuggestionsEnabled(superseder);
@@ -236,7 +290,7 @@ export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 		},
 	});
 
-	getSuggestionBridgeSlot().bridge = {
+	getSuggestionBridgeSlot().bridge = createPromptSuggestionBridge({
 		isEnabled: () => enabled,
 		setEnabled: (next) => {
 			enabled = updatePiUiUserConfig({ promptSuggestions: next }).promptSuggestions;
@@ -244,50 +298,16 @@ export function registerPromptSuggestionFeature(pi: ExtensionAPI): void {
 			requestRender();
 			return enabled;
 		},
-		hasActive: () => Boolean(enabled && activeSuggestion),
-		accept: (editor) => {
-			if (!enabled || !activeSuggestion) return false;
-			const accepted = activeSuggestion;
+		getActiveSuggestion: () => activeSuggestion,
+		clearActiveSuggestion: () => {
 			activeSuggestion = undefined;
-			editor.acceptTextWithUndoSnapshot(accepted);
-			return true;
 		},
-		dismiss: () => {
-			if (!activeSuggestion) return false;
-			activeSuggestion = undefined;
-			requestRender();
-			return true;
-		},
-	};
+	});
 
 	registerFeatureComposerHooks("prompt-suggestion", suggestionComposerHooks);
 
 	withConartiInternalRegistration(() => {
-		pi.registerCommand("suggestions", {
-			description: t("suggestions.command"),
-			getArgumentCompletions: (prefix) => {
-				const typed = prefix.trimStart().toLowerCase();
-				const items = SUGGESTIONS_MODES.filter(
-					(choice) => choice.startsWith(typed) && choice !== typed.trimEnd(),
-				).map((choice) => ({ value: choice, label: choice }));
-				return items.length > 0 ? items : null;
-			},
-			handler: async (args, ctx) => {
-				const arg = args.trim().toLowerCase();
-				if (arg !== "" && arg !== "on" && arg !== "off") {
-					ctx.ui.notify(t("suggestions.usage"), "warning");
-					return;
-				}
-
-				const current = isPromptSuggestionsEnabled();
-				const next = arg === "on" ? true : arg === "off" ? false : !current;
-				const active = setPromptSuggestionsEnabled(next);
-				ctx.ui.notify(
-					t("suggestions.toggled", { state: active ? t("state.on") : t("state.off") }),
-					"info",
-				);
-			},
-		});
+		registerPromptSuggestionCommand(pi);
 
 		pi.on("context_with_system", async (event) => {
 			lastRequest = event.messages;
