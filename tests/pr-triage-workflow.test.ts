@@ -512,4 +512,24 @@ describe("PR triage collector & adversarial DECLINE verification", () => {
 			classifyBotDeclineReply("The service is temporarily unavailable."),
 		).toBe("bot_transient_error");
 	});
+
+	it("accepts trailing retry suffixes across all transient bot error branches without matching substantive pushbacks", () => {
+		expect(
+			classifyBotDeclineReply("Sorry, I couldn't answer that right now. Please try again later."),
+		).toBe("bot_transient_error");
+		expect(
+			classifyBotDeclineReply("Service temporarily unavailable. Please try again."),
+		).toBe("bot_transient_error");
+		expect(
+			classifyBotDeclineReply(
+				"Something went wrong while processing your request, please try again shortly.",
+			),
+		).toBe("bot_transient_error");
+		expect(
+			classifyBotDeclineReply("Rate limit exceeded. Please try again in a moment."),
+		).toBe("bot_transient_error");
+		expect(
+			classifyBotDeclineReply("This still fails on shadowed variables. Please try again."),
+		).toBe("bot_pushed_back");
+	});
 });
