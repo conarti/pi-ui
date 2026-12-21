@@ -292,15 +292,17 @@ function resolveContextWindowHeaderInputs(ctx: ExtensionContext): {
 	readonly reportedPercent: number | undefined;
 } {
 	const usage = ctx.getContextUsage?.();
+	const usageContextWindow = readPositiveFiniteTokens(usage?.contextWindow);
 	const rawContextWindow =
-		readPositiveFiniteTokens(usage?.contextWindow) ??
+		usageContextWindow ??
 		readPositiveFiniteTokens(ctx.model?.contextWindow) ??
 		DEFAULT_CONTEXT_WINDOW;
 	const contextWindow = resolveEffectiveContextWindow(ctx.model, rawContextWindow);
 	const reportedTokens = readPositiveFiniteTokens(usage?.tokens);
-	/* Recompute percentage against the effective ceiling whenever it differs from Pi's raw scheduling window. */
+	/* Trust host usage.percent only when usage.contextWindow itself is valid and matches the effective ceiling. */
 	const reportedPercent =
-		contextWindow === rawContextWindow &&
+		usageContextWindow !== undefined &&
+		contextWindow === usageContextWindow &&
 		reportedTokens !== undefined &&
 		typeof usage?.percent === "number" &&
 		Number.isFinite(usage.percent)

@@ -1545,6 +1545,37 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		const nonPositiveCtx = makeCtx(0, -100, 25);
 		expect(measureContextWindowUsage(nonPositiveCtx).rawContextWindow).toBe(200_000);
 
+		const divergentModelFallback = makeCtx(Number.NaN, 500_000, 25);
+		const divergentModelUsage = measureContextWindowUsage(divergentModelFallback);
+		const divergentModelSnap = buildContextWindowSnapshot(fakePi, divergentModelFallback, branch);
+		expect(divergentModelUsage.percent).toBeCloseTo(10, 6);
+		expect(divergentModelSnap.percent).toBeCloseTo(10, 6);
+
+		const divergentDefaultFallback = makeCtx(Number.NaN, undefined, 90);
+		const divergentDefaultUsage = measureContextWindowUsage(divergentDefaultFallback);
+		const divergentDefaultSnap = buildContextWindowSnapshot(
+			fakePi,
+			divergentDefaultFallback,
+			branch,
+		);
+		expect(divergentDefaultUsage.percent).toBeCloseTo(25, 6);
+		expect(divergentDefaultSnap.percent).toBeCloseTo(25, 6);
+
+		const missingUsageWindow = makeCtx(undefined, 500_000, 80);
+		expect(measureContextWindowUsage(missingUsageWindow).percent).toBeCloseTo(10, 6);
+
+		const nanPercentNonPositiveCtx = makeCtx(0, -100, Number.NaN);
+		const nanPercentUsage = measureContextWindowUsage(nanPercentNonPositiveCtx);
+		expect(nanPercentUsage.rawContextWindow).toBe(200_000);
+		expect(nanPercentUsage.percent).toBeCloseTo(25, 6);
+
+		const validMatchingUsage = makeCtx(100_000, 500_000, 42.5);
+		const matchingUsage = measureContextWindowUsage(validMatchingUsage);
+		const matchingSnap = buildContextWindowSnapshot(fakePi, validMatchingUsage, branch);
+		expect(matchingUsage.contextWindow).toBe(100_000);
+		expect(matchingUsage.percent).toBeCloseTo(42.5, 6);
+		expect(matchingSnap.percent).toBeCloseTo(42.5, 6);
+
 		expect(parseContextWindowSpec("50%", Number.NaN)).toBe(100_000);
 		expect(resolveEffectiveContextWindow(undefined, Number.NaN, {})).toBe(200_000);
 	});
