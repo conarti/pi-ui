@@ -25,6 +25,7 @@ import { computeOuterCanvasMargin } from "../../shared/host-margins.ts";
 import { copyToClipboard } from "../../shared/host-os-adapters.ts";
 import { isActiveHostFullscreen } from "../../shared/host-runtime.ts";
 import { t } from "../../shared/i18n.ts";
+import { getPiUiConfigVersion } from "../../shared/pi-ui-config.ts";
 import { claimHover } from "../../shared/runtime-hooks.ts";
 import { isSlotOwnedByPiUi } from "../slot-arbitration/index.ts";
 import { requestRender } from "../../shared/ui-action-bridge.ts";
@@ -314,6 +315,33 @@ function buildHeaderLayout(params: HeaderLayoutParams): {
 	return { lines, hits };
 }
 
+function formatEffectiveWindowMeta(value: unknown): string {
+	return typeof value === "number" || typeof value === "string" ? String(value) : "";
+}
+
+function buildHeaderContextUsageKey(
+	sessionId: string,
+	leafId: string,
+	model:
+		| {
+				provider?: string;
+				id?: string;
+				contextWindow?: number;
+				effectiveContextWindow?: unknown;
+		  }
+		| undefined,
+): string {
+	return [
+		sessionId,
+		leafId,
+		model?.provider ?? "",
+		model?.id ?? "",
+		model?.contextWindow ?? "",
+		formatEffectiveWindowMeta(model?.effectiveContextWindow),
+		getPiUiConfigVersion(),
+	].join(":");
+}
+
 class SessionHeaderView implements Component {
 	private hoveredId: string | null = null;
 	private hits: HitBox[] = [];
@@ -361,7 +389,18 @@ class SessionHeaderView implements Component {
 			| { getSessionId?: () => string; getLeafId?: () => string | null }
 			| undefined;
 		if (typeof sm?.getLeafId === "function") {
-			const usageKey = `${sm.getSessionId?.() ?? ""}:${sm.getLeafId() ?? ""}:${this.ctx.model?.id ?? ""}:${this.ctx.model?.contextWindow ?? ""}`;
+			const usageKey = buildHeaderContextUsageKey(
+				sm.getSessionId?.() ?? "",
+				sm.getLeafId() ?? "",
+				this.ctx.model as
+					| {
+							provider?: string;
+							id?: string;
+							contextWindow?: number;
+							effectiveContextWindow?: unknown;
+					  }
+					| undefined,
+			);
 			if (this.usageCache && this.usageCache.key === usageKey) {
 				return { usageKey, ...this.usageCache.value };
 			}

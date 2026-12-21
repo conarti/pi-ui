@@ -1,13 +1,17 @@
 import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { loadPiUiUserConfig } from "./pi-ui-config.ts";
 import { readSessionBranchSnapshot, readSessionEntriesSnapshot } from "./turn-session.ts";
 
 const CHARS_PER_TOKEN_ESTIMATE = 3.8;
 const DEFAULT_CONTEXT_WINDOW = 200_000;
+const MIN_EFFECTIVE_CONTEXT_WINDOW = 1_000;
+const CONTEXT_SPEC_PATTERN = /^(\d+(?:\.\d+)?)\s*(%|k|m)?$/iu;
 
 export interface ContextWindowUsageSummary {
 	readonly usedTokens: number;
 	readonly contextWindow: number;
+	readonly rawContextWindow: number;
 	readonly percent: number;
 }
 
@@ -18,6 +22,7 @@ export interface ContextWindowSnapshot {
 	readonly workingDir: string;
 	readonly totalTokens: number;
 	readonly contextWindow: number;
+	readonly rawContextWindow: number;
 	readonly percent: number;
 	readonly systemTokens: number;
 	readonly messageTokens: number;
@@ -25,6 +30,12 @@ export interface ContextWindowSnapshot {
 	readonly freeTokens: number;
 	readonly toolCount: number;
 	readonly skillCount: number;
+}
+
+export interface EffectiveContextModelLike {
+	readonly provider?: string;
+	readonly id?: string;
+	readonly effectiveContextWindow?: unknown;
 }
 
 interface RawCategoryTokenEstimate {
@@ -98,27 +109,166 @@ function estimateRawCategoryTokens(
 	};
 }
 
+function clampEffectiveCeiling(tokens: number, rawContextWindow: number): number | undefined {
+	if (!Number.isFinite(tokens)) return undefined;
+	const minCeiling = Math.min(MIN_EFFECTIVE_CONTEXT_WINDOW, rawContextWindow);
+	return Math.min(rawContextWindow, Math.max(minCeiling, tokens));
+}
+
+function parseContextWindowString(spec: string, rawContextWindow: number): number | undefined {
+	const match = CONTEXT_SPEC_PATTERN.exec(spec.trim());
+	if (!match) return undefined;
+	const value = Number(match[1]);
+	if (!Number.isFinite(value) || value <= 0) return undefined;
+	const unit = match[2]?.toLowerCase();
+	if (unit === "%") {
+		if (value > 100) return undefined;
+		return clampEffectiveCeiling(Math.round(rawContextWindow * (value / 100)), rawContextWindow);
+	}
+	const multiplier = unit === "k" ? 1_000 : unit === "m" ? 1_000_000 : 1;
+	return clampEffectiveCeiling(Math.round(value * multiplier), rawContextWindow);
+}
+
+/**
+ * Parses a numeric token ceiling, K/M shorthand, or percentage string into a clamped effective context window.
+ */
+export function parseContextWindowSpec(
+	spec: number | string | undefined,
+	rawContextWindow: number,
+): number | undefined {
+	const safeRaw = Math.max(1, Math.round(rawContextWindow));
+	if (typeof spec === "number") {
+		return Number.isFinite(spec) && spec > 0
+			? clampEffectiveCeiling(Math.round(spec), safeRaw)
+			: undefined;
+	}
+	if (typeof spec === "string") {
+		return parseContextWindowString(spec, safeRaw);
+	}
+	return undefined;
+}
+
+function compileGlobPattern(pattern: string): RegExp {
+	const escaped = pattern.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replaceAll("*", ".*");
+	return new RegExp(`^${escaped}$`, "iu");
+}
+
+function findExactOverride(
+	entries: ReadonlyArray<readonly [string, number | string]>,
+	target: string,
+	requireSlash: boolean,
+	rawContextWindow: number,
+): number | undefined {
+	const lowerTarget = target.toLowerCase();
+	for (const [key, value] of entries) {
+		if (key.includes("*")) continue;
+		if (key.includes("/") !== requireSlash) continue;
+		if (key.toLowerCase() !== lowerTarget) continue;
+		const parsed = parseContextWindowSpec(value, rawContextWindow);
+		if (parsed !== undefined) return parsed;
+	}
+	return undefined;
+}
+
+function findWildcardOverride(
+	entries: ReadonlyArray<readonly [string, number | string]>,
+	target: string,
+	requireSlash: boolean,
+	rawContextWindow: number,
+): number | undefined {
+	const matched = entries.filter(
+		([key]) =>
+			key.includes("*") &&
+			key.includes("/") === requireSlash &&
+			compileGlobPattern(key).test(target),
+	);
+	matched.sort((a, b) => b[0].replaceAll("*", "").length - a[0].replaceAll("*", "").length);
+	for (const [, value] of matched) {
+		const parsed = parseContextWindowSpec(value, rawContextWindow);
+		if (parsed !== undefined) return parsed;
+	}
+	return undefined;
+}
+
+function resolveOverrideCeiling(
+	provider: string,
+	modelId: string,
+	rawContextWindow: number,
+	overrides: Readonly<Record<string, number | string>>,
+): number | undefined {
+	const entries = Object.entries(overrides)
+		.map(([rawKey, val]) => [rawKey.trim(), val] as const)
+		.filter(([key]) => key.length > 0);
+	if (entries.length === 0) return undefined;
+
+	const fullId = provider && modelId ? `${provider}/${modelId}` : "";
+	if (fullId) {
+		const exactFull = findExactOverride(entries, fullId, true, rawContextWindow);
+		if (exactFull !== undefined) return exactFull;
+	}
+	if (modelId) {
+		const exactModel = findExactOverride(entries, modelId, false, rawContextWindow);
+		if (exactModel !== undefined) return exactModel;
+	}
+	if (fullId) {
+		const globFull = findWildcardOverride(entries, fullId, true, rawContextWindow);
+		if (globFull !== undefined) return globFull;
+	}
+	if (modelId) {
+		return findWildcardOverride(entries, modelId, false, rawContextWindow);
+	}
+	return undefined;
+}
+
+/**
+ * Resolves the effective display context ceiling from user overrides, optional model metadata, or the raw window.
+ */
+export function resolveEffectiveContextWindow(
+	model: EffectiveContextModelLike | undefined,
+	rawContextWindow: number,
+	overrides: Readonly<Record<string, number | string>> = loadPiUiUserConfig()
+		.contextWindowOverrides,
+): number {
+	const safeRaw = Math.max(1, Math.round(rawContextWindow));
+	const provider = typeof model?.provider === "string" ? model.provider.trim() : "";
+	const modelId = typeof model?.id === "string" ? model.id.trim() : "";
+
+	const overrideCeiling = resolveOverrideCeiling(provider, modelId, safeRaw, overrides);
+	if (overrideCeiling !== undefined) return overrideCeiling;
+
+	const metaField = (model as Record<string, unknown> | undefined)?.effectiveContextWindow;
+	if (typeof metaField === "number" || typeof metaField === "string") {
+		const parsedMeta = parseContextWindowSpec(metaField, safeRaw);
+		if (parsedMeta !== undefined) return parsedMeta;
+	}
+	return safeRaw;
+}
+
 function resolveContextWindowHeaderInputs(ctx: ExtensionContext): {
 	readonly contextWindow: number;
+	readonly rawContextWindow: number;
 	readonly reportedTokens: number | undefined;
 	readonly reportedPercent: number | undefined;
 } {
 	const usage = ctx.getContextUsage?.();
-	const contextWindow = Math.max(
+	const rawContextWindow = Math.max(
 		1,
-		usage?.contextWindow ?? ctx.model?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+		Math.round(usage?.contextWindow ?? ctx.model?.contextWindow ?? DEFAULT_CONTEXT_WINDOW),
 	);
+	const contextWindow = resolveEffectiveContextWindow(ctx.model, rawContextWindow);
 	const reportedTokens =
 		typeof usage?.tokens === "number" && Number.isFinite(usage.tokens) && usage.tokens > 0
 			? Math.round(usage.tokens)
 			: undefined;
+	/* Recompute percentage against the effective ceiling whenever it differs from Pi's raw scheduling window. */
 	const reportedPercent =
+		contextWindow === rawContextWindow &&
 		reportedTokens !== undefined &&
 		typeof usage?.percent === "number" &&
 		Number.isFinite(usage.percent)
 			? Math.max(0, Math.min(100, usage.percent))
 			: undefined;
-	return { contextWindow, reportedTokens, reportedPercent };
+	return { contextWindow, rawContextWindow, reportedTokens, reportedPercent };
 }
 
 function resolvePercent(
@@ -131,15 +281,17 @@ function resolvePercent(
 }
 
 /**
- * Вычисляет активное заполнение контекстного окна для шапки сессии по тем же правилам,
- * что и `Context Inspector` (с быстрым путём O(1), когда хост уже сообщил `usage.tokens > 0`).
+ * Computes active context-window usage for the session header using the same rules as `Context Inspector`
+ * (with an O(1) fast path when the host already reports `usage.tokens > 0`).
  */
 export function measureContextWindowUsage(ctx: ExtensionContext): ContextWindowUsageSummary {
-	const { contextWindow, reportedTokens, reportedPercent } = resolveContextWindowHeaderInputs(ctx);
+	const { contextWindow, rawContextWindow, reportedTokens, reportedPercent } =
+		resolveContextWindowHeaderInputs(ctx);
 	if (reportedTokens !== undefined) {
 		return {
 			usedTokens: reportedTokens,
 			contextWindow,
+			rawContextWindow,
 			percent: resolvePercent(reportedTokens, contextWindow, reportedPercent),
 		};
 	}
@@ -153,6 +305,7 @@ export function measureContextWindowUsage(ctx: ExtensionContext): ContextWindowU
 	return {
 		usedTokens: rawTotal,
 		contextWindow,
+		rawContextWindow,
 		percent: resolvePercent(rawTotal, contextWindow, undefined),
 	};
 }
@@ -166,14 +319,15 @@ function readSessionId(sessionManager: unknown): string {
 }
 
 /**
- * Строит полный снимок контекстного окна и метаданных сессии для `Context Inspector`.
+ * Builds the full context-window breakdown and session metadata snapshot for `Context Inspector`.
  */
 export function buildContextWindowSnapshot(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	branch: readonly unknown[],
 ): ContextWindowSnapshot {
-	const { contextWindow, reportedTokens, reportedPercent } = resolveContextWindowHeaderInputs(ctx);
+	const { contextWindow, rawContextWindow, reportedTokens, reportedPercent } =
+		resolveContextWindowHeaderInputs(ctx);
 	const sysPrompt = ctx.getSystemPrompt?.() ?? "";
 	const { rawSys, rawOverhead, rawTotal } = estimateRawCategoryTokens(sysPrompt, branch);
 	const rawSum = Math.max(1, rawTotal);
@@ -195,6 +349,7 @@ export function buildContextWindowSnapshot(
 	return {
 		totalTokens,
 		contextWindow,
+		rawContextWindow,
 		percent,
 		systemTokens,
 		messageTokens,

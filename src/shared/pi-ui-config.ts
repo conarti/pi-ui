@@ -47,6 +47,7 @@ export interface PiUiUserConfig {
 	readonly aiWorkingStatus: boolean;
 	readonly subagentAutoDetachSec: number;
 	readonly slotOwners: Readonly<Record<string, string>>;
+	readonly contextWindowOverrides: Readonly<Record<string, number | string>>;
 }
 
 export const DEFAULT_PI_UI_USER_CONFIG: PiUiUserConfig = {
@@ -61,6 +62,7 @@ export const DEFAULT_PI_UI_USER_CONFIG: PiUiUserConfig = {
 	aiWorkingStatus: false,
 	subagentAutoDetachSec: 120,
 	slotOwners: {},
+	contextWindowOverrides: {},
 };
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
@@ -109,6 +111,21 @@ function parseSlotOwners(value: unknown): Record<string, string> {
 	return out;
 }
 
+function parseContextWindowOverrides(value: unknown): Record<string, number | string> {
+	if (!isJsonObject(value)) return {};
+	const out: Record<string, number | string> = {};
+	for (const [rawKey, rawVal] of Object.entries(value)) {
+		const key = rawKey.trim();
+		if (!key) continue;
+		if (typeof rawVal === "number" && Number.isFinite(rawVal) && rawVal > 0) {
+			out[key] = rawVal;
+		} else if (typeof rawVal === "string" && rawVal.trim().length > 0) {
+			out[key] = rawVal.trim();
+		}
+	}
+	return out;
+}
+
 /**
  * Computes the user config `pi-ui.json` path dynamically via `getAgentDir()`
  * so `PI_CODING_AGENT_DIR` overrides in tests and restarts take effect without stale caching.
@@ -126,7 +143,7 @@ export function getLegacyToolDisplayConfigPath(): string {
 
 export function parsePiUiUserConfig(raw: unknown): PiUiUserConfig {
 	if (!isJsonObject(raw)) {
-		return { ...DEFAULT_PI_UI_USER_CONFIG, slotOwners: {} };
+		return { ...DEFAULT_PI_UI_USER_CONFIG, slotOwners: {}, contextWindowOverrides: {} };
 	}
 	const d = DEFAULT_PI_UI_USER_CONFIG;
 	return {
@@ -142,6 +159,7 @@ export function parsePiUiUserConfig(raw: unknown): PiUiUserConfig {
 		subagentAutoDetachSec:
 			parseSubagentAutoDetachSec(raw.subagentAutoDetachSec) ?? d.subagentAutoDetachSec,
 		slotOwners: parseSlotOwners(raw.slotOwners),
+		contextWindowOverrides: parseContextWindowOverrides(raw.contextWindowOverrides),
 	};
 }
 
@@ -196,9 +214,9 @@ function isStatFreshAndUnchanged(prev: FileStatSnapshot, next: FileStatSnapshot,
 	return nowNs - next.mtimeNs > COARSE_MTIME_GUARD_NS;
 }
 
-function areSlotOwnersEqual(
-	a: Readonly<Record<string, string>>,
-	b: Readonly<Record<string, string>>,
+function areFlatRecordsEqual(
+	a: Readonly<Record<string, string | number>>,
+	b: Readonly<Record<string, string | number>>,
 ): boolean {
 	const aKeys = Object.keys(a);
 	const bKeys = Object.keys(b);
@@ -222,7 +240,8 @@ function arePiUiConfigsEqual(a: PiUiUserConfig | undefined, b: PiUiUserConfig): 
 		a.promptSuggestions === b.promptSuggestions &&
 		a.aiWorkingStatus === b.aiWorkingStatus &&
 		a.subagentAutoDetachSec === b.subagentAutoDetachSec &&
-		areSlotOwnersEqual(a.slotOwners, b.slotOwners)
+		areFlatRecordsEqual(a.slotOwners, b.slotOwners) &&
+		areFlatRecordsEqual(a.contextWindowOverrides, b.contextWindowOverrides)
 	);
 }
 
@@ -338,7 +357,11 @@ export function loadPiUiUserConfig(): PiUiUserConfig {
 				parsedValidJson = true;
 			}
 		} catch {
-			const fallback = { ...DEFAULT_PI_UI_USER_CONFIG, slotOwners: {} };
+			const fallback = {
+				...DEFAULT_PI_UI_USER_CONFIG,
+				slotOwners: {},
+				contextWindowOverrides: {},
+			};
 			return commitCachedConfig(path, legacyPath, primaryStat, MISSING_STAT, false, fallback);
 		}
 	}
@@ -437,6 +460,9 @@ export function updatePiUiUserConfig(patch: Partial<PiUiUserConfig>): PiUiUserCo
 	);
 	if (patch.slotOwners !== undefined) {
 		nextPatch.slotOwners = parseSlotOwners(patch.slotOwners);
+	}
+	if (patch.contextWindowOverrides !== undefined) {
+		nextPatch.contextWindowOverrides = parseContextWindowOverrides(patch.contextWindowOverrides);
 	}
 
 	const payload: Record<string, unknown> = {

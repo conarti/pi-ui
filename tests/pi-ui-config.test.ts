@@ -65,6 +65,7 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 			aiWorkingStatus: false,
 			subagentAutoDetachSec: 120,
 			slotOwners: {},
+			contextWindowOverrides: {},
 		});
 		expect(loadPiUiUserConfig()).toEqual(DEFAULT_PI_UI_USER_CONFIG);
 		expect(existsSync(getPiUiConfigPath())).toBe(false);
@@ -83,6 +84,15 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 			aiWorkingStatus: true,
 			subagentAutoDetachSec: 45,
 			slotOwners: { footer: "third-party-status", invalid: 42, empty: "" },
+			contextWindowOverrides: {
+				"external-cli/alpha-4-*": " 800K ",
+				"alpha-4-pro": 512_000,
+				"": "100K",
+				badNum: -10,
+				zero: 0,
+				emptyStr: "   ",
+				badType: true,
+			},
 		});
 		expect(parsed).toEqual({
 			toolDensity: "diff-focus",
@@ -96,6 +106,10 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 			aiWorkingStatus: true,
 			subagentAutoDetachSec: 45,
 			slotOwners: { footer: "third-party-status" },
+			contextWindowOverrides: {
+				"external-cli/alpha-4-*": "800K",
+				"alpha-4-pro": 512_000,
+			},
 		});
 
 		expect(parsePiUiUserConfig({ subagentAutoDetachSec: 0 }).subagentAutoDetachSec).toBe(0);
@@ -226,5 +240,12 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 		expect(JSON.parse(readFileSync(getPiUiConfigPath(), "utf8"))).toEqual({
 			subagentAutoDetachSec: 0,
 		});
+
+		const v3 = getPiUiConfigVersion();
+		const withOverrides = updatePiUiUserConfig({
+			contextWindowOverrides: { "external-cli/*": "700K", bad: -1 },
+		});
+		expect(withOverrides.contextWindowOverrides).toEqual({ "external-cli/*": "700K" });
+		expect(getPiUiConfigVersion()).toBeGreaterThan(v3);
 	});
 });

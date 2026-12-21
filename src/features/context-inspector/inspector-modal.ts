@@ -149,14 +149,22 @@ function buildContextUsageLines(
 	const { pal, dim, bright, val } = createInspectorPaint(theme);
 	const win = Math.max(1, data.contextWindow);
 
+	const tokensLine =
+		data.rawContextWindow > data.contextWindow
+			? t("context.tokensLineEffective", {
+					used: formatCompactTokens(data.totalTokens),
+					window: formatCompactTokens(data.contextWindow),
+					percent: data.percent.toFixed(1),
+					rawWindow: formatCompactTokens(data.rawContextWindow),
+				})
+			: t("context.tokensLine", {
+					used: formatCompactTokens(data.totalTokens),
+					window: formatCompactTokens(data.contextWindow),
+					percent: data.percent.toFixed(1),
+				});
+
 	const lines: string[] = [
-		`${bright(data.modelLabel)}  ${dim("·")}  ${val(
-			t("context.tokensLine", {
-				used: formatCompactTokens(data.totalTokens),
-				window: formatCompactTokens(data.contextWindow),
-				percent: data.percent.toFixed(1),
-			}),
-		)}`,
+		`${bright(data.modelLabel)}  ${dim("·")}  ${val(tokensLine)}`,
 		"",
 		...renderDiamondGridRows(data, innerWidth, theme, pal),
 		"",
@@ -485,13 +493,29 @@ function buildSessionUsageLines(
 	return lines;
 }
 
+function formatSessionInfoContextSummary(data: ContextWindowSnapshot): string {
+	if (data.rawContextWindow > data.contextWindow) {
+		return t("context.info.contextValueEffective", {
+			used: formatIntegerCount(data.totalTokens),
+			window: formatIntegerCount(data.contextWindow),
+			percent: data.percent.toFixed(1),
+			rawWindow: formatCompactTokens(data.rawContextWindow),
+		});
+	}
+	return t("context.info.contextValue", {
+		used: formatIntegerCount(data.totalTokens),
+		window: formatIntegerCount(data.contextWindow),
+		percent: data.percent.toFixed(1),
+	});
+}
+
 function buildSessionInfoLines(
 	data: ContextWindowSnapshot,
 	turnCount: number,
 	theme: Theme,
 ): string[] {
 	const { dim, val } = createInspectorPaint(theme);
-	const contextSummary = `${formatIntegerCount(data.totalTokens)} / ${formatIntegerCount(data.contextWindow)} tokens (${data.percent.toFixed(1)}%)`;
+	const contextSummary = formatSessionInfoContextSummary(data);
 
 	const pairs: ReadonlyArray<readonly [string, string, boolean]> = [
 		[t("context.info.title"), data.sessionTitle, true],
@@ -522,7 +546,7 @@ function formatSessionInfoClipboardText(data: ContextWindowSnapshot, turnCount: 
 		`${t("context.info.workingDir")}: ${data.workingDir}`,
 		`${t("context.info.model")}: ${data.modelLabel}`,
 		`${t("context.info.turn")}: ${turnCount}`,
-		`${t("context.info.context")}: ${formatIntegerCount(data.totalTokens)} / ${formatIntegerCount(data.contextWindow)} tokens (${data.percent.toFixed(1)}%)`,
+		`${t("context.info.context")}: ${formatSessionInfoContextSummary(data)}`,
 	].join("\n");
 }
 

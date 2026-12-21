@@ -22,6 +22,8 @@ import {
 import {
 	buildContextWindowSnapshot,
 	measureContextWindowUsage,
+	parseContextWindowSpec,
+	resolveEffectiveContextWindow,
 } from "../src/shared/context-window.ts";
 
 describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (pure seam)", () => {
@@ -1311,5 +1313,160 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 				reportedSnap.messageTokens +
 				reportedSnap.reasoningAndOverheadTokens,
 		).toBe(12_345);
+	});
+
+	it("parses numeric, K/M shorthand, and percentage context window specs with clamping and rejects malformed values", () => {
+		expect(parseContextWindowSpec(700_000, 1_000_000)).toBe(700_000);
+		expect(parseContextWindowSpec("700000", 1_000_000)).toBe(700_000);
+		expect(parseContextWindowSpec("800K", 1_000_000)).toBe(800_000);
+		expect(parseContextWindowSpec("512k", 1_000_000)).toBe(512_000);
+		expect(parseContextWindowSpec("0.8M", 1_000_000)).toBe(800_000);
+		expect(parseContextWindowSpec(" 512 K ", 1_000_000)).toBe(512_000);
+		expect(parseContextWindowSpec("80%", 1_000_000)).toBe(800_000);
+		expect(parseContextWindowSpec(500, 1_000_000)).toBe(1_000);
+		expect(parseContextWindowSpec("1.5M", 1_000_000)).toBe(1_000_000);
+		expect(parseContextWindowSpec(100, 500)).toBe(500);
+
+		for (const malformed of [
+			undefined,
+			"",
+			"   ",
+			"abc",
+			"0",
+			"-50K",
+			"150%",
+			0,
+			-100,
+			Number.NaN,
+			Number.POSITIVE_INFINITY,
+		]) {
+			expect(parseContextWindowSpec(malformed, 1_000_000)).toBeUndefined();
+		}
+	});
+
+	it("resolves effective context window precedence across exact keys, specificity-ranked globs, model metadata, and defaults", () => {
+		const model = {
+			provider: "external-cli",
+			id: "alpha-4-pro",
+			effectiveContextWindow: 512_000,
+		};
+
+		expect(
+			resolveEffectiveContextWindow(model, 1_000_000, {
+				"external-cli/*": "900K",
+				"external-cli/alpha-4-*": "800K",
+				"alpha-4-pro": "700K",
+				"EXTERNAL-CLI/ALPHA-4-PRO": "600K",
+			}),
+		).toBe(600_000);
+
+		expect(
+			resolveEffectiveContextWindow(model, 1_000_000, {
+				"external-cli/*": "900K",
+				"external-cli/alpha-4-*": "800K",
+				"alpha-4-pro": "700K",
+			}),
+		).toBe(700_000);
+
+		expect(
+			resolveEffectiveContextWindow(model, 1_000_000, {
+				"external-cli/*": "900K",
+				"external-cli/alpha-4-*": "800K",
+				"alpha-*": "650K",
+			}),
+		).toBe(800_000);
+
+		expect(
+			resolveEffectiveContextWindow(model, 1_000_000, {
+				"external-cli/*": "900K",
+				"alpha-*": "650K",
+			}),
+		).toBe(900_000);
+
+		expect(
+			resolveEffectiveContextWindow(model, 1_000_000, {
+				"alpha-*": "650K",
+				"alpha-4-*": "620K",
+			}),
+		).toBe(620_000);
+
+		expect(
+			resolveEffectiveContextWindow(model, 1_000_000, {
+				"external-cli/alpha-4-pro": "not-a-valid-ceiling",
+			}),
+		).toBe(512_000);
+
+		expect(resolveEffectiveContextWindow(model, 1_000_000, {})).toBe(512_000);
+		expect(
+			resolveEffectiveContextWindow({ provider: "external-cli", id: "alpha-4-pro" }, 1_000_000, {}),
+		).toBe(1_000_000);
+	});
+
+	it("keeps measureContextWindowUsage and buildContextWindowSnapshot aligned on effective ceilings while preserving rawContextWindow and standard models", () => {
+		const branch = [
+			{ type: "message", message: { role: "user", content: "Inspect effective context window" } },
+			{
+				type: "message",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "Checking effective ceiling." }],
+				},
+			},
+		];
+		const fakePi = { getAllTools: () => [{ name: "read" }] } as Pick<
+			ExtensionAPI,
+			"getAllTools"
+		> as ExtensionAPI;
+
+		const makeModelCtx = (effectiveContextWindow?: number): ExtensionContext =>
+			({
+				cwd: "/tmp/workspace",
+				model: {
+					provider: "external-cli",
+					id: "alpha-4-pro",
+					name: "Alpha 4 Pro",
+					contextWindow: 1_000_000,
+					...(effectiveContextWindow !== undefined ? { effectiveContextWindow } : {}),
+				},
+				getSystemPrompt: () => "System instructions",
+				getContextUsage: () => ({
+					tokens: 256_000,
+					contextWindow: 1_000_000,
+					percent: 25.6,
+				}),
+				sessionManager: {
+					getBranch: () => branch,
+					getEntries: () => branch,
+					getSessionId: () => "sess-effective",
+					getSessionName: () => "Effective Window",
+				},
+			}) as Pick<
+				ExtensionContext,
+				"cwd" | "model" | "getSystemPrompt" | "getContextUsage" | "sessionManager"
+			> as ExtensionContext;
+
+		const effectiveCtx = makeModelCtx(512_000);
+		const effectiveUsage = measureContextWindowUsage(effectiveCtx);
+		const effectiveSnap = buildContextWindowSnapshot(fakePi, effectiveCtx, branch);
+
+		expect(effectiveUsage.contextWindow).toBe(512_000);
+		expect(effectiveUsage.rawContextWindow).toBe(1_000_000);
+		expect(effectiveUsage.percent).toBeCloseTo(50, 6);
+		expect(effectiveSnap.contextWindow).toBe(512_000);
+		expect(effectiveSnap.rawContextWindow).toBe(1_000_000);
+		expect(effectiveSnap.percent).toBeCloseTo(50, 6);
+		expect(effectiveSnap.freeTokens).toBe(256_000);
+
+		const standardCtx = makeModelCtx(undefined);
+		const standardUsage = measureContextWindowUsage(standardCtx);
+		const standardSnap = buildContextWindowSnapshot(fakePi, standardCtx, branch);
+
+		expect(standardUsage.contextWindow).toBe(1_000_000);
+		expect(standardUsage.rawContextWindow).toBe(1_000_000);
+		expect(standardUsage.percent).toBeCloseTo(25.6, 6);
+		expect(standardSnap.contextWindow).toBe(1_000_000);
+		expect(standardSnap.rawContextWindow).toBe(1_000_000);
+		expect(standardSnap.percent).toBeCloseTo(25.6, 6);
+		expect(standardSnap.freeTokens).toBe(744_000);
 	});
 });

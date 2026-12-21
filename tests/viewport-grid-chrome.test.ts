@@ -12,13 +12,16 @@ import { unwrapHostTui } from "../src/shared/host-tui-tree.ts";
 import { hasBlockingModalOverlay } from "../src/shared/modal-card.ts";
 import { updatePiUiUserConfig } from "../src/shared/pi-ui-config.ts";
 import {
+	createAssistantMessageEventStream,
 	createInteractiveHarness,
 	fauxAssistantMessage,
 	fauxText,
 	fauxThinking,
 	makeAssistantEntry,
 	makeUserEntry,
+	type AssistantMessage,
 	type InteractiveHarness,
+	type SessionEntry,
 } from "./harness/index.ts";
 
 function buildLines(prefix: string, count: number): string {
@@ -506,5 +509,149 @@ describe("Symmetric Grok-grid viewport chrome, pinned Header, Outline Rail, whee
 		const keepOpenBtn = harness.screen().findText("[Quote · Alt+Q]")!;
 		await harness.mouseClick(keepOpenBtn.col + 2, keepOpenBtn.row);
 		expect(getActiveComposerEditor()!.getText()).toContain("[❝ Quote #1");
+	});
+
+	it("renders provider effectiveContextWindow and live pi-ui.json contextWindowOverrides across Header and Context Inspector without mutating host model.contextWindow", async () => {
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-ui-effective-ctx-"));
+		tempDirs.push(agentDir);
+		const t1 = new Date(2026, 3, 19, 13, 0).getTime();
+		const width = 100;
+
+		const seededAssistantEntry: SessionEntry = {
+			type: "message",
+			id: "a1",
+			parentId: "u1",
+			timestamp: new Date(t1 + 1000).toISOString(),
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "Seeded context accounting reply." }],
+				api: "external-cli-stream",
+				provider: "external-cli",
+				model: "alpha-4-pro",
+				usage: {
+					input: 255_900,
+					output: 100,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 256_000,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "stop",
+				timestamp: t1 + 1000,
+			},
+		};
+
+		const providerModelDef = {
+			id: "alpha-4-pro",
+			name: "Alpha 4 Pro",
+			reasoning: true,
+			input: ["text"] as ("text" | "image")[],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1_000_000,
+			maxTokens: 32_768,
+			effectiveContextWindow: 512_000,
+		};
+
+		harness = await createInteractiveHarness({
+			agentDir,
+			theme: "dark",
+			width,
+			height: 28,
+			settings: {
+				defaultProvider: "external-cli",
+				defaultModel: "alpha-4-pro",
+			},
+			initialEntries: [
+				makeUserEntry("u1", null, "Measure effective context ceiling", t1),
+				seededAssistantEntry,
+			],
+			extensionFactories: [
+				(pi) => {
+					pi.registerProvider("external-cli", {
+						baseUrl: "http://127.0.0.1:0/v1",
+						apiKey: "external-cli-token",
+						api: "external-cli-stream",
+						models: [providerModelDef],
+						streamSimple: (model) => {
+							const stream = createAssistantMessageEventStream();
+							const message: AssistantMessage = {
+								role: "assistant",
+								content: [{ type: "text", text: "Done." }],
+								api: model.api,
+								provider: model.provider,
+								model: model.id,
+								usage: {
+									input: 255_900,
+									output: 100,
+									cacheRead: 0,
+									cacheWrite: 0,
+									totalTokens: 256_000,
+									cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+								},
+								stopReason: "stop",
+								timestamp: Date.now(),
+							};
+							queueMicrotask(() => {
+								stream.push({ type: "start", partial: message });
+								stream.push({ type: "done", reason: "stop", message });
+							});
+							return stream;
+						},
+					});
+				},
+			],
+		});
+
+		const registeredModel = harness.modelRegistry.find("external-cli", "alpha-4-pro");
+		expect(registeredModel).toBeDefined();
+		expect(registeredModel!.contextWindow).toBe(1_000_000);
+		await harness.session.setModel(registeredModel!);
+		harness.tui.requestRender(true);
+		await harness.flush();
+
+		const headerRow = harness.screen().rowText(1);
+		expect(headerRow).toContain("256k / 512k");
+		const ctxMatch = /(256k \/ 512k)\s*$/.exec(headerRow.slice(0, width - 2));
+		expect(ctxMatch).toBeTruthy();
+		const ctxRightEnd = width - 2;
+		const slotWidth = Math.max(11, ctxMatch![1]!.length);
+		const slotStartCol = ctxRightEnd - slotWidth;
+		const leftBeforeHover = headerRow.slice(0, slotStartCol);
+
+		await harness.mouseMove(ctxRightEnd - 2, 1);
+		const hoveredRow = harness.screen().rowText(1);
+		expect(hoveredRow.slice(0, slotStartCol)).toBe(leftBeforeHover);
+		expect(hoveredRow.slice(slotStartCol, ctxRightEnd)).toContain("50.0%");
+
+		await harness.mouseClick(ctxRightEnd - 2, 1);
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(true);
+		expect(harness.screen().text()).toContain("256k / 512k tokens (50.0% · 1.0M window)");
+
+		await harness.pressKey("\t");
+		await harness.pressKey("\t");
+		expect(harness.screen().text()).toContain("256,000 / 512,000 tokens (50.0% · 1.0M window)");
+
+		await harness.pressKey("\x1b");
+		expect(hasBlockingModalOverlay(harness.tui)).toBe(false);
+
+		updatePiUiUserConfig({
+			contextWindowOverrides: {
+				"external-cli/alpha-4-*": "800K",
+			},
+		});
+		await harness.mouseMove(4, 1);
+		harness.tui.requestRender(true);
+		await harness.flush();
+
+		const overrideRow = harness.screen().rowText(1);
+		expect(overrideRow).toContain("256k / 800k");
+
+		await harness.mouseMove(ctxRightEnd - 2, 1);
+		expect(harness.screen().rowText(1)).toContain("32.0%");
+
+		await harness.mouseClick(ctxRightEnd - 2, 1);
+		expect(harness.screen().text()).toContain("256k / 800k tokens (32.0% · 1.0M window)");
+		await harness.pressKey("\x1b");
+		expect(registeredModel!.contextWindow).toBe(1_000_000);
 	});
 });
