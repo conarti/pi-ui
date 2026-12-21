@@ -217,11 +217,14 @@ function isStatFreshAndUnchanged(prev: FileStatSnapshot, next: FileStatSnapshot,
 function areFlatRecordsEqual(
 	a: Readonly<Record<string, string | number>>,
 	b: Readonly<Record<string, string | number>>,
+	orderSensitive = false,
 ): boolean {
 	const aKeys = Object.keys(a);
 	const bKeys = Object.keys(b);
 	if (aKeys.length !== bKeys.length) return false;
-	for (const key of aKeys) {
+	for (let i = 0; i < aKeys.length; i += 1) {
+		const key = aKeys[i]!;
+		if (orderSensitive && key !== bKeys[i]) return false;
 		if (a[key] !== b[key]) return false;
 	}
 	return true;
@@ -241,7 +244,7 @@ function arePiUiConfigsEqual(a: PiUiUserConfig | undefined, b: PiUiUserConfig): 
 		a.aiWorkingStatus === b.aiWorkingStatus &&
 		a.subagentAutoDetachSec === b.subagentAutoDetachSec &&
 		areFlatRecordsEqual(a.slotOwners, b.slotOwners) &&
-		areFlatRecordsEqual(a.contextWindowOverrides, b.contextWindowOverrides)
+		areFlatRecordsEqual(a.contextWindowOverrides, b.contextWindowOverrides, true)
 	);
 }
 

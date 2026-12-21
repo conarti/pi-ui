@@ -23,6 +23,7 @@ import {
 	TOOL_DENSITY_PRESETS,
 	updatePiUiUserConfig,
 } from "../src/shared/pi-ui-config.ts";
+import { resolveEffectiveContextWindow } from "../src/shared/context-window.ts";
 
 describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 	let prevAgentDir: string | undefined;
@@ -247,5 +248,26 @@ describe("Unified pi-ui.json config and legacy migration (pure seam)", () => {
 		});
 		expect(withOverrides.contextWindowOverrides).toEqual({ "external-cli/*": "700K" });
 		expect(getPiUiConfigVersion()).toBeGreaterThan(v3);
+	});
+
+	it("bumps configVersion and updates tie-breaking winner when contextWindowOverrides keys are reordered", () => {
+		const model = { provider: "external-cli", id: "alpha-4-pro" };
+		updatePiUiUserConfig({
+			contextWindowOverrides: {
+				"alpha*": 700_000,
+				"*4-pro": 500_000,
+			},
+		});
+		const v1 = getPiUiConfigVersion();
+		expect(resolveEffectiveContextWindow(model, 1_000_000)).toBe(700_000);
+
+		updatePiUiUserConfig({
+			contextWindowOverrides: {
+				"*4-pro": 500_000,
+				"alpha*": 700_000,
+			},
+		});
+		expect(getPiUiConfigVersion()).toBeGreaterThan(v1);
+		expect(resolveEffectiveContextWindow(model, 1_000_000)).toBe(500_000);
 	});
 });

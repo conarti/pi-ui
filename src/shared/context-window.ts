@@ -129,6 +129,18 @@ function parseContextWindowString(spec: string, rawContextWindow: number): numbe
 	return clampEffectiveCeiling(Math.round(value * multiplier), rawContextWindow);
 }
 
+function readPositiveFiniteTokens(value: unknown): number | undefined {
+	return typeof value === "number" && Number.isFinite(value) && value > 0
+		? Math.max(1, Math.round(value))
+		: undefined;
+}
+
+function normalizeRawContextWindow(rawContextWindow: number): number {
+	return Number.isFinite(rawContextWindow) && rawContextWindow >= 1
+		? Math.round(rawContextWindow)
+		: DEFAULT_CONTEXT_WINDOW;
+}
+
 /**
  * Parses a numeric token ceiling, K/M shorthand, or percentage string into a clamped effective context window.
  */
@@ -136,7 +148,7 @@ export function parseContextWindowSpec(
 	spec: number | string | undefined,
 	rawContextWindow: number,
 ): number | undefined {
-	const safeRaw = Math.max(1, Math.round(rawContextWindow));
+	const safeRaw = normalizeRawContextWindow(rawContextWindow);
 	if (typeof spec === "number") {
 		return Number.isFinite(spec) && spec > 0
 			? clampEffectiveCeiling(Math.round(spec), safeRaw)
@@ -148,9 +160,38 @@ export function parseContextWindowSpec(
 	return undefined;
 }
 
-function compileGlobPattern(pattern: string): RegExp {
-	const escaped = pattern.replace(/[.+?^${}()|[\]\\]/gu, "\\$&").replaceAll("*", ".*");
-	return new RegExp(`^${escaped}$`, "iu");
+function matchesWildcardPattern(pattern: string, candidate: string): boolean {
+	const p = pattern.toLowerCase();
+	const s = candidate.toLowerCase();
+	let pIdx = 0;
+	let sIdx = 0;
+	let starIdx = -1;
+	let matchIdx = 0;
+
+	while (sIdx < s.length) {
+		if (pIdx < p.length && p[pIdx] === s[sIdx]) {
+			pIdx += 1;
+			sIdx += 1;
+		} else if (pIdx < p.length && p[pIdx] === "*") {
+			/* Collapse consecutive wildcards so each star transition does constant work. */
+			while (pIdx < p.length && p[pIdx] === "*") {
+				pIdx += 1;
+			}
+			starIdx = pIdx - 1;
+			matchIdx = sIdx;
+		} else if (starIdx !== -1) {
+			pIdx = starIdx + 1;
+			matchIdx += 1;
+			sIdx = matchIdx;
+		} else {
+			return false;
+		}
+	}
+
+	while (pIdx < p.length && p[pIdx] === "*") {
+		pIdx += 1;
+	}
+	return pIdx === p.length;
 }
 
 function findExactOverride(
@@ -180,7 +221,7 @@ function findWildcardOverride(
 		([key]) =>
 			key.includes("*") &&
 			key.includes("/") === requireSlash &&
-			compileGlobPattern(key).test(target),
+			matchesWildcardPattern(key, target),
 	);
 	matched.sort((a, b) => b[0].replaceAll("*", "").length - a[0].replaceAll("*", "").length);
 	for (const [, value] of matched) {
@@ -229,7 +270,7 @@ export function resolveEffectiveContextWindow(
 	overrides: Readonly<Record<string, number | string>> = loadPiUiUserConfig()
 		.contextWindowOverrides,
 ): number {
-	const safeRaw = Math.max(1, Math.round(rawContextWindow));
+	const safeRaw = normalizeRawContextWindow(rawContextWindow);
 	const provider = typeof model?.provider === "string" ? model.provider.trim() : "";
 	const modelId = typeof model?.id === "string" ? model.id.trim() : "";
 
@@ -251,15 +292,12 @@ function resolveContextWindowHeaderInputs(ctx: ExtensionContext): {
 	readonly reportedPercent: number | undefined;
 } {
 	const usage = ctx.getContextUsage?.();
-	const rawContextWindow = Math.max(
-		1,
-		Math.round(usage?.contextWindow ?? ctx.model?.contextWindow ?? DEFAULT_CONTEXT_WINDOW),
-	);
+	const rawContextWindow =
+		readPositiveFiniteTokens(usage?.contextWindow) ??
+		readPositiveFiniteTokens(ctx.model?.contextWindow) ??
+		DEFAULT_CONTEXT_WINDOW;
 	const contextWindow = resolveEffectiveContextWindow(ctx.model, rawContextWindow);
-	const reportedTokens =
-		typeof usage?.tokens === "number" && Number.isFinite(usage.tokens) && usage.tokens > 0
-			? Math.round(usage.tokens)
-			: undefined;
+	const reportedTokens = readPositiveFiniteTokens(usage?.tokens);
 	/* Recompute percentage against the effective ceiling whenever it differs from Pi's raw scheduling window. */
 	const reportedPercent =
 		contextWindow === rawContextWindow &&

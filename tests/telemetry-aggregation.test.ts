@@ -1469,4 +1469,83 @@ describe("Telemetry aggregation, legacy pi-stamp normalization, and formatting (
 		expect(standardSnap.percent).toBeCloseTo(25.6, 6);
 		expect(standardSnap.freeTokens).toBe(744_000);
 	});
+
+	it("handles multi-star wildcard patterns linearly without regex backtracking", () => {
+		const model = { provider: "external-cli", id: "alpha-4-pro" };
+		expect(
+			resolveEffectiveContextWindow(model, 1_000_000, {
+				"*alpha*4*pro*": "640K",
+			}),
+		).toBe(640_000);
+
+		const pathologicalPattern = `${"*a".repeat(12)}b`;
+		const pathologicalModel = { provider: "external-cli", id: `${"a".repeat(25)}c` };
+		const startedAt = performance.now();
+		expect(
+			resolveEffectiveContextWindow(pathologicalModel, 1_000_000, {
+				[pathologicalPattern]: "500K",
+			}),
+		).toBe(1_000_000);
+		expect(performance.now() - startedAt).toBeLessThan(50);
+	});
+
+	it("guards against NaN and non-positive host contextWindow values without producing NaN metrics", () => {
+		const branch = [{ type: "message", message: { role: "user", content: "Check NaN fallback" } }];
+		const fakePi = { getAllTools: () => [] } as Pick<
+			ExtensionAPI,
+			"getAllTools"
+		> as ExtensionAPI;
+
+		const makeCtx = (
+			usageWindow: number | undefined,
+			modelWindow: number | undefined,
+			reportedPercent = 25,
+		): ExtensionContext =>
+			({
+				cwd: "/tmp/workspace",
+				model: {
+					provider: "external-cli",
+					id: "alpha-4-pro",
+					name: "Alpha 4 Pro",
+					...(modelWindow !== undefined ? { contextWindow: modelWindow } : {}),
+				},
+				getSystemPrompt: () => "System instructions",
+				getContextUsage: () => ({
+					tokens: 50_000,
+					contextWindow: usageWindow,
+					percent: reportedPercent,
+				}),
+				sessionManager: {
+					getBranch: () => branch,
+					getEntries: () => branch,
+					getSessionId: () => "sess-nan-guard",
+					getSessionName: () => "NaN Guard",
+				},
+			}) as Pick<
+				ExtensionContext,
+				"cwd" | "model" | "getSystemPrompt" | "getContextUsage" | "sessionManager"
+			> as ExtensionContext;
+
+		const nanWithModelFallback = makeCtx(Number.NaN, 500_000, 10);
+		const fallbackUsage = measureContextWindowUsage(nanWithModelFallback);
+		const fallbackSnap = buildContextWindowSnapshot(fakePi, nanWithModelFallback, branch);
+		expect(fallbackUsage.rawContextWindow).toBe(500_000);
+		expect(fallbackUsage.contextWindow).toBe(500_000);
+		expect(fallbackUsage.percent).toBeCloseTo(10, 6);
+		expect(fallbackSnap.freeTokens).toBe(450_000);
+
+		const nanWithoutModelWindow = makeCtx(Number.NaN, undefined, 25);
+		const defaultUsage = measureContextWindowUsage(nanWithoutModelWindow);
+		const defaultSnap = buildContextWindowSnapshot(fakePi, nanWithoutModelWindow, branch);
+		expect(defaultUsage.rawContextWindow).toBe(200_000);
+		expect(defaultUsage.contextWindow).toBe(200_000);
+		expect(defaultUsage.percent).toBeCloseTo(25, 6);
+		expect(defaultSnap.freeTokens).toBe(150_000);
+
+		const nonPositiveCtx = makeCtx(0, -100, 25);
+		expect(measureContextWindowUsage(nonPositiveCtx).rawContextWindow).toBe(200_000);
+
+		expect(parseContextWindowSpec("50%", Number.NaN)).toBe(100_000);
+		expect(resolveEffectiveContextWindow(undefined, Number.NaN, {})).toBe(200_000);
+	});
 });
